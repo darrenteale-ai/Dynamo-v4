@@ -21,9 +21,11 @@ Dynamo is Medical Emergency Solutions' clinical governance system. It gives dire
 - [ ] Remove all personal data from the USA (old Dynamo-v4 service, its database, the old bucket, the two Dynamo-Rota volumes).
 - [ ] Clear the leftover Railway variables (about 85 of the 99).
 - [ ] Decide hosting: stay on Railway (and resolve that Railway's DPA excludes health data) or move to Azure UK South.
-- [ ] Sign the hosting DPA and confirm database backups.
+- [x] Daily database backups with restore test and restore, managed in Dynamo (live 30 Nov 2026).
+- [ ] Sign the hosting DPA; consider Railway Pro for independent volume backups.
 - [ ] Set the privacy contact details and enter retention periods on `/gdpr`.
-- [ ] Turn on uptime and error alerts so we hear about problems before staff do.
+- [x] System Health dashboard with traffic lights (live 30 Nov 2026).
+- [ ] Turn on uptime and error alerts (emails) so we hear about problems before staff do.
 
 ### 2. Make sign-in part of Microsoft 365 (by end of February 2027)
 - [ ] "Sign in with Microsoft" using MES's own Microsoft 365 accounts (see the SSO plan in SEED.md / chat of 30 Nov).

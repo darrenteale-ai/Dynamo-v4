@@ -49,7 +49,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 2.2, 30 November 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 2.3, 30 November 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -633,6 +633,18 @@ hr { display:none; }
 <li>view the log of every data protection action, including exports, anonymisations, retention runs, admin access changes, staff removals and restores and two-factor set-ups and resets.</li>
 </ul>
 <p>Retention is <strong>off until an admin enters the periods</strong>. Once set, it runs about once a day; use <strong>Preview</strong> first to see what would be removed.</p>
+<h3 id="sec-system-health">System Health (admins only)</h3>
+<p><strong>Admin → System Health</strong> is a dashboard of traffic lights: <strong>green</strong> all good, <strong>amber</strong> needs attention soon, <strong>red</strong> a problem to fix now, <strong>grey</strong> not in use. It checks the Dynamo app, the database (and how full it is), the file store, backups, security (failed sign-ins, people without two-factor, number of admins), Microsoft sign-in, the background jobs, data protection settings and alert emails. It refreshes every minute. Admins also see a one-line health strip at the top of the Dashboard; click it for details.</p>
+<h3 id="sec-backups">Backups (admins only)</h3>
+<p><strong>Admin → Backups</strong> lets you manage and monitor backups yourself. The traffic light is green when there's a good backup from the last day and a passed restore test from the last month.</p>
+<ul>
+<li><strong>Automatic daily backups</strong> are on by default. Backups are kept for 30 days (you can choose 7–365); the newest 3 are always kept. Old ones are deleted automatically because they contain personal data.</li>
+<li><strong>Take backup now</strong> before any big change.</li>
+<li><strong>Test</strong> (or <strong>Test restore of latest backup</strong>) proves a backup can be restored, without touching live data. Do this at least monthly.</li>
+<li><strong>Download</strong> saves a backup to your computer, for example your OneDrive Backups folder, as an extra copy outside Railway. It contains all staff and patient-related records: keep it where only directors can open it. <strong>Upload a backup file</strong> puts a downloaded copy back so it can be tested or restored.</li>
+<li><strong>Restore…</strong> replaces the current records with the backup's. You must type RESTORE. A fresh backup is taken first so you can undo it. It's all or nothing. Controlled drugs register entries, the audit log and the data protection log are never deleted; staff accounts added since the backup are kept; photos and Datix files aren't in backups and are left as they are.</li>
+<li>The <strong>Backup task log</strong> lists every backup, restore test, restore, upload and clean-up, who started it, whether it worked and the details.</li>
+</ul>
 <h3 id="sec-audit-log">Audit Log (admins only)</h3>
 <p><strong>Account → Audit Log</strong> shows who has accessed what. Dynamo records every sign-in and failed sign-in attempt, and every time someone views, opens, changes, deletes, downloads or exports a record, plus anything refused because the person didn't have access to that section. Each entry shows when, who, what they did, the section, the record (for example "incidents #12"), whether it worked, and the network address. Crew QR form submissions are recorded as "Public QR form".</p>
 <ul>

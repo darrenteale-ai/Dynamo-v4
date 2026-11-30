@@ -18,7 +18,7 @@
 | **Dynamo-v4** | App service | USA (sfo) | Old rota app. Deploys from `main` and runs `prisma db push` on start. **Still publicly reachable** at dynamo-v4-production.up.railway.app. | Online since 15 Oct 2026 | ❌ Remove (to-do 1) |
 | **Postgres-QGT-** | Database | USA (sfo) | Old rota database. Volume `postgres-volume-6jb1` (5 GB). | Online | ❌ Check, then remove |
 
-Not set up: custom domain, private networking for dynamo-app, tracing, observability dashboard, monitors/alerts, **backups** (Hobby plan allows none; see `docs/railway-api-and-backups.md`). Database volume: about 0.12 GB used of 500 MB (30 Nov 2026).
+Not set up in Railway: custom domain, private networking, tracing, observability dashboard, monitors/alerts, volume backups (Hobby plan allows none). **Dynamo now does its own daily database backups** (Admin → Backups) and has its own System Health dashboard; see `docs/railway-api-and-backups.md`. Database volume: about 0.12 GB used of 500 MB (30 Nov 2026).
 
 ### Project: Dynamo-Rota (production environment)
 
@@ -63,7 +63,8 @@ flowchart TD
   S5 --> S5a[Fleet Management]
   S6 --> S6a[Staff] & S6b[Case Notes]
   S7 --> S7a[Settings] --> G[/guide/]
-  S7 --> S7b[Audit Log, admins only]
+  D --> S8[Admin, admins only]
+  S8 --> S8a[System Health] & S8b[Backups] & S8c[Audit Log]
   Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/]
   P --> P1[/privacy/] & P2[/gdpr admins/]
 ```
@@ -90,6 +91,8 @@ flowchart TD
 | RESOURCES | Staff (+ Removed staff tab) | `/staff` | Managers, admins (only admins manage admin accounts) | users |
 | | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
 | ACCOUNT | Settings | `/settings` | Everyone signed in | app_settings, own two-factor and recovery codes |
+| ADMIN | System Health | `/system` | Admins only | live checks (app, database size, file store, backups, security, sign-in, jobs, settings) |
+| | Backups | `/backups` | Admins only | backup_jobs, snapshots in bucket `backups/` |
 | | Audit Log | `/audit` | Admins only (Datix entries only for admins with Datix access) | audit_log (append-only, 6-year retention) |
 
 Any unknown address sends you to the Dashboard.
@@ -110,7 +113,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.2) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.3) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -133,6 +136,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/staff/:id/link`, `/api/staff/reset-password` | Make one-time invite / reset links (Staff page, Settings) |
 | `/api/account-link` | Public: check and use a one-time link (set-password page) |
 | `/api/audit`, `/api/audit/export` | Audit Log screen and CSV (admins only) |
+| `/api/system/health` | System Health dashboard (admins only) |
+| `/api/backups`, `/run`, `/test`, `/restore`, `/settings`, `/purge`, `/download`, `/upload` | Backups page (admins only) |
 | `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*` | Crew QR pages (no login) |
 | `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
 | `/api/cron/sweep`, `/api/digest/run` | Deadline sweep, weekly digest (need `DIGEST_SECRET`) |
@@ -198,3 +203,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Invite and password reset links: new staff added without a password get a one-time invite link (72 h); Staff page Invite link / Reset link buttons; Settings password reset now makes reset links (24 h) instead of temporary passwords. New page `/set-password`, new table `account_links` (token hashes only). Logged as INVITE_LINK_CREATED, RESET_LINK_CREATED, INVITE_ACCEPTED, PASSWORD_RESET_BY_LINK. Guide v2.0. | Claude for Darren |
 | 30 Nov 2026 | **Audit log**: every sign-in (and failure), view, open, change, delete, export and refused request recorded in new append-only table `audit_log` (database trigger blocks edits/deletes; automatic deletion after 6 years only). Admin-only Audit Log page `/audit` with filters and CSV; Datix entries only for admins with Datix access; included in subject access exports; privacy notice updated. Guide v2.1. | Claude for Darren |
 | 30 Nov 2026 | **Sign in with Microsoft** live: Entra ID (tenant Medical Event Solutions) set up by Total Group/Claude; Railway variables `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`; code flow with PKCE, ID token signature/issuer/audience/nonce checked, MFA required (Conditional Access; `amr` checked when present), staff matched by Microsoft account ID (`users.ms_oid`, linked by email on first sign-in). Password + authenticator sign-in kept as backup. Guide v2.2. | Claude for Darren |
+| 30 Nov 2026 | **Backups and System Health**: new ADMIN sidebar section (System Health `/system`, Backups `/backups`, Audit Log moved here). Automatic daily database backup (first run 1 minute after start-up, then daily), retention 30 days (newest 3 always kept), backup task log (`backup_jobs`), take/test/restore/download/upload, traffic lights. Restore is all-or-nothing with a safety backup first and never deletes CD register entries, the audit log or the data protection log. Snapshots now also include `audit_log` and `incident_deadline_alerts`. Guide v2.3. | Claude for Darren |

@@ -126,6 +126,7 @@ async function snapshotDatabase() {
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
+    "incident_deadline_alerts", "audit_log",
   ];
   const out: Record<string, any[]> = {};
   for (const t of tables) out[t] = (await sql.unsafe(`SELECT * FROM ${t}`)) as any[];
@@ -201,6 +202,231 @@ async function restoreTest(key: string | null) {
     await sql.unsafe(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
   }
   return { ok: errors.length === 0 && tables.every((t) => t.ok), key, tables, errors };
+}
+
+// ---- Backups: jobs, schedule, restore, health (30 Nov 2026) ----
+const SERVER_STARTED_AT = new Date();
+let lastSweepAt: Date | null = null;
+const VOLUME_SIZE_MB = Number(Bun.env.VOLUME_SIZE_MB) || 500;
+async function startJob(kind: string, trigger: string, auth: any) {
+  const [j] = await sql`INSERT INTO backup_jobs (kind, trigger, actor_id, actor_name) VALUES (${kind}, ${trigger}, ${auth?.sub ?? null}, ${auth?.name ?? (trigger === "scheduled" ? "Automatic" : null)}) RETURNING id`;
+  return j.id as number;
+}
+async function finishJob(id: number, status: "OK" | "FAILED", f: { key?: string | null; size?: number | null; details?: string | null } = {}) {
+  await sql`UPDATE backup_jobs SET finished_at = now(), status = ${status}, backup_key = ${f.key ?? null}, size_bytes = ${f.size ?? null}, details = ${f.details ?? null} WHERE id = ${id}`;
+}
+async function getBackupSettings() {
+  const [r] = await sql`SELECT backup_auto, backup_keep_days FROM app_settings WHERE id = 1`;
+  return { auto: r ? !!r.backup_auto : true, keepDays: r?.backup_keep_days ?? 30 };
+}
+async function runBackup(trigger: "manual" | "scheduled" | "pre-restore", auth: any) {
+  const id = await startJob("BACKUP", trigger, auth);
+  try {
+    const r = await snapshotDatabase();
+    const size = (await s3.file(r.key).stat()).size;
+    const rows = Object.values(r.counts).reduce((a: number, b: any) => a + Number(b), 0);
+    await finishJob(id, "OK", { key: r.key, size, details: `${Object.keys(r.counts).length} tables, ${rows} rows` });
+    await logGdpr(auth, "DB_SNAPSHOT", `Database backup (${trigger}) written to EU bucket (${r.key})`);
+    return { ok: true, key: r.key, size, counts: r.counts, jobId: id };
+  } catch (err: any) {
+    await finishJob(id, "FAILED", { details: String(err?.message || err).slice(0, 300) });
+    return { ok: false, error: String(err?.message || err), jobId: id };
+  }
+}
+// Deletes backups older than the keep period, always keeping the newest 3.
+async function purgeOldBackups(auth: any, trigger: string) {
+  const { keepDays } = await getBackupSettings();
+  const list = await listBackups();
+  const cutoff = Date.now() - keepDays * 86400000;
+  const old = list.slice(3).filter((b) => new Date(b.takenAt).getTime() < cutoff);
+  if (!old.length) return 0;
+  const id = await startJob("PURGE", trigger, auth);
+  let n = 0; const fails: string[] = [];
+  for (const b of old) { try { await s3.file(b.key).delete(); n++; } catch (e) { fails.push(b.key); } }
+  await finishJob(id, fails.length ? "FAILED" : "OK", { details: `${n} backup(s) older than ${keepDays} days deleted${fails.length ? `; ${fails.length} failed` : ""}` });
+  await logGdpr(auth, "DB_SNAPSHOT_DELETED", `${n} backup(s) older than ${keepDays} days deleted (retention)`);
+  return n;
+}
+// Called by the 15-minute sweep: one automatic backup a day, then tidy up.
+async function maybeScheduledBackup() {
+  const { auto } = await getBackupSettings();
+  if (!auto) return "off";
+  const [last] = await sql`SELECT started_at FROM backup_jobs WHERE kind = 'BACKUP' AND status IN ('OK', 'RUNNING') ORDER BY started_at DESC LIMIT 1`;
+  if (last && Date.now() - new Date(last.started_at).getTime() < 23.5 * 3600 * 1000) return "not due";
+  await runBackup("scheduled", null);
+  await purgeOldBackups(null, "scheduled");
+  return "done";
+}
+async function runRestoreTest(key: string | null, auth: any) {
+  const id = await startJob("RESTORE_TEST", "manual", auth);
+  try {
+    const r = await restoreTest(key);
+    await finishJob(id, r.ok ? "OK" : "FAILED", { key: r.key, details: r.ok ? `${r.tables.length} tables, ${r.tables.reduce((n: number, t: any) => n + t.restored, 0)} rows matched` : r.errors.slice(0, 3).join("; ") || "Row counts did not match" });
+    await logGdpr(auth, "RESTORE_TEST", `Restore test of ${r.key}: ${r.ok ? "passed" : "FAILED"}`);
+    return r;
+  } catch (err: any) {
+    await finishJob(id, "FAILED", { key, details: String(err?.message || err).slice(0, 300) });
+    throw err;
+  }
+}
+
+// Real restore. Replaces the operational records with the backup's, in one
+// transaction (all or nothing), after taking a fresh backup first.
+// Never deletes: controlled drugs register entries, the audit log or the data
+// protection log (missing rows from the backup are added back). Staff
+// accounts are updated/added from the backup; accounts created since are kept.
+const RESTORE_REPLACE = [
+  "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
+  "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
+  "assets", "asset_issues",
+];
+async function restoreFromBackup(key: string, auth: any) {
+  if (!/^backups\/[\w.-]+\.json$/.test(key)) throw new Error("Not a backup file.");
+  const data = JSON.parse(await s3.file(key).text()) as Record<string, any[]>;
+  if (!data || !Array.isArray(data.users) || !Array.isArray(data.incidents)) throw new Error("This file doesn't look like a Dynamo backup.");
+  const jobId = await startJob("RESTORE", "manual", auth);
+  const pre = await runBackup("pre-restore", auth);
+  if (!pre.ok) { await finishJob(jobId, "FAILED", { key, details: "Stopped: the safety backup before restoring failed. Nothing was changed." }); throw new Error("The safety backup failed, so nothing was restored."); }
+  const summary: Record<string, number> = {};
+  try {
+    await sql.begin(async (tx: any) => {
+      const colsOf = async (t: string) => new Map(((await tx`SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = 'public' AND table_name = ${t}`) as any[]).map((c: any) => [c.column_name, c.data_type]));
+      const insertRows = async (t: string, rows: any[], conflict: string, nullCols: string[] = []) => {
+        if (!rows?.length) return 0;
+        const types = await colsOf(t);
+        let n = 0;
+        for (let i = 0; i < rows.length; i += 200) {
+          const chunk = rows.slice(i, i + 200);
+          const names = Object.keys(chunk[0]).filter((k) => types.has(k));
+          const params: any[] = [];
+          const values = chunk.map((r) => "(" + names.map((k) => {
+            let v = nullCols.includes(k) ? null : r[k];
+            const ty = types.get(k);
+            if ((ty === "json" || ty === "jsonb") && v !== null && v !== undefined && typeof v !== "string") v = JSON.stringify(v);
+            params.push(v ?? null); return "$" + params.length;
+          }).join(",") + ")").join(",");
+          const r = await tx.unsafe(`INSERT INTO ${t} (${names.map((k) => '"' + k + '"').join(",")}) VALUES ${values} ${conflict}`, params);
+          n += (r as any).count ?? chunk.length;
+        }
+        return n;
+      };
+      const upsertAll = (t: string, rows: any[]) => {
+        if (!rows?.length) return Promise.resolve(0);
+        const names = Object.keys(rows[0]).filter((k) => k !== "id");
+        return insertRows(t, rows, `ON CONFLICT (id) DO UPDATE SET ${names.map((k) => `"${k}" = EXCLUDED."${k}"`).join(", ")}`, t === "users" ? ["removed_by"] : []);
+      };
+      // 1. Staff accounts: update/add (self-reference set afterwards).
+      summary.users = await upsertAll("users", data.users);
+      for (const u of data.users) if (u.removed_by) await tx`UPDATE users SET removed_by = ${u.removed_by} WHERE id = ${u.id}`;
+      // 2. Remove current operational records (children first).
+      for (const t of [...RESTORE_REPLACE].reverse()) await tx.unsafe(`DELETE FROM ${t}`);
+      // 3. Put the backup's records back (parents first).
+      for (const t of RESTORE_REPLACE) {
+        if (!Array.isArray(data[t])) continue;
+        summary[t] = await insertRows(t, data[t], "", t === "incidents" ? ["related_incident_id"] : []);
+      }
+      for (const r of data.incidents || []) if (r.related_incident_id) await tx`UPDATE incidents SET related_incident_id = ${r.related_incident_id} WHERE id = ${r.id}`;
+      // 4. Controlled drugs register: never deleted; add anything missing, relink incidents.
+      if (Array.isArray(data.cd_drugs)) summary.cd_drugs = await upsertAll("cd_drugs", data.cd_drugs);
+      if (Array.isArray(data.cd_entries)) {
+        summary.cd_entries_added = await insertRows("cd_entries", data.cd_entries, "ON CONFLICT (id) DO NOTHING");
+        for (const e of data.cd_entries) if (e.incident_id) await tx`UPDATE cd_entries SET incident_id = ${e.incident_id} WHERE id = ${e.id} AND incident_id IS NULL AND EXISTS (SELECT 1 FROM incidents WHERE id = ${e.incident_id})`;
+      }
+      // 5. Logs are append-only: only add rows the live log is missing.
+      if (Array.isArray(data.gdpr_log)) summary.gdpr_log_added = await insertRows("gdpr_log", data.gdpr_log, "ON CONFLICT (id) DO NOTHING");
+      if (Array.isArray(data.audit_log)) summary.audit_log_added = await insertRows("audit_log", data.audit_log, "ON CONFLICT (id) DO NOTHING");
+      // 6. Make new records continue numbering after the restored ones.
+      for (const t of ["users", ...RESTORE_REPLACE, "cd_drugs", "cd_entries", "gdpr_log", "audit_log"]) {
+        await tx.unsafe(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), GREATEST((SELECT COALESCE(MAX(id), 0) FROM ${t}), 1), (SELECT COUNT(*) > 0 FROM ${t}))`);
+      }
+    });
+  } catch (err: any) {
+    await finishJob(jobId, "FAILED", { key, details: `Nothing was changed (rolled back): ${String(err?.message || err).slice(0, 250)}` });
+    await logGdpr(auth, "RESTORE_FAILED", `Restore from ${key} failed and was rolled back: ${String(err?.message || err).slice(0, 200)}`);
+    throw new Error(`The restore failed and nothing was changed: ${err?.message || err}`);
+  }
+  const total = Object.values(summary).reduce((a, b) => a + Number(b), 0);
+  await finishJob(jobId, "OK", { key, details: `Restored ${total} rows. Safety backup taken first: ${pre.key}` });
+  await logGdpr(auth, "DB_RESTORED", `Database restored from ${key} by ${auth?.name}; safety backup ${pre.key}; ${JSON.stringify(summary)}`);
+  return { ok: true, key, safetyBackup: pre.key, summary };
+}
+
+// ---- System health (traffic lights) ----
+type Light = "green" | "amber" | "red" | "grey";
+const worst = (ls: Light[]): Light => (ls.includes("red") ? "red" : ls.includes("amber") ? "amber" : ls.every((l) => l === "grey") ? "grey" : "green");
+function ago(d: Date | string | null) {
+  if (!d) return "never";
+  const m = Math.round((Date.now() - new Date(d).getTime()) / 60000);
+  return m < 60 ? `${m} min ago` : m < 2880 ? `${Math.round(m / 60)} hours ago` : `${Math.round(m / 1440)} days ago`;
+}
+async function backupStatus() {
+  const [lastOk] = await sql`SELECT * FROM backup_jobs WHERE kind = 'BACKUP' AND status = 'OK' ORDER BY started_at DESC LIMIT 1`;
+  const [lastAny] = await sql`SELECT * FROM backup_jobs WHERE kind = 'BACKUP' ORDER BY started_at DESC LIMIT 1`;
+  const [lastTest] = await sql`SELECT * FROM backup_jobs WHERE kind = 'RESTORE_TEST' AND status <> 'RUNNING' ORDER BY started_at DESC LIMIT 1`;
+  const settings = await getBackupSettings();
+  const hrs = lastOk ? (Date.now() - new Date(lastOk.started_at).getTime()) / 3600000 : Infinity;
+  const testDays = lastTest ? (Date.now() - new Date(lastTest.started_at).getTime()) / 86400000 : Infinity;
+  const reasons: string[] = [];
+  let light: Light = "green";
+  if (!lastOk) { light = "red"; reasons.push("No successful backup yet"); }
+  else if (hrs > 50) { light = "red"; reasons.push(`Last good backup ${ago(lastOk.started_at)}`); }
+  else if (hrs > 26) { light = "amber"; reasons.push(`Last good backup ${ago(lastOk.started_at)}`); }
+  if (lastAny && lastAny.status === "FAILED") { light = "red"; reasons.push(`Last backup FAILED ${ago(lastAny.started_at)}`); }
+  if (!lastTest) { if (light === "green") light = "amber"; reasons.push("No restore test yet"); }
+  else if (lastTest.status === "FAILED") { light = "red"; reasons.push("Last restore test FAILED"); }
+  else if (testDays > 35) { if (light === "green") light = "amber"; reasons.push(`Last restore test ${ago(lastTest.started_at)} (do one monthly)`); }
+  if (!settings.auto) { if (light === "green") light = "amber"; reasons.push("Automatic daily backups are switched off"); }
+  if (!reasons.length) reasons.push(`Last backup ${ago(lastOk.started_at)}; restore test passed ${ago(lastTest.started_at)}`);
+  return { light, reasons, lastOk, lastTest, settings };
+}
+async function systemHealth() {
+  const checks: { key: string; title: string; light: Light; summary: string; detail?: string[] }[] = [];
+  const up = Math.round((Date.now() - SERVER_STARTED_AT.getTime()) / 60000);
+  checks.push({ key: "app", title: "Dynamo app", light: "green", summary: `Online · running ${up < 120 ? up + " min" : Math.round(up / 60) + " hours"}`, detail: [`Version ${String(Bun.env.RAILWAY_GIT_COMMIT_SHA || "local").slice(0, 7)}`, `Started ${SERVER_STARTED_AT.toISOString()}`, `Region ${Bun.env.RAILWAY_REPLICA_REGION || "Amsterdam (EU)"}`] });
+  // Database
+  try {
+    const t0 = performance.now();
+    const [{ size }] = await sql`SELECT pg_database_size(current_database())::bigint AS size`;
+    const ms = Math.round(performance.now() - t0);
+    const mb = Number(size) / 1048576, pct = (mb / VOLUME_SIZE_MB) * 100;
+    checks.push({ key: "db", title: "Database", light: pct > 85 || ms > 1500 ? "red" : pct > 70 || ms > 500 ? "amber" : "green", summary: `Connected · ${mb.toFixed(0)} MB of ${VOLUME_SIZE_MB} MB (${pct.toFixed(0)}%) · ${ms} ms`, detail: ["Amber above 70% full, red above 85%: grow the Railway volume before it fills."] });
+  } catch (e: any) { checks.push({ key: "db", title: "Database", light: "red", summary: `Not reachable: ${String(e?.message || e).slice(0, 120)}` }); }
+  // File store
+  try {
+    const t0 = performance.now();
+    let files = 0, bytes = 0, token: string | undefined;
+    do { const page: any = await s3.list({ maxKeys: 1000, ...(token ? { continuationToken: token } : {}) }); for (const o of page.contents || []) { files++; bytes += o.size || 0; } token = page.isTruncated ? page.nextContinuationToken : undefined; } while (token && files < 20000);
+    checks.push({ key: "files", title: "File store (photos, Datix, backups)", light: "green", summary: `Reachable · ${files} files · ${(bytes / 1048576).toFixed(1)} MB · ${Math.round(performance.now() - t0)} ms`, detail: ["Bucket dynamo-documents-eu, Amsterdam"] });
+  } catch (e: any) { checks.push({ key: "files", title: "File store", light: "red", summary: `Not reachable: ${String(e?.message || e).slice(0, 120)}` }); }
+  // Backups
+  const b = await backupStatus();
+  const list = await listBackups().catch(() => []);
+  const newest = list[0];
+  checks.push({ key: "backups", title: "Backups", light: b.light, summary: b.reasons[0], detail: [...b.reasons.slice(1), `${list.length} backups kept (${b.settings.keepDays} days)`, newest ? `Newest backup ${(newest.size / 1048576).toFixed(1)} MB` : "No backups"].concat(newest && newest.size > 50 * 1048576 ? ["Backups are getting large (over 50 MB): ask Claude to review"] : []) });
+  // Security
+  const [{ failed }] = await sql`SELECT COUNT(*)::int AS failed FROM audit_log WHERE action = 'SIGN_IN_FAILED' AND at > now() - interval '24 hours'`;
+  const [{ refused }] = await sql`SELECT COUNT(*)::int AS refused FROM audit_log WHERE action = 'REFUSED' AND at > now() - interval '24 hours'`;
+  const noMfa = (await sql`SELECT name FROM users WHERE active AND removed_at IS NULL AND totp_enabled_at IS NULL AND ms_oid IS NULL`) as any[];
+  const admins = (await sql`SELECT COUNT(*)::int AS n FROM users WHERE role = 'ADMIN' AND active AND removed_at IS NULL`) as any[];
+  const secLights: Light[] = [failed > 50 ? "red" : failed > 10 ? "amber" : "green", noMfa.length ? "amber" : "green", admins[0].n < 2 ? "amber" : "green"];
+  checks.push({ key: "security", title: "Security", light: worst(secLights), summary: `${failed} failed sign-ins and ${refused} refused requests in 24 hours`, detail: [
+    noMfa.length ? `Not set up yet (no two-factor and no Microsoft sign-in): ${noMfa.map((u) => u.name).join(", ")}` : "Everyone has two-factor or Microsoft sign-in",
+    admins[0].n < 2 ? "Only one admin: add a second admin as a backup" : `${admins[0].n} admins`,
+    "Amber above 10 failed sign-ins a day, red above 50: check the Audit Log",
+  ] });
+  // Sign-in
+  checks.push({ key: "signin", title: "Microsoft sign-in", light: MS_ENABLED ? "green" : "amber", summary: MS_ENABLED ? "Set up (Entra ID, MFA by Conditional Access)" : "Not set up", detail: MS_ENABLED ? ["Client secret expires about Nov 2028: renew before then (date in MyGlue)"] : [] });
+  // Background jobs
+  checks.push({ key: "jobs", title: "Background jobs", light: !lastSweepAt ? (up > 20 ? "red" : "grey") : Date.now() - lastSweepAt.getTime() > 40 * 60000 ? "red" : "green", summary: lastSweepAt ? `Deadline checks, retention and backups last ran ${ago(lastSweepAt)}` : "Not run yet since start-up (runs every 15 minutes)" });
+  // Settings
+  const r = await getRetentionSettings();
+  const retentionSet = !!(r.incidentMonths || r.caseNoteMonths || r.inactiveStaffMonths || r.vdiMonths || r.medMonths || r.datixMonths);
+  const contactSet = !!(PRIVACY.contactEmail);
+  checks.push({ key: "settings", title: "Data protection settings", light: retentionSet && contactSet ? "green" : "amber", summary: `${retentionSet ? "Retention periods set" : "Retention periods not set"} · ${contactSet ? "privacy contact set" : "privacy contact details missing"}`, detail: ["Set retention on the data protection page (/gdpr) and privacy contact details in Railway"] });
+  checks.push({ key: "email", title: "Alert emails", light: Bun.env.RESEND_API_KEY ? "green" : "grey", summary: Bun.env.RESEND_API_KEY ? "Set up" : "Not set up (alerts show in Dynamo only)" });
+  return { overall: worst(checks.map((c) => c.light)), checkedAt: new Date().toISOString(), checks };
 }
 
 const RESEND_API_KEY = Bun.env.RESEND_API_KEY;
@@ -760,6 +986,24 @@ async function ensureSchema() {
     )
   `;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS hours_to_allocate INTEGER NOT NULL DEFAULT 24`;
+  // Backups (30 Nov 2026): automatic daily backup on/off and how long to keep them.
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS backup_auto BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS backup_keep_days INTEGER NOT NULL DEFAULT 30`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS backup_jobs (
+      id SERIAL PRIMARY KEY,
+      kind TEXT NOT NULL,
+      trigger TEXT NOT NULL,
+      actor_id INTEGER,
+      actor_name TEXT,
+      started_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      finished_at TIMESTAMPTZ,
+      status TEXT NOT NULL DEFAULT 'RUNNING',
+      backup_key TEXT,
+      size_bytes BIGINT,
+      details TEXT
+    )
+  `;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS candour_target_days INTEGER NOT NULL DEFAULT 10`;
   await sql`
     CREATE TABLE IF NOT EXISTS case_notes (
@@ -2995,7 +3239,7 @@ function auditSection(path: string, method: string, url: URL): string {
   if (path.startsWith("/api/public/vdi")) return "fleet";
   if (path.startsWith("/api/public/drug-bags")) return "medication";
   if (path.startsWith("/api/gdpr")) return "admin";
-  if (path.startsWith("/api/audit")) return "admin";
+  if (path.startsWith("/api/audit") || path.startsWith("/api/backups") || path.startsWith("/api/system")) return "admin";
   if (path === "/api/staff") return "resources";
   if (path.startsWith("/api/auth") || path.startsWith("/api/me") || path.startsWith("/api/account-link")) return "account";
   if (path.startsWith("/api/settings") || path.startsWith("/api/digest")) return "account";
@@ -4150,13 +4394,12 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
   }
   if (isAdmin(auth) && method === "POST" && path === "/api/gdpr/storage/restore-test") {
     const body = await req.json().catch(() => ({}));
-    const r = await restoreTest(body?.key ? String(body.key) : null);
-    await logGdpr(auth, "RESTORE_TEST", `Restore test of ${r.key}: ${r.ok ? "passed" : "FAILED"} (${r.tables.length} tables, ${r.tables.reduce((n: number, t: any) => n + t.restored, 0)} rows)${r.errors.length ? "; " + r.errors.slice(0, 3).join("; ") : ""}`);
+    const r = await runRestoreTest(body?.key ? String(body.key) : null, auth);
     return json(r);
   }
   if ((isAdmin(auth) || keyOk) && method === "POST" && path === "/api/gdpr/storage/snapshot") {
-    const r = await snapshotDatabase();
-    await logGdpr(auth, "DB_SNAPSHOT", `Database snapshot written to EU bucket (${r.key})`);
+    const r = await runBackup("manual", auth);
+    if (!r.ok) return json({ error: r.error }, 500);
     return json(r);
   }
   if (!auth) return json({ error: "Unauthorized" }, 401);
@@ -6896,9 +7139,13 @@ async function runScheduledSweep() {
   try { out.compliance = await runComplianceSweep(); } catch (err) { out.compliance = String(err); }
   try { await maybeRunRetention(); out.retention = "ok"; } catch (err) { out.retention = String(err); }
   try { out.auditPurged = await purgeOldAudit(); } catch (err) { out.auditPurge = String(err); }
+  try { out.backup = await maybeScheduledBackup(); } catch (err) { out.backup = String(err); console.log(`Scheduled backup error: ${err}`); }
+  lastSweepAt = new Date();
   return out;
 }
 const SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+// First run a minute after start-up (so a due daily backup happens straight away).
+setTimeout(() => { runScheduledSweep().catch((err) => console.log(`First sweep error: ${err}`)); }, 60 * 1000);
 setInterval(() => {
   runScheduledSweep().then((r) => {
     if (typeof r.escalation === "string" && r.escalation !== "ok") console.log(`Sweep escalation error: ${r.escalation}`);
@@ -7038,6 +7285,60 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       const head = ["when (UTC)", "who", "role", "action", "section", "record type", "record id", "result", "ip", "request", "details"];
       const lines = [head.join(",")].concat((rows as any[]).map((r) => [r.at, r.actor_name, r.actor_role, r.action, r.section, r.record_type, r.record_id, r.status, r.ip, `${r.method} ${r.path}`, r.details].map(cell).join(",")));
       return new Response(lines.join("\r\n"), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="dynamo-audit-log-${new Date().toISOString().slice(0, 10)}.csv"`, "Cache-Control": "no-store" } });
+    }
+
+    // Backups and system health (admins only).
+    if (path.startsWith("/api/backups") || path.startsWith("/api/system")) {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isAdmin(auth)) return json({ error: "Backups and system health are for admins only." }, 403);
+      if (path === "/api/system/health" && method === "GET") return json(await systemHealth());
+      if (path === "/api/backups" && method === "GET") {
+        const jobs = await sql`SELECT * FROM backup_jobs ORDER BY started_at DESC LIMIT 200`;
+        const status = await backupStatus();
+        return json({ backups: await listBackups(), jobs: (jobs as any[]).map((j) => ({ id: j.id, kind: j.kind, trigger: j.trigger, actorName: j.actor_name, startedAt: j.started_at, finishedAt: j.finished_at, status: j.status, key: j.backup_key, size: j.size_bytes ? Number(j.size_bytes) : null, details: j.details })), light: status.light, reasons: status.reasons, settings: status.settings });
+      }
+      if (path === "/api/backups/run" && method === "POST") return json(await runBackup("manual", auth));
+      if (path === "/api/backups/test" && method === "POST") { const b = await req.json().catch(() => ({})); return json(await runRestoreTest(b?.key || null, auth)); }
+      if (path === "/api/backups/restore" && method === "POST") {
+        const b = await req.json().catch(() => ({}));
+        if (b?.confirm !== "RESTORE") return json({ error: 'Type RESTORE to confirm.' }, 400);
+        try { return json(await restoreFromBackup(String(b.key || ""), auth)); } catch (e: any) { return json({ error: e?.message || String(e) }, 400); }
+      }
+      if (path === "/api/backups/settings" && method === "PUT") {
+        const b = await req.json().catch(() => ({}));
+        const keep = Math.max(7, Math.min(365, Number(b.keepDays) || 30));
+        await sql`UPDATE app_settings SET backup_auto = ${b.auto !== false}, backup_keep_days = ${keep} WHERE id = 1`;
+        await logGdpr(auth, "BACKUP_SETTINGS", `Automatic daily backups ${b.auto !== false ? "on" : "OFF"}; keep ${keep} days`);
+        return json(await getBackupSettings());
+      }
+      if (path === "/api/backups/purge" && method === "POST") return json({ deleted: await purgeOldBackups(auth, "manual") });
+      if (path === "/api/backups/download" && method === "GET") {
+        const key = String(url.searchParams.get("key") || "");
+        if (!/^backups\/[\w.-]+\.json$/.test(key)) return json({ error: "Not a backup file." }, 400);
+        const f = s3.file(key);
+        if (!(await f.exists())) return json({ error: "Not found" }, 404);
+        await logGdpr(auth, "BACKUP_DOWNLOADED", `Backup ${key} downloaded by ${auth.name}`);
+        return new Response(await f.arrayBuffer(), { headers: { "Content-Type": "application/json", "Content-Disposition": `attachment; filename="${key.split("/").pop()}"`, "Cache-Control": "no-store" } });
+      }
+      if (path === "/api/backups/upload" && method === "POST") {
+        const id = await startJob("UPLOAD", "manual", auth);
+        try {
+          const text = await req.text();
+          if (text.length > 200 * 1048576) throw new Error("File too large (200 MB max).");
+          const data = JSON.parse(text);
+          if (!data || !Array.isArray(data.users) || !Array.isArray(data.incidents)) throw new Error("This file doesn't look like a Dynamo backup.");
+          const key = `backups/db-snapshot-${new Date().toISOString().replace(/[:.]/g, "-")}-uploaded.json`;
+          await s3.file(key).write(text, { type: "application/json" });
+          await finishJob(id, "OK", { key, size: text.length, details: "Uploaded backup file (can now be restore-tested or restored)" });
+          await logGdpr(auth, "BACKUP_UPLOADED", `Backup file uploaded by ${auth.name} as ${key}`);
+          return json({ ok: true, key });
+        } catch (e: any) {
+          await finishJob(id, "FAILED", { details: String(e?.message || e).slice(0, 300) });
+          return json({ error: e?.message || String(e) }, 400);
+        }
+      }
+      return json({ error: "Not found" }, 404);
     }
 
     const msResponse = await handleMicrosoftAuth(req, url, path, method);

@@ -44,6 +44,10 @@ Rules:
 - Gaps: there's no button for it on the screens yet; it doesn't include `incident_deadline_alerts`; it doesn't copy the photos/files; there's no one-click restore; and it sits in the same bucket as the live files.
 - It holds personal and health data, so old snapshots must be deleted under the retention rules (SEED to-do 5). Keep only the latest few.
 
+## 5b. Built into Dynamo (30 Nov 2026)
+
+**Admin → Backups**: automatic daily backups (kept 30 days, newest 3 always kept), take backup now, restore test, real restore (typed RESTORE, safety backup first, all-or-nothing, never deletes CD register entries, audit log or data protection log), download to OneDrive and upload back, and a backup task log with a traffic light. **Admin → System Health** shows backups alongside database size, file store, security and settings. Steps 2 and 4 of the plan below are now done inside Dynamo; step 1 (Railway Pro volume backups) is still recommended as a second, independent layer, and step 3 (second copy of photos/Datix files) is still to do.
+
 ## 6. Recommended backup plan
 
 1. **Upgrade the Railway workspace to Pro** (check the current price at railway.com/pricing). This unlocks volume backups and higher limits, and is also the starting point for the Railway health-data/DPA conversation (SEED 9a). Then:

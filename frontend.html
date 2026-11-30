@@ -593,6 +593,14 @@ const api = {
   createStaffLink: (id, purpose) => request(`/staff/${id}/link`, { method: 'POST', body: { purpose } }),
   getAccountLink: (token) => request('/account-link', { params: { token } }),
   listAudit: (params) => request('/audit', { params }),
+  systemHealth: () => request('/system/health'),
+  listBackups: () => request('/backups'),
+  runBackup: () => request('/backups/run', { method: 'POST' }),
+  testBackup: (key) => request('/backups/test', { method: 'POST', body: { key } }),
+  restoreBackup: (key) => request('/backups/restore', { method: 'POST', body: { key, confirm: 'RESTORE' } }),
+  saveBackupSettings: (data) => request('/backups/settings', { method: 'PUT', body: data }),
+  purgeBackups: () => request('/backups/purge', { method: 'POST' }),
+  downloadBackup: (key) => downloadBlob('/backups/download?key=' + encodeURIComponent(key)),
   exportAudit: (params) => downloadBlob('/audit/export?' + new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null)).toString()),
   useAccountLink: (token, password) => request('/account-link', { method: 'POST', body: { token, password } }),
   getStaffProfile: (id) => request(`/staff/${id}`),
@@ -894,9 +902,14 @@ function buildNav(user) {
       { to: '/case-notes', label: 'Case Notes', icon: '📝' },
     ] });
   }
-  const account = [{ to: '/settings', label: 'Settings', icon: '⚙️' }];
-  if (user?.role === 'ADMIN') account.push({ to: '/audit', label: 'Audit Log', icon: '🧾' });
-  nav.push({ section: 'ACCOUNT', items: account });
+  if (user?.role === 'ADMIN') {
+    nav.push({ section: 'ADMIN', items: [
+      { to: '/system', label: 'System Health', icon: '🚦' },
+      { to: '/backups', label: 'Backups', icon: '💾' },
+      { to: '/audit', label: 'Audit Log', icon: '🧾' },
+    ] });
+  }
+  nav.push({ section: 'ACCOUNT', items: [{ to: '/settings', label: 'Settings', icon: '⚙️' }] });
   return nav;
 }
 
@@ -931,7 +944,9 @@ function Layout({ children }) {
     : location.pathname.startsWith('/staff') ? 'Staff'
     : location.pathname.startsWith('/case-notes') ? 'Case Notes'
     : location.pathname.startsWith('/settings') ? 'Settings'
-    : location.pathname.startsWith('/audit') ? 'Audit Log' : 'Incident Reporting';
+    : location.pathname.startsWith('/audit') ? 'Audit Log'
+    : location.pathname.startsWith('/system') ? 'System Health'
+    : location.pathname.startsWith('/backups') ? 'Backups' : 'Incident Reporting';
 
   return (
     <div className="app-shell">
@@ -3955,6 +3970,200 @@ function TwoFactorSettingsCard() {
   );
 }
 
+// ---- Traffic lights, System Health and Backups (admins only) ----
+const LIGHT = {
+  green: { bg: '#dcfce7', fg: '#166534', dot: '#16a34a', label: 'OK' },
+  amber: { bg: '#fef3c7', fg: '#92400e', dot: '#f59e0b', label: 'Needs attention' },
+  red: { bg: '#fee2e2', fg: '#991b1b', dot: '#dc2626', label: 'Problem' },
+  grey: { bg: '#f1f5f9', fg: '#475569', dot: '#94a3b8', label: 'Not in use' },
+};
+function TrafficLight({ light, big }) {
+  const l = LIGHT[light] || LIGHT.grey;
+  return <span title={l.label} style={{ display: 'inline-flex', alignItems: 'center', gap: 6, background: l.bg, color: l.fg, borderRadius: 999, padding: big ? '6px 14px' : '2px 10px', fontWeight: 700, fontSize: big ? 15 : 12 }}>
+    <span style={{ width: big ? 14 : 10, height: big ? 14 : 10, borderRadius: '50%', background: l.dot, boxShadow: `0 0 0 3px ${l.bg}` }} />{l.label}</span>;
+}
+function fmtBytes(n) { if (n == null) return ''; return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+// Small traffic-light strip on the Dashboard for admins.
+function AdminHealthStrip() {
+  const [h, setH] = useState(null);
+  const navigate = useNavigate();
+  useEffect(() => { api.systemHealth().then(setH).catch(() => {}); }, []);
+  if (!h) return null;
+  const issues = h.checks.filter((c) => c.light === 'red' || c.light === 'amber');
+  return (
+    <div className="card" style={{ marginBottom: 14, display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', cursor: 'pointer', borderLeft: `6px solid ${(LIGHT[h.overall] || LIGHT.grey).dot}` }} onClick={() => navigate('/system')}>
+      <strong>System health</strong><TrafficLight light={h.overall} />
+      <span className="muted" style={{ fontSize: 13 }}>{issues.length ? issues.map((c) => c.title).join(' · ') + ' — click for details' : 'Everything is working'}</span>
+    </div>
+  );
+}
+
+function SystemHealth() {
+  const [h, setH] = useState(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  const navigate = useNavigate();
+  async function load() { setLoading(true); setError(''); try { setH(await api.systemHealth()); } catch (e) { setError(e.message); } finally { setLoading(false); } }
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, []);
+  const links = { backups: '/backups', security: '/audit', settings: null };
+  return (
+    <div className="page">
+      <div className="page-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+        <h2 style={{ margin: 0 }}>System Health</h2>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+          {h && <TrafficLight light={h.overall} big />}
+          <button type="button" className="btn btn-ghost" onClick={load} disabled={loading}>{loading ? 'Checking…' : 'Check now'}</button>
+        </div>
+      </div>
+      <p className="muted" style={{ marginTop: -6 }}>Green: all good. Amber: needs attention soon. Red: a problem to fix now. Grey: not in use. Refreshes every minute{h ? ` · checked ${new Date(h.checkedAt).toLocaleTimeString('en-GB')}` : ''}.</p>
+      {error && <div className="error-banner">{error}</div>}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 14 }}>
+        {(h?.checks || []).map((c) => (
+          <div key={c.key} className="card" style={{ borderLeft: `6px solid ${(LIGHT[c.light] || LIGHT.grey).dot}`, cursor: links[c.key] ? 'pointer' : 'default' }} onClick={() => links[c.key] && navigate(links[c.key])}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <strong>{c.title}</strong><TrafficLight light={c.light} />
+            </div>
+            <div style={{ marginTop: 8 }}>{c.summary}</div>
+            {c.detail?.length ? <ul className="muted" style={{ fontSize: 13, margin: '8px 0 0', paddingLeft: 18 }}>{c.detail.map((d, i) => <li key={i}>{d}</li>)}</ul> : null}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+const JOB_LABELS = { BACKUP: 'Backup', RESTORE_TEST: 'Restore test', RESTORE: 'Restore', PURGE: 'Old backups deleted', UPLOAD: 'Backup uploaded' };
+function Backups() {
+  const [d, setD] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState(null);
+  const [testResult, setTestResult] = useState(null);
+  const [restoreKey, setRestoreKey] = useState(null);
+  const [confirmText, setConfirmText] = useState('');
+  const [keepDays, setKeepDays] = useState(30);
+  const [auto, setAuto] = useState(true);
+  const fileRef = useRef(null);
+  async function load() { try { const r = await api.listBackups(); setD(r); setKeepDays(r.settings.keepDays); setAuto(r.settings.auto); } catch (e) { setMsg({ err: e.message }); } }
+  useEffect(() => { load(); }, []);
+  async function act(label, fn, okText) {
+    setBusy(label); setMsg(null);
+    try { const r = await fn(); if (r && r.ok === false) throw new Error(r.error || 'Failed'); setMsg({ ok: okText ? okText(r) : 'Done.' }); return r; }
+    catch (e) { setMsg({ err: e.message }); } finally { setBusy(''); load(); }
+  }
+  async function upload(e) {
+    const f = e.target.files?.[0]; e.target.value = '';
+    if (!f) return;
+    await act('upload', async () => {
+      const res = await fetch('/api/backups/upload', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` }, body: await f.text() });
+      const j = await res.json(); if (!res.ok) throw new Error(j.error || 'Upload failed'); return j;
+    }, (r) => `Uploaded as ${r.key}. You can now test or restore it.`);
+  }
+  const fmt = (t) => t ? new Date(t).toLocaleString('en-GB') : '';
+  return (
+    <div className="page">
+      <div className="page-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <h2 style={{ margin: 0 }}>Backups</h2>{d && <TrafficLight light={d.light} big />}
+      </div>
+      {d && <p style={{ marginTop: -4 }}>{d.reasons.join(' · ')}</p>}
+      {msg?.ok && <div className="success-banner">{msg.ok}</div>}
+      {msg?.err && <div className="error-banner">{msg.err}</div>}
+
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-primary" disabled={!!busy} onClick={() => act('run', api.runBackup, (r) => `Backup saved (${fmtBytes(r.size)}).`)}>{busy === 'run' ? 'Backing up…' : 'Take backup now'}</button>
+          <button type="button" className="btn btn-ghost" disabled={!!busy || !d?.backups?.length} onClick={async () => { const r = await act('test', () => api.testBackup(null), (r) => r.ok ? 'Restore test passed: the latest backup can be restored.' : 'Restore test found problems.'); if (r) setTestResult(r); }}>{busy === 'test' ? 'Testing…' : 'Test restore of latest backup'}</button>
+          <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => fileRef.current?.click()}>{busy === 'upload' ? 'Uploading…' : 'Upload a backup file'}</button>
+          <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={upload} />
+        </div>
+        <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>Backups hold the whole database (not photos or Datix files, which stay in the file store) and are kept in Amsterdam. <strong>Download</strong> saves a copy to your computer, for example your OneDrive Backups folder. It contains all staff and patient-related records, so keep it somewhere only directors can open.</p>
+        {testResult && (
+          <details style={{ marginTop: 10 }} open={!testResult.ok}>
+            <summary>{testResult.ok ? '✅' : '❌'} Restore test details ({testResult.tables.length} tables)</summary>
+            <table className="table"><thead><tr><th>Table</th><th>Rows in backup</th><th>Rows restored</th><th /></tr></thead>
+              <tbody>{testResult.tables.map((t) => <tr key={t.table}><td>{t.table}</td><td>{t.inBackup}</td><td>{t.restored}</td><td>{t.ok ? '✅' : '❌'}</td></tr>)}</tbody></table>
+          </details>
+        )}
+      </div>
+
+      <div className="card" style={{ marginBottom: 14 }}>
+        <div className="settings-section-title">Automatic backups</div>
+        <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} style={{ width: 'auto' }} /> Take a backup automatically every day</label>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>Keep backups for <input type="number" min={7} max={365} value={keepDays} onChange={(e) => setKeepDays(e.target.value)} style={{ width: 80 }} /> days</label>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => act('settings', () => api.saveBackupSettings({ auto, keepDays: Number(keepDays) }), () => 'Backup settings saved.')}>Save</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => act('purge', api.purgeBackups, (r) => `${r.deleted} old backup(s) deleted.`)}>Delete old backups now</button>
+        </div>
+        <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>The newest 3 backups are always kept. Older ones are deleted automatically after the number of days above (minimum 7), because they contain personal data.</p>
+      </div>
+
+      <div className="card" style={{ marginBottom: 14, padding: 0, overflowX: 'auto' }}>
+        <div className="settings-section-title" style={{ padding: '14px 16px 0' }}>Backups ({d?.backups?.length || 0})</div>
+        <table className="table">
+          <thead><tr><th>Taken</th><th>Size</th><th>File</th><th /></tr></thead>
+          <tbody>
+            {(d?.backups || []).map((b, i) => (
+              <tr key={b.key}>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmt(b.takenAt)}{i === 0 && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Latest</span>}</td>
+                <td>{fmtBytes(b.size)}</td>
+                <td className="muted" style={{ fontSize: 12 }}>{b.key.replace('backups/', '')}</td>
+                <td className="actions-cell" style={{ whiteSpace: 'nowrap' }}>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={async () => { const r = await act('test', () => api.testBackup(b.key), (r) => r.ok ? `Restore test passed for ${fmt(b.takenAt)}.` : 'Restore test found problems.'); if (r) setTestResult(r); }}>Test</button>
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => api.downloadBackup(b.key).catch((e) => setMsg({ err: e.message }))}>Download</button>
+                  <button type="button" className="btn btn-ghost btn-sm" style={{ color: '#b91c1c' }} disabled={!!busy} onClick={() => { setRestoreKey(b); setConfirmText(''); }}>Restore…</button>
+                </td>
+              </tr>
+            ))}
+            {!d?.backups?.length && <tr><td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 16 }}>No backups yet. Click <strong>Take backup now</strong>.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
+        <div className="settings-section-title" style={{ padding: '14px 16px 0' }}>Backup task log</div>
+        <table className="table">
+          <thead><tr><th>When</th><th>Task</th><th>Started by</th><th>Result</th><th>Details</th></tr></thead>
+          <tbody>
+            {(d?.jobs || []).map((j) => (
+              <tr key={j.id}>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmt(j.startedAt)}</td>
+                <td>{JOB_LABELS[j.kind] || j.kind}{j.trigger !== 'manual' ? <span className="muted" style={{ fontSize: 12 }}> · {j.trigger === 'scheduled' ? 'automatic' : j.trigger}</span> : null}</td>
+                <td>{j.actorName || '—'}</td>
+                <td><TrafficLight light={j.status === 'OK' ? 'green' : j.status === 'FAILED' ? 'red' : 'amber'} /></td>
+                <td className="muted" style={{ fontSize: 13 }}>{j.details}{j.size ? ` · ${fmtBytes(j.size)}` : ''}</td>
+              </tr>
+            ))}
+            {!d?.jobs?.length && <tr><td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 16 }}>No backup tasks yet.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+
+      {restoreKey && (
+        <div className="modal-backdrop" onMouseDown={() => !busy && setRestoreKey(null)}>
+          <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-header"><h2>Restore from backup</h2></div>
+            <div className="error-banner">This replaces Dynamo's current records with the backup from <strong>{fmt(restoreKey.takenAt)}</strong>. Anything added or changed since then (incidents, vehicles, medication, meetings, case notes, Datix records) will be lost.</div>
+            <ul style={{ fontSize: 14 }}>
+              <li>A fresh backup is taken first, so you can undo this by restoring that one.</li>
+              <li>Controlled drugs register entries, the audit log and the data protection log are <strong>never deleted</strong>; anything missing is added back from the backup.</li>
+              <li>Staff accounts are updated from the backup; accounts added since are kept.</li>
+              <li>Photos and Datix files aren't in backups and are left as they are.</li>
+              <li>It's all or nothing: if anything goes wrong, nothing is changed.</li>
+            </ul>
+            <label>Type RESTORE to confirm</label>
+            <input value={confirmText} onChange={(e) => setConfirmText(e.target.value)} />
+            <div className="modal-footer"><div /><div className="modal-footer-right">
+              <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => setRestoreKey(null)}>Cancel</button>
+              <button type="button" className="btn btn-primary" style={{ background: '#b91c1c' }} disabled={confirmText !== 'RESTORE' || !!busy}
+                onClick={async () => { const k = restoreKey.key; const r = await act('restore', () => api.restoreBackup(k), (r) => `Restored. A safety backup was taken first (${r.safetyBackup.replace('backups/', '')}).`); if (r) setRestoreKey(null); }}>
+                {busy === 'restore' ? 'Restoring…' : 'Restore'}
+              </button>
+            </div></div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ---- Audit log (admins only) ----
 const AUDIT_ACTIONS = ['SIGN_IN', 'SIGN_IN_FAILED', 'VIEW', 'OPEN', 'CREATE', 'UPDATE', 'DELETE', 'EXPORT', 'REFUSED'];
 const AUDIT_ACTION_LABELS = { SIGN_IN: 'Signed in', SIGN_IN_FAILED: 'Failed sign-in', VIEW: 'Viewed', OPEN: 'Opened (with reason)', CREATE: 'Created / submitted', UPDATE: 'Changed', DELETE: 'Deleted', EXPORT: 'Downloaded / exported', REFUSED: 'Refused (no access)' };
@@ -5480,6 +5689,7 @@ function Dashboard() {
       <div className="page-header">
         <h1>Dashboard</h1>
       </div>
+      {user?.role === 'ADMIN' && <AdminHealthStrip />}
 
       <div className="kpi-grid">
         <div className="kpi-card">
@@ -9653,6 +9863,8 @@ function AppRoutes() {
                 <Route path="/datix-dashboard" element={<AdminRoute section="datix"><DatixDashboard /></AdminRoute>} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="/audit" element={<AdminOnlyRoute><AuditLog /></AdminOnlyRoute>} />
+                <Route path="/system" element={<AdminOnlyRoute><SystemHealth /></AdminOnlyRoute>} />
+                <Route path="/backups" element={<AdminOnlyRoute><Backups /></AdminOnlyRoute>} />
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>
             </Layout>
