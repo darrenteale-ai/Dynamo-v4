@@ -1,0 +1,134 @@
+# Making Dynamo GDPR-compliant
+
+*Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
+
+## Update — 30 November 2026
+
+- **Old US file store deleted.** Before deleting, Dynamo's copy check ran (13:15 UTC): 21 files found, all 21 already in the EU bucket with matching sizes, 0 missing, 0 failed (logged in `gdpr_log` as STORAGE_MIGRATION). Bucket `dynamo-documents` (sjc) was then deleted, and the five `LEGACY_BUCKET_*` variables removed from `dynamo-app` (redeployed 13:45 UTC, healthy).
+- **Database snapshot** taken before the clean-up: `backups/db-snapshot-2026-11-30T13-15-20-778Z.json` in the EU bucket (logged as DB_SNAPSHOT). It holds personal and health data: keep only the latest few snapshots and delete older ones under the retention schedule.
+- **No Railway backups exist:** the workspace is on the Hobby plan, which allows 0 volume backups. Plan in `docs/railway-api-and-backups.md` (Pro plan + scheduled backups, weekly encrypted copy to a restricted SharePoint site via Microsoft Graph `Sites.Selected`, quarterly restore test).
+- **Still in the USA:** old `Dynamo-v4` service (still publicly reachable), `Postgres-QGT-` (5 GB) and the two unattached `Dynamo-Rota` volumes. Waiting for Darren's decision.
+- **Security changes:** Show/Hide button on password boxes (sign-in, staff, settings); the controlled drugs witness password deliberately has none. Browsers are now told which box is the current vs new password. No new personal data.
+- **Only one account (Darren) exists in Dynamo.** Add a second admin so a locked-out admin can be reset.
+- **Planned (not built):** full audit log of every view, change, export and sign-in (needs DPIA update), and "Sign in with Microsoft" via Entra ID (only name, email and Microsoft account ID would come from Microsoft). See SEED.md §9b.
+
+## Backend GDPR review — 26 November 2026
+
+Reviewed the live code (`Dynamo-v4@dynamo-app`, commit 54330c3, deployed 24 Nov) and the Railway setup. **Verdict: not yet ready to call GDPR-compliant.** The data-protection features are solid; the gaps are access control, leftover US data and configuration.
+
+### Must fix before sign-off
+
+**26 Nov update:** items 1, 4 (medication retention) and 5 (IP spoofing), plus the hard-coded passwords and password rule, were fixed in commit `e51e5a1` (live 14:10 UTC). Two-factor sign-in followed in commit `5bb3ab2`. Storage check on boot showed all 20 files already in the EU bucket, so `LEGACY_BUCKET_*` can be removed.
+
+1. ✅ *Fixed 26 Nov.* **Managers can make themselves admin.** `POST /api/staff` and `PUT /api/staff/:id` accept `role: "ADMIN"` from any manager (including on their own account), and `/api/staff/reset-password` lets a manager reset an admin's password and see the temporary one. This undoes the "admins only" protection on `/gdpr` (exports, anonymise, retention). Restrict role changes and admin password resets to admins.
+2. **Personal data still in the USA.** *Partly done 30 Nov:* bucket `dynamo-documents` deleted and `LEGACY_BUCKET_*` removed (see update above). Still to do: in `profound-bravery`, service `Dynamo-v4` (sfo, start command runs `prisma db push`) and `Postgres-QGT-` with a 5 GB volume (sfo); in `Dynamo-Rota`, two unattached volumes (sfo). Check contents, then delete or move.
+3. **Privacy notice has no contact details.** `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_DPO_NAME` aren't set on `dynamo-app` (Art. 13 requires the controller's contact details).
+4. **Retention gaps.** Retention is off until periods are entered on `/gdpr` (check it has been done). ✅ *Fixed 26 Nov:* new "Medication records" setting (min 24 months) removes names from drug bag sign-outs, bag history and stock movements.
+5. ✅ *Fixed 26 Nov.* IP spoofing fixed (uses Railway's `X-Real-IP`); **two-factor sign-in** (authenticator app + 10 recovery codes) required for every account since commit `5bb3ab2` (live 14:34 UTC). Secrets encrypted with `MFA_ENCRYPTION_KEY` (Railway variable — never change it, or everyone must set up again). Emergency switches: `MFA_REQUIRED=0` turns the requirement off; `MFA_RESET_EMAIL=<email>` resets one account at start-up (remove afterwards).
+
+### Should fix
+- ✅ *Fixed 26 Nov* (no fallbacks; 12+ character rule; temp password shown once). Was: hard-coded fallbacks: `JWT_SECRET` → `dev-secret-change-me`, admin → `ChangeMe123!`, new staff with no password → `Password123!`. No password strength rule. Remove fallbacks (fail to start instead) and require a strong password.
+- Remove leftover variables: `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*`, `APP_NEXT_*`, `DUMP_FRONTEND`. The bucket's `backups/` folder now holds the 30 Nov snapshot (kept as the current backup); delete any older snapshots.
+- ✅ *Fixed 26 Nov (`02f7f1f`).* Staff "Remove" no longer hard-deletes: the account is kept but signed out and blocked, listed under Staff → Removed staff (restorable), and anonymised by the leaver retention period. Logged in `gdpr_log`.
+- Logs include email addresses (e.g. "Skipping … email to …"). The escalation sweep also re-logs the same five 14/11 incidents every few seconds because nothing is marked escalated when email is off.
+- `RESEND_API_KEY` still unset, so no alert emails go out. When enabled: DPA with Resend, EU region.
+- Railway Hobby plan: no backups (confirmed 30 Nov); DPA cover still to confirm.
+- **Railway's DPA excludes special-category data** (Exhibit A: "Sensitive Data or Special Categories of Data: None"; Railway won't amend it). Dynamo's incidents, attachments, Datix documents and CD register hold health data, so hosting terms don't cover them. Needs legal advice and a hosting decision (see SEED.md §9a). Added 30 Nov.
+
+### Already in place
+Short sessions re-checked against the database, security headers and `no-store`, reason-required access to incidents with audit entries (24 Nov), incident list no longer carries clinical details, subject-access export and anonymise covering all modules including drug bags, `gdpr_log`, data minimisation in emails, live app/database/bucket in Amsterdam.
+
+Organisational items in §2 below still apply.
+
+## Status — updated 9 October 2026
+
+**Where the live app is:** Railway service `dynamo-app` (project `profound-bravery`, Amsterdam), free plan.
+
+### How the app is deployed (changed 9 Oct — read before changing it)
+
+- Since 9 Oct the app builds from GitHub: repo **`darrenteale-ai/Dynamo-v4`, branch `dynamo-app`** (files: `index.tsx`, `frontend.html`, `guide.html`, `package.json`, `railway.json`). Pushing to that branch redeploys automatically.
+- Railway service settings: start command `bun index.tsx`, healthcheck `/api/health` (120 s). With the healthcheck, the old version keeps serving until the new one is healthy.
+- **Never merge into `main` of Dynamo-v4.** The old `Dynamo-v4` service deploys from `main`, and its start command runs `prisma db push`.
+- The frontend is `frontend.html` in the branch. The `FRONTEND_B64_*` / `DYNAMO_HTML_B64_*` variables are only a fallback if that file is missing.
+- Obsolete since 9 Oct (safe to delete in the dashboard): `APP_CODE_*`, `APP_NEXT_*`, `DUMP_FRONTEND`, and the project doc `claude/dynamo-app-loader.tsx`. The project copy `claude/dynamo-app-source.tsx` is from 6 Oct and out of date — the GitHub branch is the source of truth.
+- 9 Oct incident: switching from the old Function setup to the repo kept the old start command, giving ~4 min downtime (10:42–10:46 UTC); restored by rolling back, then redeployed cleanly at 10:47 UTC.
+- Note: Dynamo-v4 is a **public** repo, so the app's source is publicly visible (no secrets are in it — all are Railway variables). History scanned 30 Nov: no real secrets found.
+
+### Fleet Management (live 9 Oct)
+
+- Sidebar tab **Fleet Management** (admins/managers): vehicles with MOT / service / insurance / tax due dates (overdue / due within 30 days), daily checks, defects (open / resolve).
+- Crew daily vehicle check form at **`/vdi`** (no login; `?reg=AB12CDE` pre-selects a vehicle). **Print QR codes** (`/fleet/qr`) prints one code per vehicle plus a general one.
+- Failed check items need a note and create a defect; managers are emailed (once `RESEND_API_KEY` is set).
+- GDPR: vehicle checks are included in subject-access exports and anonymisation (matched by name); retention setting "Vehicle checks" (min 12 months) on `/gdpr`; privacy notice updated.
+- Also fixed: name-only / email-only searches on `/gdpr` crashed (invalid null-byte placeholder).
+
+### Company Assets (live 9 Oct, removed from the app 6 Nov)
+
+- **6 Nov 2026: removed at Darren's request** (commit `e10b27c`). The page, sidebar item and `/api/assets` endpoints are gone. The `assets` and `asset_issues` tables and their data are **kept** and remain in subject-access exports and anonymisation. Delete the data only if Darren asks (permanent).
+- What it was: sidebar section **ASSETS → Company Assets** (admins/managers): equipment register with asset tag (auto `A-0001`…), category, make/model, serial, usual location, status, purchase date/cost, and service / calibration / PAT due dates. Issue an item to a named person and/or a vehicle; return records condition. Full history per item.
+- GDPR: equipment issued to a person is included in subject-access exports and anonymisation (matched by name); privacy notice mentions it. No automatic retention for issue records.
+
+### QR incident report form (6 Nov)
+
+- Location on `/report` is now a required dropdown: LUTON BASE, STEVENAGE, SOUTHALL. No new personal data.
+
+### Live now
+
+- **Security (Art. 32)**: admin password no longer logged; login lockout (5 fails per account / 20 per IP per 15 min); 12-hour sessions re-checked against the database on every request; security headers + `no-store` on API responses; alert emails no longer contain incident descriptions; public report form throttled (20/hour/IP).
+- **Data subject rights** at `/gdpr` (admins only): search a person by staff account / email / name, download a subject-access export (JSON, with a redaction warning), anonymise a person (requires typing ANONYMISE; clinical free text is listed for manual redaction, not auto-edited).
+- **Retention** at `/gdpr`: **off until periods are entered** (incidents min 36 months, case notes min 12, vehicle checks min 12, medication records min 24, Datix documents min 36). Preview before running; runs about daily once set.
+- **Accountability**: `gdpr_log` table records every export, anonymisation, retention run and storage operation.
+- **Privacy notice** at `/privacy`, linked from every page. Says data is held in the EU (Amsterdam). Contact details via env vars `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_DPO_NAME` (currently blank). Lawful-basis wording is a draft for legal review.
+
+### Moving data out of the USA — done for the live app
+
+| Item | Was | Now |
+|---|---|---|
+| Photos/documents bucket | `dynamo-documents`, US West | `dynamo-documents-eu`, Amsterdam; all 18 files copied and size-verified (6 Oct); re-checked 30 Nov (21 files, all present) and the US bucket deleted |
+| App (`dynamo-app`) | US West | Amsterdam (6 Oct) |
+| Database (`Postgres` + volume) | US West | Amsterdam — migrated 7 Oct; record counts identical before and after |
+
+Remaining clean-up:
+1. ✅ *Done 30 Nov.* Remove the `LEGACY_BUCKET_*` variables.
+2. ✅ *Done 30 Nov.* Delete the old US bucket `dynamo-documents`.
+3. The old `Dynamo-v4` service and the `Dynamo-Rota` project are still in US West — check whether they hold real personal data; delete or move them.
+
+### Other findings
+
+- **Default admin password** was `ChangeMe123!` and was written to the logs on every restart — change it if not done.
+- Dynamo repos on GitHub are **public**; consider making them private.
+- `RESEND_API_KEY` isn't set, so no emails are sent yet. When it is, sign a DPA with Resend and check its data region.
+- Railway Hobby plan: no backups (confirmed 30 Nov); check Railway's DPA and terms cover this use.
+
+## 1. What personal data Dynamo holds
+
+| Table | Personal data | Notes |
+|---|---|---|
+| `users` | name, email, phone, password hash, role | Staff accounts |
+| `incidents` | reporter, crew names, `people_involved`, `description`, `location`, `reporter_email`, vehicle reg | **Likely special category (health) data** |
+| `incident_attachments` | photos/files | Same special-category concern |
+| `corrective_actions`, `safety_alerts`, `safety_alert_acks` | staff names | Lower risk |
+| `incident_audit_log` | actor name + details (incl. reason for opening) | Accountability evidence |
+| `case_notes` / `case_note_entries` | free text, author | Check for patient data |
+| `vehicles` | none (registrations, due dates) | — |
+| `vdi_checks`, `vehicle_defects` | crew member name, defect notes | Low risk; retention setting available |
+| `drug_bags`, `drug_bag_movements`, `drug_bag_events` | crew names, crew mate, event attended, who signed in/out | Covered by export and anonymise; "Medication records" retention setting |
+| `med_items`, `med_batches`, `med_movements` | name of person making each stock movement | "Medication records" retention setting |
+| `cd_drugs`, `cd_entries` | person making each entry, witness name/role, administered by, patient record reference | Controlled drugs register (added 27 Nov): in subject-access exports; kept ≥ 2 years from last entry; not anonymised (Misuse of Drugs Regulations 2001, legal obligation) |
+| `meetings`, `meeting_actions` | chair, attendees, action owners, notes | In subject-access exports |
+| `datix_documents`, `datix_events`, `datix_trusts` (+ files in EU bucket under `datix/`) | documents from NHS trusts' Datix (may include patient health data), uploader, who opened/edited; trust contact name/email | **Likely special category**; export lists matches (files checked by hand); retention setting "Datix documents" (min 36 months) deletes file + record. Added 26 Nov (`e7fd9fe`). |
+| `assets` | none (equipment details) | Module removed from the app 6 Nov; data kept |
+| `asset_issues` | name of person issued to, notes, issuing/returning manager | Module removed 6 Nov; data kept; still covered by export and anonymise |
+| `gdpr_log` | acting admin's name | Record of data protection actions |
+| Bucket `backups/` | full-database JSON snapshots (all tables above) | Added to the data map 30 Nov; keep only the latest few |
+
+## 2. Organisational work still needed (can't be done in code)
+
+- Confirm lawful basis + Article 9 condition; legal review of `/privacy`; set the contact env vars.
+- Record of Processing Activities (ROPA) — §1 is the data map.
+- Retention schedule — decide periods, enter on `/gdpr`.
+- DPAs with Railway, the storage provider and Resend. Railway's DPA doesn't cover special-category data (see above). Total Group's DPA covers only their engineers' access.
+- DPIA (health data + staff audit logging).
+- Breach procedure (72-hour ICO notification).
+- Named data protection lead / DPO.
+- Confirm encryption at rest for Postgres and the bucket.

@@ -2,7 +2,7 @@
 
 **Keep this file up to date with every change.** Any change that adds, removes, renames or moves a screen, a crew QR page, a web address, a Railway service, a variable or a storage location must update this file in the same commit, and add a line to the change log at the bottom.
 
-*Last checked: 30 November 2026, against Railway (live) and GitHub branch `dynamo-app` at commit `4a7581c`.*
+*Last checked: 30 November 2026, against Railway (live) and GitHub branch `dynamo-app`.*
 
 ---
 
@@ -12,12 +12,11 @@
 
 | Item | Type | Region | What it is | Status | Keep? |
 |---|---|---|---|---|---|
-| **dynamo-app** | App service | Amsterdam (EU) | The live Dynamo app. Deploys automatically from GitHub `dynamo-app`. Start `bun index.tsx`, health check `/api/health` (120 s). 1 copy running. | Online, last deploy 27 Nov 2026 | ✅ Live |
+| **dynamo-app** | App service | Amsterdam (EU) | The live Dynamo app. Deploys automatically from GitHub `dynamo-app`. Start `bun index.tsx`, health check `/api/health` (120 s). 1 copy running. | Online, last deploy 30 Nov 2026 | ✅ Live |
 | **Postgres** | Database | Amsterdam (EU) | Dynamo's database. Volume `postgres-volume` (500 MB). | Online | ✅ Live |
 | **dynamo-documents-eu** | File bucket | Amsterdam (EU) | Photos and files. `datix/` = Datix documents, `incidents/` = incident photos. | Active | ✅ Live |
 | **Dynamo-v4** | App service | USA (sfo) | Old rota app. Deploys from `main` and runs `prisma db push` on start. **Still publicly reachable** at dynamo-v4-production.up.railway.app. | Online since 15 Oct 2026 | ❌ Remove (to-do 1) |
 | **Postgres-QGT-** | Database | USA (sfo) | Old rota database. Volume `postgres-volume-6jb1` (5 GB). | Online | ❌ Check, then remove |
-| **dynamo-documents** | File bucket | USA (sjc) | Old US bucket. All files confirmed copied to the EU bucket on 26 Nov. | Active | ❌ Check, then remove |
 
 Not set up: custom domain, private networking for dynamo-app, tracing, observability dashboard, monitors/alerts, **backups** (Hobby plan allows none; see `docs/railway-api-and-backups.md`). Database volume: about 0.12 GB used of 500 MB (30 Nov 2026).
 
@@ -30,14 +29,14 @@ Not set up: custom domain, private networking for dynamo-app, tracing, observabi
 
 ### Variables on dynamo-app (names only, never values)
 
-99 variables are set. Only about 10 are actually needed.
+94 variables are set (30 Nov). Only about 10 are actually needed.
 
 | Group | Names | Notes |
 |---|---|---|
 | Needed | `DATABASE_URL`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY`, `BUCKET_NAME`, `BUCKET_ENDPOINT`, `BUCKET_REGION`, `SEED_ADMIN_EMAIL` | **Never change or delete `MFA_ENCRYPTION_KEY`.** |
 | Not set yet (optional) | `DIGEST_SECRET`, `PUBLIC_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_DPO_NAME`, `PRIVACY_CONTROLLER`, `PRIVACY_HOSTING_LOCATION`, `PRIVACY_LAST_UPDATED` | Without `DIGEST_SECRET` the weekly digest and scheduled retention trigger can't be called. |
 | Emergency switches (not set; leave unset) | `MFA_REQUIRED`, `MFA_RESET_EMAIL` | Only for emergencies. |
-| Leftovers to remove | `LEGACY_BUCKET_*` (5), `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*` (9), `APP_NEXT_*` (4), `DUMP_FRONTEND`, `DYNAMO_DEPLOY_TRIGGER`, `FRONTEND_B64_*` (3), `FRONTEND_SHA256`, `DYNAMO_HTML_B64_*` (about 60) | See SEED.md to-do 2 and 5. |
+| Leftovers to remove | `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*` (9), `APP_NEXT_*` (4), `DUMP_FRONTEND`, `DYNAMO_DEPLOY_TRIGGER`, `FRONTEND_B64_*` (3), `FRONTEND_SHA256`, `DYNAMO_HTML_B64_*` (about 60) | See SEED.md to-do 2 and 5. |
 
 ---
 
@@ -134,8 +133,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Store | Location | Contents |
 |---|---|---|
 | Postgres (Railway) | Amsterdam | All tables listed in SEED.md section 8, including unused `assets` and `asset_issues` |
-| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/`, possibly `backups/` (to check) |
-| Old US stores | USA | Postgres-QGT-, bucket dynamo-documents, two Dynamo-Rota volumes (to remove) |
+| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/` (21 files on 30 Nov), `backups/` (database snapshots; latest 30 Nov 13:15) |
+| Old US stores | USA | Postgres-QGT-, two Dynamo-Rota volumes (to remove). US bucket deleted 30 Nov. |
 
 ## 5. Access register (who can get into what)
 
@@ -162,7 +161,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `JWT_SECRET` | Signing people in | Someone could pretend to be any user | Changing it signs everyone out (safe) |
 | `MFA_ENCRYPTION_KEY` | Everyone's two-factor setup | Weakens two-factor | **Never change or delete** |
 | `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY` | Photos and Datix files | Files breach | Can be reset in Railway bucket settings |
-| `LEGACY_BUCKET_*`, `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH` | Old US bucket, old admin login | Unnecessary risk | **Delete** (leftovers) |
+| `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH` | Old admin login | Unnecessary risk | **Delete** (leftovers) |
 
 Recommended: mark the live keys as *sealed* in Railway (nobody can read them back once set), keep human logins in a business password manager with EU data storage and emergency access for a second director, and turn on two-factor for every account above.
 
@@ -181,3 +180,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Railway plan (Hobby, no backups) and volume usage noted; API and backup doc added. | Claude for Darren |
 | 30 Nov 2026 | Show/Hide button on password boxes (sign-in, Staff add/edit, Settings). Guide v1.6. | Claude for Darren |
 | 30 Nov 2026 | Concertina sidebar: Dashboard pinned at top, each section folds open/shut, remembered per browser, current section opens automatically. Guide v1.7. | Claude for Darren |
+| 30 Nov 2026 | US bucket `dynamo-documents` deleted after copy check (21/21 files in EU, 0 missing); `LEGACY_BUCKET_*` (5) removed; database snapshot taken first. | Claude for Darren |
