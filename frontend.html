@@ -832,7 +832,23 @@ function fmtTime(d) {
   return new Date(d).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false });
 }
 
-function buildNav(isAdmin) {
+// Sidebar sections a manager can be given (admins always have all of them).
+const MENU_SECTIONS = [
+  { key: 'safety', label: 'Safety & Compliance', hint: 'Incidents, corrective actions, safety alerts' },
+  { key: 'meetings', label: "Managers' Meetings", hint: 'Daily and weekly meetings' },
+  { key: 'medication', label: 'Medication', hint: 'Drug bags, medication store, controlled drugs register' },
+  { key: 'datix', label: 'Datix', hint: 'Datix dashboard and documents (opening documents also needs Datix access)' },
+  { key: 'fleet', label: 'Fleet', hint: 'Vehicles, daily checks, defects' },
+  { key: 'resources', label: 'Resources', hint: 'Staff accounts and case notes' },
+];
+function canUse(user, key) {
+  if (!user) return false;
+  if (user.role === 'ADMIN') return true;
+  return Array.isArray(user.menuAccess) && user.menuAccess.includes(key);
+}
+
+function buildNav(user) {
+  const isAdmin = isMgrOrAdmin(user?.role);
   const nav = [];
   nav.push({ section: null, items: [{ to: '/dashboard', label: 'Dashboard', icon: '📊' }] });
   const safety = [
@@ -840,12 +856,14 @@ function buildNav(isAdmin) {
   ];
   if (isAdmin) safety.push({ to: '/actions', label: 'Corrective Actions', icon: '✅' });
   safety.push({ to: '/safety-alerts', label: 'Safety Alerts', icon: '⚠️' });
-  nav.push({ section: 'SAFETY & COMPLIANCE', items: safety });
-  if (isAdmin) {
+  if (canUse(user, 'safety')) nav.push({ section: 'SAFETY & COMPLIANCE', items: safety });
+  if (isAdmin && canUse(user, 'meetings')) {
     nav.push({ section: "MANAGERS' MEETINGS", items: [
       { to: '/meetings/daily', label: 'Daily Meeting', icon: '🗓️' },
       { to: '/meetings/weekly', label: 'Weekly Meeting', icon: '📋' },
     ] });
+  }
+  if (isAdmin && canUse(user, 'medication')) {
     nav.push({ section: 'MEDICATION', items: [
       { to: '/medication-dashboard', label: 'Medication Dashboard', icon: '📈' },
       { to: '/medication', label: 'Drug Bag Sign In / Sign Out', icon: '💊' },
@@ -853,18 +871,18 @@ function buildNav(isAdmin) {
       { to: '/controlled-drugs', label: 'Controlled Medication', icon: '🔐' },
     ] });
   }
-  if (isAdmin) {
+  if (isAdmin && canUse(user, 'datix')) {
     nav.push({ section: 'DATIX', items: [
       { to: '/datix-dashboard', label: 'Datix Dashboard', icon: '📈' },
       { to: '/datix', label: 'Datix Documents', icon: '📥' },
     ] });
   }
-  if (isAdmin) {
+  if (isAdmin && canUse(user, 'fleet')) {
     nav.push({ section: 'FLEET', items: [
       { to: '/fleet', label: 'Fleet Management', icon: '🚑' },
     ] });
   }
-  if (isAdmin) {
+  if (isAdmin && canUse(user, 'resources')) {
     nav.push({ section: 'RESOURCES', items: [
       { to: '/staff', label: 'Staff', icon: '👤' },
       { to: '/case-notes', label: 'Case Notes', icon: '📝' },
@@ -876,7 +894,7 @@ function buildNav(isAdmin) {
 
 function Layout({ children }) {
   const { user, logout } = useAuth();
-  const NAV = buildNav(isMgrOrAdmin(user?.role));
+  const NAV = buildNav(user);
   const location = useLocation();
   // Concertina sidebar: each section folds open/shut, choices are remembered
   // on this browser, and the section holding the current page always opens.
@@ -985,6 +1003,12 @@ function StaffModal({ staff, onClose, onSaved }) {
   const canManageDatix = isEdit && iAmAdmin && !!me?.datixAccess;
   const [datixAccess, setDatixAccess] = useState(!!staff?.datixAccess);
   const [datixRole, setDatixRole] = useState(staff?.datixRole || '');
+  // Which sidebar sections this manager can use. Only an admin can change it.
+  const [menuAccess, setMenuAccess] = useState(Array.isArray(staff?.menuAccess) ? staff.menuAccess : []);
+  const canManageMenus = iAmAdmin && role === 'MANAGER';
+  function toggleMenu(key) {
+    setMenuAccess((cur) => cur.includes(key) ? cur.filter((k) => k !== key) : [...cur, key]);
+  }
 
   async function handleSubmit(e) {
     e.preventDefault();
@@ -998,6 +1022,7 @@ function StaffModal({ staff, onClose, onSaved }) {
       const payload = { name, email, phone, role, active };
       if (password) payload.password = password;
       if (canManageDatix) { payload.datixAccess = datixAccess; payload.datixRole = datixAccess ? (datixRole || null) : null; }
+      if (canManageMenus) payload.menuAccess = menuAccess;
       if (isEdit) {
         await api.updateStaff(staff.id, payload);
       } else {
@@ -1080,6 +1105,28 @@ function StaffModal({ staff, onClose, onSaved }) {
             <PasswordInput autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={12} placeholder={isEdit ? 'Leave blank to keep current password' : 'Leave blank to generate a temporary password'} />
             <small className="muted">At least 12 characters; not a common password or your email name.</small>
           </div>
+
+          {role === 'MANAGER' && (canManageMenus || isEdit) && (
+            <div className="form-field form-field-wide" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+              <label>Sections this manager can use</label>
+              {canManageMenus ? (
+                <>
+                  <small className="muted" style={{ display: 'block', marginBottom: 6 }}>Dashboard and Settings are always available. Everything else is off until you switch it on.</small>
+                  {MENU_SECTIONS.map((m) => (
+                    <label key={m.key} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, fontWeight: 400, color: 'var(--text)', fontSize: 14, margin: '4px 0' }}>
+                      <input type="checkbox" checked={menuAccess.includes(m.key)} onChange={() => toggleMenu(m.key)} style={{ width: 'auto', marginTop: 3 }} />
+                      <span><strong>{m.label}</strong> <span className="muted" style={{ fontSize: 12 }}>— {m.hint}</span></span>
+                    </label>
+                  ))}
+                </>
+              ) : (
+                <div style={{ fontSize: 14 }}>
+                  {(staff?.menuAccess || []).length ? MENU_SECTIONS.filter((m) => staff.menuAccess.includes(m.key)).map((m) => m.label).join(', ') : 'None'}
+                  <div className="muted" style={{ fontSize: 12 }}>Only an admin can change this.</div>
+                </div>
+              )}
+            </div>
+          )}
 
           {isEdit && (
             <div className="form-field form-field-wide" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
@@ -3688,7 +3735,14 @@ function Staff() {
                   <td>{s.name}</td>
                   <td>{s.email}</td>
                   <td>{s.phone || '—'}</td>
-                  <td>{s.role}</td>
+                  <td>
+                    {s.role}
+                    {s.role === 'MANAGER' && (
+                      <div className="muted" style={{ fontSize: 12 }} title={MENU_SECTIONS.filter((m) => (s.menuAccess || []).includes(m.key)).map((m) => m.label).join(', ') || 'No sections'}>
+                        {(s.menuAccess || []).length ? `${s.menuAccess.length} of ${MENU_SECTIONS.length} sections` : 'No sections yet'}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     <span className={'badge ' + (s.active ? 'badge-green' : 'badge-grey')}>
                       {s.active ? 'Active' : 'Inactive'}
@@ -4089,7 +4143,7 @@ function Settings() {
         </div>
       )}
 
-      {isAdmin && (
+      {isAdmin && canUse(user, 'resources') && (
         <div className="card" style={{ maxWidth: 560, marginTop: 20 }}>
           <form onSubmit={handleResetPasswords}>
             {resetError && <div className="error-banner">{resetError}</div>}
@@ -5155,7 +5209,9 @@ function Dashboard() {
   const [alertsPending, setAlertsPending] = useState(0);
   const [loading, setLoading] = useState(true);
 
+  const hasSafety = canUse(user, 'safety');
   useEffect(() => {
+    if (!hasSafety) { setLoading(false); return; }
     api.listIncidents().then(setIncidents).finally(() => setLoading(false));
     if (isAdmin) {
       api.listActions({ overdue: 1 }).then(setOverdueActions).catch(() => {});
@@ -5166,6 +5222,25 @@ function Dashboard() {
 
   if (loading) {
     return <div className="page-loading">Loading…</div>;
+  }
+
+  if (!hasSafety) {
+    const mine = MENU_SECTIONS.filter((m) => canUse(user, m.key));
+    return (
+      <div className="page">
+        <div className="page-header"><h2>Welcome, {user?.name}</h2></div>
+        <div className="card" style={{ maxWidth: 620 }}>
+          {mine.length ? (
+            <>
+              <p>You have access to these sections. Open them from the sidebar:</p>
+              <ul>{mine.map((m) => <li key={m.key}><strong>{m.label}</strong> <span className="muted">({m.hint})</span></li>)}</ul>
+            </>
+          ) : (
+            <p>No sections have been switched on for your account yet. Ask an admin to give you access to the sections you need.</p>
+          )}
+        </div>
+      </div>
+    );
   }
 
   const total = incidents.length;
@@ -9298,9 +9373,11 @@ function PublicDrugBag() {
   );
 }
 
-function AdminRoute({ children }) {
+function AdminRoute({ children, section }) {
   const { user } = useAuth();
-  if (!isMgrOrAdmin(user?.role)) return <Navigate to="/incidents" replace />;
+  if (!isMgrOrAdmin(user?.role)) return <Navigate to="/dashboard" replace />;
+  // Managers only get the sections an admin has switched on for them.
+  if (section && !canUse(user, section)) return <Navigate to="/dashboard" replace />;
   return children;
 }
 
@@ -9326,21 +9403,21 @@ function AppRoutes() {
               <Routes>
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
                 <Route path="/dashboard" element={<Dashboard />} />
-                <Route path="/incidents" element={<Incidents />} />
-                <Route path="/actions" element={<AdminRoute><Actions /></AdminRoute>} />
-                <Route path="/safety-alerts" element={<SafetyAlerts />} />
-                <Route path="/fleet" element={<AdminRoute><FleetManagement /></AdminRoute>} />
-                <Route path="/medication" element={<AdminRoute><Medication /></AdminRoute>} />
-                <Route path="/medication-store" element={<AdminRoute><MedicationStore /></AdminRoute>} />
-                <Route path="/controlled-drugs" element={<AdminRoute><ControlledDrugs /></AdminRoute>} />
-                <Route path="/controlled-drugs/:id" element={<AdminRoute><CdRegister /></AdminRoute>} />
-                <Route path="/medication-dashboard" element={<AdminRoute><MedicationDashboard /></AdminRoute>} />
-                <Route path="/meetings/:type" element={<AdminRoute><MeetingsList /></AdminRoute>} />
-                <Route path="/meetings/:type/:id" element={<AdminRoute><MeetingEditor /></AdminRoute>} />
-                <Route path="/staff" element={<AdminRoute><Staff /></AdminRoute>} />
-                <Route path="/case-notes" element={<AdminRoute><CaseNotes /></AdminRoute>} />
-                <Route path="/datix" element={<AdminRoute><DatixDocuments /></AdminRoute>} />
-                <Route path="/datix-dashboard" element={<AdminRoute><DatixDashboard /></AdminRoute>} />
+                <Route path="/incidents" element={<AdminRoute section="safety"><Incidents /></AdminRoute>} />
+                <Route path="/actions" element={<AdminRoute section="safety"><Actions /></AdminRoute>} />
+                <Route path="/safety-alerts" element={<AdminRoute section="safety"><SafetyAlerts /></AdminRoute>} />
+                <Route path="/fleet" element={<AdminRoute section="fleet"><FleetManagement /></AdminRoute>} />
+                <Route path="/medication" element={<AdminRoute section="medication"><Medication /></AdminRoute>} />
+                <Route path="/medication-store" element={<AdminRoute section="medication"><MedicationStore /></AdminRoute>} />
+                <Route path="/controlled-drugs" element={<AdminRoute section="medication"><ControlledDrugs /></AdminRoute>} />
+                <Route path="/controlled-drugs/:id" element={<AdminRoute section="medication"><CdRegister /></AdminRoute>} />
+                <Route path="/medication-dashboard" element={<AdminRoute section="medication"><MedicationDashboard /></AdminRoute>} />
+                <Route path="/meetings/:type" element={<AdminRoute section="meetings"><MeetingsList /></AdminRoute>} />
+                <Route path="/meetings/:type/:id" element={<AdminRoute section="meetings"><MeetingEditor /></AdminRoute>} />
+                <Route path="/staff" element={<AdminRoute section="resources"><Staff /></AdminRoute>} />
+                <Route path="/case-notes" element={<AdminRoute section="resources"><CaseNotes /></AdminRoute>} />
+                <Route path="/datix" element={<AdminRoute section="datix"><DatixDocuments /></AdminRoute>} />
+                <Route path="/datix-dashboard" element={<AdminRoute section="datix"><DatixDashboard /></AdminRoute>} />
                 <Route path="/settings" element={<Settings />} />
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>

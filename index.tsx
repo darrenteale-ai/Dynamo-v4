@@ -528,6 +528,8 @@ async function ensureSchema() {
   // Datix access: only these staff (at most DATIX_MAX_AUTHORISED) can open
   // Datix documents. datix_role is shown on the Staff page (e.g. Director).
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS datix_access BOOLEAN NOT NULL DEFAULT FALSE`;
+  // Sidebar sections a manager may use (admins always have every section). Empty = none.
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS menu_access TEXT[] NOT NULL DEFAULT '{}'`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS datix_role TEXT`;
   // "Remove" on the Staff page keeps the account (so records still show who
   // did what) but signs the person out and lists them under Removed.
@@ -1121,6 +1123,39 @@ function signToken(user: any) {
   });
 }
 
+// ---- Menu access for managers (30 Nov 2026) ----
+// Admins can use every section. Managers can only use the sidebar sections an
+// admin has switched on for them (Dashboard and Settings are always available).
+// Enforced here on the server for every request, not just by hiding menus.
+const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources"] as const;
+const MENU_SECTION_LABELS: Record<string, string> = {
+  safety: "Safety & Compliance", meetings: "Managers' Meetings", medication: "Medication",
+  datix: "Datix", fleet: "Fleet", resources: "Resources",
+};
+function cleanMenuAccess(v: any): string[] {
+  const arr = Array.isArray(v) ? v : [];
+  return MENU_SECTIONS.filter((k) => arr.includes(k));
+}
+// Which sections may use this request (any one is enough). null = not section-bound.
+function sectionsForRequest(path: string, method: string, url: URL): string[] | null {
+  if (!path.startsWith("/api/")) return null;
+  if (/^\/api\/(public|auth|health|gdpr|cron|digest|settings)(\/|$)/.test(path) || path === "/api/me" || path.startsWith("/api/me/")) return null;
+  // Staff names are needed by pickers on other pages (responsible manager,
+  // meeting attendees, witnesses), so the plain current-staff list stays open.
+  if (path === "/api/staff" && method === "GET" && url.searchParams.get("removed") !== "1") return null;
+  if (path.startsWith("/api/staff") || path.startsWith("/api/case-notes")) return ["resources"];
+  // Datix documents can be linked to an incident, so the Datix page reads the incident list.
+  if (path === "/api/incidents" && method === "GET") return ["safety", "datix"];
+  if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
+  if (path.startsWith("/api/meetings")) return ["meetings"];
+  // Drug bag sign-out picks a vehicle.
+  if (path === "/api/fleet/vehicles" && method === "GET") return ["fleet", "medication"];
+  if (path.startsWith("/api/fleet")) return ["fleet"];
+  if (path.startsWith("/api/medication") || path.startsWith("/api/med-store") || path.startsWith("/api/cd")) return ["medication"];
+  if (path.startsWith("/api/datix")) return ["datix"];
+  return null;
+}
+
 async function getAuth(req: Request): Promise<any> {
   const h = req.headers.get("authorization");
   if (!h || !h.startsWith("Bearer ")) return null;
@@ -1133,7 +1168,7 @@ async function getAuth(req: Request): Promise<any> {
   // A half-way sign-in token (password checked, code not yet) is never a session.
   if (payload.purpose) return null;
   const [user] = await sql`
-    SELECT id, name, email, role, active, tokens_valid_after, totp_enabled_at, datix_access FROM users WHERE id = ${payload.sub}
+    SELECT id, name, email, role, active, tokens_valid_after, totp_enabled_at, datix_access, menu_access FROM users WHERE id = ${payload.sub}
   `;
   if (!user || !user.active) return null;
   // While two-factor sign-in is required, sessions for accounts that haven't
@@ -1143,7 +1178,7 @@ async function getAuth(req: Request): Promise<any> {
     return null;
   }
   // Use current DB values, not the (possibly stale) values baked into the token.
-  return { ...payload, sub: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access };
+  return { ...payload, sub: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, menuAccess: cleanMenuAccess(user.menu_access) };
 }
 
 // =====================================================================
@@ -1252,7 +1287,7 @@ async function readMfaToken(token: any, stage: "verify" | "setup"): Promise<any>
   return user;
 }
 function sessionResponse(user: any, extra: Record<string, any> = {}) {
-  return json({ token: signToken(user), user: { id: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access }, ...extra });
+  return json({ token: signToken(user), user: { id: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(user.menu_access) }, ...extra });
 }
 function mfaLocked(userId: number) {
   return recentAttempts(`mfa:${userId}`, MFA_WINDOW_MS).length >= MFA_MAX_FAILS;
@@ -2688,6 +2723,7 @@ function serializeStaff(row: any) {
     mfaEnabled: row.totp_enabled_at !== undefined ? !!row.totp_enabled_at : undefined,
     datixAccess: row.datix_access !== undefined ? !!row.datix_access : undefined,
     datixRole: row.datix_role ?? null,
+    menuAccess: row.menu_access !== undefined ? cleanMenuAccess(row.menu_access) : undefined,
   };
 }
 
@@ -6489,6 +6525,15 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
 
     if (path === "/api/health") return json({ ok: true });
 
+    // Managers can only use the sections an admin has switched on for them.
+    const neededSections = sectionsForRequest(path, method, url);
+    if (neededSections) {
+      const gateAuth = await getAuth(req);
+      if (gateAuth && gateAuth.role !== "ADMIN" && !neededSections.some((k) => gateAuth.menuAccess.includes(k))) {
+        return json({ error: `You don't have access to ${neededSections.map((k) => MENU_SECTION_LABELS[k]).join(" or ")}. Ask an admin to switch it on for you.` }, 403);
+      }
+    }
+
     if (path === "/guide" && method === "GET") {
       if (!GUIDE_HTML) return new Response("User guide not found", { status: 404 });
       return new Response(GUIDE_HTML, { headers: { "Content-Type": "text/html; charset=utf-8" } });
@@ -6565,10 +6610,10 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (path === "/api/auth/me" && method === "GET") {
       const auth = await getAuth(req);
       if (!auth) return json({ error: "Unauthorized" }, 401);
-      const [user] = await sql`SELECT id, name, email, phone, role, datix_access FROM users WHERE id = ${auth.sub}`;
+      const [user] = await sql`SELECT id, name, email, phone, role, datix_access, menu_access FROM users WHERE id = ${auth.sub}`;
       if (!user) return json({ error: "Unauthorized" }, 401);
-      const { datix_access, ...rest } = user;
-      return json({ ...rest, datixAccess: !!datix_access });
+      const { datix_access, menu_access, ...rest } = user;
+      return json({ ...rest, datixAccess: !!datix_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(menu_access) });
     }
 
     if (path === "/api/me" && method === "PUT") {
@@ -6618,7 +6663,7 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         })));
       }
       const rows = await sql`
-        SELECT id, name, email, phone, role, active, totp_enabled_at, datix_access, datix_role FROM users
+        SELECT id, name, email, phone, role, active, totp_enabled_at, datix_access, datix_role, menu_access FROM users
         WHERE removed_at IS NULL AND anonymised_at IS NULL ORDER BY name
       `;
       return json(rows.map(serializeStaff));
@@ -6653,7 +6698,13 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         if (row.role === "ADMIN") {
           await logGdpr(auth, "ADMIN_GRANTED", `Admin account created for staff account #${row.id}`);
         }
-        return json({ ...row, tempPassword }, 201);
+        // New managers start with no sections; only an admin can switch them on.
+        const startAccess = row.role === "MANAGER" && isAdmin(auth) ? cleanMenuAccess(body.menuAccess) : [];
+        if (startAccess.length) {
+          await sql`UPDATE users SET menu_access = ${startAccess} WHERE id = ${row.id}`;
+          await logGdpr(auth, "MENU_ACCESS_CHANGED", `Staff account #${row.id} given access to: ${startAccess.map((k) => MENU_SECTION_LABELS[k]).join(", ")}`);
+        }
+        return json({ ...row, menuAccess: startAccess, tempPassword }, 201);
       } catch (err: any) {
         if (String(err?.message || "").includes("duplicate key")) {
           const [old] = await sql`SELECT removed_at FROM users WHERE lower(email) = lower(${body.email})`;
@@ -6783,6 +6834,17 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         WHERE id = ${id} RETURNING id, name, email, phone, role, active
       `;
       if (!row) return json({ error: "Not found" }, 404);
+      // Menu access: only an admin can change which sections a manager may use.
+      if (body.menuAccess !== undefined && newRole === "MANAGER") {
+        const [mb] = await sql`SELECT menu_access FROM users WHERE id = ${id}`;
+        const before = cleanMenuAccess(mb?.menu_access);
+        const after = cleanMenuAccess(body.menuAccess);
+        if (before.join(",") !== after.join(",")) {
+          if (!isAdmin(auth)) return json({ error: "Only an admin can change which sections a manager can use." }, 403);
+          await sql`UPDATE users SET menu_access = ${after} WHERE id = ${id}`;
+          await logGdpr(auth, "MENU_ACCESS_CHANGED", `Staff account #${id} sections changed from [${before.map((k) => MENU_SECTION_LABELS[k]).join(", ") || "none"}] to [${after.map((k) => MENU_SECTION_LABELS[k]).join(", ") || "none"}]`);
+        }
+      }
       if (datixChanged) {
         await sql`UPDATE users SET datix_access = ${wantDatix}, datix_role = ${wantDatix ? wantDatixRole : null} WHERE id = ${id}`;
         await logGdpr(auth, wantDatix ? "DATIX_ACCESS_GRANTED" : "DATIX_ACCESS_REMOVED",

@@ -68,6 +68,8 @@ flowchart TD
 
 ### Signed-in screens (managers and admins, two-factor required)
 
+**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet or Medication). "Who sees it" below means admins, plus managers with that section switched on.
+
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
 | — | Dashboard | `/dashboard` (home) | Managers, admins | Summary of all modules |
@@ -104,7 +106,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v1.7) | `/guide` | Everyone, linked from Settings |
+| User guide (v1.8) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -182,3 +184,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Concertina sidebar: Dashboard pinned at top, each section folds open/shut, remembered per browser, current section opens automatically. Guide v1.7. | Claude for Darren |
 | 30 Nov 2026 | US bucket `dynamo-documents` deleted after copy check (21/21 files in EU, 0 missing); `LEGACY_BUCKET_*` (5) removed; database snapshot taken first. | Claude for Darren |
 | 30 Nov 2026 | **Test data cleared before go-live** (14:02 UTC): 13 incidents (+147 history entries, 3 attachments, 9 photo files), 2 vehicles (+3 checks, 7 defects), 2 drug bags, medication store (1 item), 1 meeting, 2 case notes. Kept: staff, settings, Datix, CD register, data protection log. Snapshot `backups/db-snapshot-2026-11-30T14-02-32-945Z.json` taken first; logged as TEST_DATA_CLEARED. One-off code removed again. | Claude for Darren |
+| 30 Nov 2026 | Section switches for managers (per sidebar section, off by default, admin-only to change, logged as MENU_ACCESS_CHANGED, enforced on the server). New column `users.menu_access`. Guide v1.8. | Claude for Darren |
