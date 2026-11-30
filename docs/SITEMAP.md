@@ -35,6 +35,7 @@ Not set up in Railway: custom domain, private networking, tracing, observability
 |---|---|---|
 | Needed | `DATABASE_URL`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY`, `BUCKET_NAME`, `BUCKET_ENDPOINT`, `BUCKET_REGION`, `SEED_ADMIN_EMAIL` | **Never change or delete `MFA_ENCRYPTION_KEY`.** |
 | Microsoft sign-in (set 30 Nov) | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET` (sealed; expires about Nov 2028, see MyGlue) | Entra app "Dynamo" in tenant Medical Event Solutions; only members of Entra group "Dynamo Users" can sign in; Conditional Access "Dynamo – require MFA". |
+| Email (to set once Total Group has done their part) | `MAIL_FROM` (the Dynamo mailbox address), optional `MAIL_FROM_NAME` | Sends through Microsoft 365 using the `MS_*` app above; no new secret. |
 | Not set yet (optional) | `DIGEST_SECRET`, `PUBLIC_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_DPO_NAME`, `PRIVACY_CONTROLLER`, `PRIVACY_HOSTING_LOCATION`, `PRIVACY_LAST_UPDATED` | Without `DIGEST_SECRET` the weekly digest and scheduled retention trigger can't be called. |
 | Emergency switches (not set; leave unset) | `MFA_REQUIRED`, `MFA_RESET_EMAIL` | Only for emergencies. |
 | Leftovers to remove | `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*` (9), `APP_NEXT_*` (4), `DUMP_FRONTEND`, `DYNAMO_DEPLOY_TRIGGER`, `FRONTEND_B64_*` (3), `FRONTEND_SHA256`, `DYNAMO_HTML_B64_*` (about 60) | See SEED.md to-do 2 and 5. |
@@ -113,7 +114,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.5) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.6) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -137,6 +138,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/account-link` | Public: check and use a one-time link (set-password page) |
 | `/api/audit`, `/api/audit/export` | Audit Log screen and CSV (admins only) |
 | `/api/system/health` | System Health dashboard (admins only) |
+| `/api/email/status`, `/settings`, `/test`, `/digest-now` | Settings → Emails from Dynamo (status for managers; changes admins only) |
+| `/api/staff/invite-all` | Staff page: email invites to everyone not set up (admins only) |
 | `/api/backups`, `/run`, `/test`, `/restore`, `/settings`, `/purge`, `/download`, `/upload` | Backups page (admins only) |
 | `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*` | Crew QR pages (no login) |
 | `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
@@ -206,3 +209,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | **Backups and System Health**: new ADMIN sidebar section (System Health `/system`, Backups `/backups`, Audit Log moved here). Automatic daily database backup (first run 1 minute after start-up, then daily), retention 30 days (newest 3 always kept), backup task log (`backup_jobs`), take/test/restore/download/upload, traffic lights. Restore is all-or-nothing with a safety backup first and never deletes CD register entries, the audit log or the data protection log. Snapshots now also include `audit_log` and `incident_deadline_alerts`. Guide v2.3. | Claude for Darren |
 | 30 Nov 2026 | Backups page: spinner and "please wait" bar while a backup, test, upload, restore, settings save or clean-up is running. Guide v2.4. | Claude for Darren |
 | 30 Nov 2026 | System Health: Alert emails card removed. Guide v2.5. Note for custom domain: all links, QR codes and the Microsoft return address follow the address in use (or `PUBLIC_URL`); see SEED to-do. | Claude for Darren |
+| 30 Nov 2026 | **Emails from Dynamo via Microsoft 365** (Graph, mailbox `MAIL_FROM`, same Entra app): invites and resets emailed automatically, Email invite / Email reset buttons, Email invites to everyone not set up, weekly summary every Monday 07:00 (switchable; `app_settings.digest_auto`, `digest_last_sent_at`), test email, Settings → Emails from Dynamo with recent-email log. Every email logged (EMAIL_SENT/EMAIL_FAILED) in `audit_log` and in subject access exports. Privacy notice updated. Guide v2.6. | Claude for Darren |

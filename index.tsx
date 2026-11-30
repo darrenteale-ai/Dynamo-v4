@@ -431,90 +431,158 @@ async function systemHealth() {
 const RESEND_API_KEY = Bun.env.RESEND_API_KEY;
 const RESEND_FROM_EMAIL = Bun.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
 
-// Fire-and-forget style helper: never throws, just logs on failure, so a
-// broken/misconfigured email provider can never block an incident report
-// from being saved.
-async function sendIncidentAckEmail(toEmail: string, ref: string, occurredAt: string) {
-  if (!RESEND_API_KEY) {
-    console.log(`Skipping incident ack email to ${toEmail}: RESEND_API_KEY not set`);
-    return;
+// ---- Email sending (30 Nov 2026) ----
+// Preferred: MES's own Microsoft 365, sending from one mailbox (MAIL_FROM) via
+// Microsoft Graph with the same Entra app as Sign in with Microsoft. Exchange
+// limits that app to the one mailbox (RBAC for Applications), so it can't
+// read or send as anyone else. Resend is kept only as a fallback.
+const MAIL_FROM = (Bun.env.MAIL_FROM || "").trim();
+const MAIL_FROM_NAME = (Bun.env.MAIL_FROM_NAME || "Dynamo").trim();
+const GRAPH_BASE = (Bun.env.MS_GRAPH_BASE || "https://graph.microsoft.com").replace(/\/$/, "");
+function mailProvider(): "microsoft" | "resend" | null {
+  if (MAIL_FROM && Bun.env.MS_TENANT_ID && Bun.env.MS_CLIENT_ID && Bun.env.MS_CLIENT_SECRET) return "microsoft";
+  if (RESEND_API_KEY) return "resend";
+  return null;
+}
+function mailFromAddress() { return mailProvider() === "microsoft" ? MAIL_FROM : mailProvider() === "resend" ? RESEND_FROM_EMAIL : null; }
+let graphTokenCache: { token: string; exp: number } | null = null;
+async function getGraphToken(): Promise<string> {
+  if (graphTokenCache && graphTokenCache.exp > Date.now() + 60000) return graphTokenCache.token;
+  const authority = (Bun.env.MS_AUTHORITY_BASE || "https://login.microsoftonline.com").replace(/\/$/, "");
+  const res = await fetch(`${authority}/${Bun.env.MS_TENANT_ID}/oauth2/v2.0/token`, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ client_id: Bun.env.MS_CLIENT_ID!, client_secret: Bun.env.MS_CLIENT_SECRET!, grant_type: "client_credentials", scope: "https://graph.microsoft.com/.default" }),
+  });
+  const j: any = await res.json().catch(() => ({}));
+  if (!res.ok || !j.access_token) throw new Error(`Microsoft refused the email sign-in (${j.error || res.status})`);
+  graphTokenCache = { token: j.access_token, exp: Date.now() + (Number(j.expires_in) || 3000) * 1000 };
+  return j.access_token;
+}
+let lastMailResult: { ok: boolean; at: string; error?: string } | null = null;
+// Never throws. Every attempt is written to the audit log (who to, subject,
+// kind, result) but never the message body.
+async function sendMail(opts: { to: string[]; subject: string; text: string; html: string; kind: string; actor?: any }): Promise<{ ok: boolean; error?: string }> {
+  const to = [...new Set(opts.to.map((e) => String(e || "").trim()).filter((e) => /.+@.+\..+/.test(e)))];
+  if (!to.length) return { ok: false, error: "No email address" };
+  const provider = mailProvider();
+  let result: { ok: boolean; error?: string };
+  if (!provider) {
+    console.log(`Skipping ${opts.kind} email "${opts.subject}": email sending isn't set up`);
+    return { ok: false, error: "Email sending isn't set up yet" };
   }
   try {
-    const occurredDate = new Date(occurredAt);
-    const occurredLabel = isNaN(occurredDate.getTime())
-      ? occurredAt
-      : occurredDate.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" });
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: `Dynamo Incident Reporting <${RESEND_FROM_EMAIL}>`,
-        to: [toEmail],
-        subject: `Incident report received — ${ref}`,
-        text:
-          `Thank you — your incident report has been received.\n\n` +
-          `Reference: ${ref}\n` +
-          `Date/time of incident: ${occurredLabel}\n\n` +
-          `Please quote this reference in any follow-up correspondence. ` +
-          `A manager will review the report and be in touch if further information is needed.\n\n` +
-          `This is an automated acknowledgement — please do not reply to this email.`,
-        html:
-          `<p>Thank you &mdash; your incident report has been received.</p>` +
-          `<p><strong>Reference:</strong> ${ref}<br/>` +
-          `<strong>Date/time of incident:</strong> ${occurredLabel}</p>` +
-          `<p>Please quote this reference in any follow-up correspondence. A manager will review the report and be in touch if further information is needed.</p>` +
-          `<p style="color:#666;font-size:12px;">This is an automated acknowledgement &mdash; please do not reply to this email.</p>`,
-      }),
-    });
-    if (!res.ok) {
-      console.log(`Incident ack email to ${toEmail} failed: ${res.status} ${await res.text()}`);
+    if (provider === "microsoft") {
+      const token = await getGraphToken();
+      const res = await fetch(`${GRAPH_BASE}/v1.0/users/${encodeURIComponent(MAIL_FROM)}/sendMail`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: {
+            subject: opts.subject,
+            body: { contentType: "HTML", content: opts.html },
+            toRecipients: to.map((address) => ({ emailAddress: { address } })),
+          },
+          saveToSentItems: true,
+        }),
+      });
+      if (res.status === 401) graphTokenCache = null;
+      result = res.ok ? { ok: true } : { ok: false, error: `Microsoft 365 refused the email (${res.status}${res.status === 403 ? ": Dynamo isn't allowed to send from " + MAIL_FROM + " yet" : ""})` };
+      if (!res.ok) console.log(`Email "${opts.subject}" failed: ${res.status} ${(await res.text()).slice(0, 300)}`);
+    } else {
+      const res = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${RESEND_API_KEY}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: `${MAIL_FROM_NAME} <${RESEND_FROM_EMAIL}>`, to, subject: opts.subject, text: opts.text, html: opts.html }),
+      });
+      result = res.ok ? { ok: true } : { ok: false, error: `Email service refused the email (${res.status})` };
     }
-  } catch (err) {
-    console.log(`Incident ack email to ${toEmail} threw: ${err}`);
+  } catch (err: any) {
+    console.log(`Email "${opts.subject}" threw: ${err}`);
+    result = { ok: false, error: String(err?.message || err) };
   }
+  lastMailResult = { ok: result.ok, at: new Date().toISOString(), error: result.error };
+  writeAudit({
+    actorId: opts.actor?.sub ?? null, actorName: opts.actor?.name ?? "Dynamo (automatic)", actorRole: opts.actor?.role ?? null,
+    action: result.ok ? "EMAIL_SENT" : "EMAIL_FAILED", section: "email", recordType: opts.kind,
+    details: `${opts.kind}: "${opts.subject}" to ${to.join(", ")}${result.ok ? "" : " — " + result.error}`,
+  });
+  return result;
+}
+function emailShell(inner: string) {
+  return `<div style="font-family:Segoe UI,Arial,sans-serif;font-size:15px;line-height:1.5;color:#1d1d1b;max-width:600px">${inner}` +
+    `<p style="color:#777;font-size:12px;margin-top:24px">Sent automatically by Dynamo, Medical Emergency Solutions. Please don't reply to this email.</p></div>`;
 }
 
-// Generic fire-and-forget alert email to a list of staff addresses, used for
-// both the HIGH-severity notify and the overdue-response escalation. Like
-// sendIncidentAckEmail, this never throws — a misconfigured/unavailable
-// email provider must never block an incident being saved or the incidents
-// list from loading.
-// Returns true only if the email provider accepted the message, so callers
-// that record "alert sent" can retry later when email wasn't available.
-async function sendAlertEmail(toEmails: string[], subject: string, text: string, html: string): Promise<boolean> {
-  const recipients = toEmails.filter(Boolean);
-  if (recipients.length === 0) return false;
-  if (!RESEND_API_KEY) {
-    console.log(`Skipping alert email "${subject}" to ${recipients.join(", ")}: RESEND_API_KEY not set`);
-    return false;
-  }
-  try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${RESEND_API_KEY}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: `Dynamo Incident Reporting <${RESEND_FROM_EMAIL}>`,
-        to: recipients,
-        subject,
-        text,
-        html,
-      }),
-    });
-    if (!res.ok) {
-      console.log(`Alert email "${subject}" to ${recipients.join(", ")} failed: ${res.status} ${await res.text()}`);
-      return false;
-    }
-    return true;
-  } catch (err) {
-    console.log(`Alert email "${subject}" to ${recipients.join(", ")} threw: ${err}`);
-    return false;
-  }
+// Fire-and-forget style helper: never throws, so a broken email provider can
+// never block an incident report from being saved.
+async function sendIncidentAckEmail(toEmail: string, ref: string, occurredAt: string) {
+  const occurredDate = new Date(occurredAt);
+  const occurredLabel = isNaN(occurredDate.getTime())
+    ? occurredAt
+    : occurredDate.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" });
+  await sendMail({
+    to: [toEmail], kind: "Incident report receipt",
+    subject: `Incident report received — ${ref}`,
+    text:
+      `Thank you — your incident report has been received.\n\n` +
+      `Reference: ${ref}\n` +
+      `Date/time of incident: ${occurredLabel}\n\n` +
+      `Please quote this reference in any follow-up correspondence. ` +
+      `A manager will review the report and be in touch if further information is needed.\n\n` +
+      `This is an automated acknowledgement — please do not reply to this email.`,
+    html: emailShell(
+      `<p>Thank you &mdash; your incident report has been received.</p>` +
+      `<p><strong>Reference:</strong> ${escapeHtml(ref)}<br/>` +
+      `<strong>Date/time of incident:</strong> ${escapeHtml(occurredLabel)}</p>` +
+      `<p>Please quote this reference in any follow-up correspondence. A manager will review the report and be in touch if further information is needed.</p>`),
+  });
+}
+
+// Alert email to a list of staff addresses (high severity, urgent QR report,
+// overdue escalation, regulatory deadlines, weekly summary). Never throws.
+// Returns true only if the email was accepted, so callers that record
+// "alert sent" can retry later when email wasn't available.
+async function sendAlertEmail(toEmails: string[], subject: string, text: string, html: string, kind = "Alert"): Promise<boolean> {
+  const r = await sendMail({ to: toEmails, subject, text, html: emailShell(html), kind });
+  return r.ok;
+}
+
+// Invite / password reset link by email.
+async function emailAccountLink(target: { name: string; email: string }, link: { url: string; expiresAt: any; purpose: string }, auth: any, origin: string) {
+  const until = new Date(link.expiresAt).toLocaleString("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
+  const invite = link.purpose === "INVITE";
+  const name = escapeHtml(target.name || "");
+  const subject = invite ? "Your Dynamo account" : "Reset your Dynamo password";
+  const text = invite
+    ? `Hi ${target.name},\n\nYou've been given an account on Dynamo, the MES clinical governance system.\n\nOpen this link to set your password (it works once and expires ${until}):\n${link.url}\n\nAfter that, sign in at ${origin} and set up two-factor sign-in with an authenticator app (for example Microsoft Authenticator), or use Sign in with Microsoft.\n`
+    : `Hi ${target.name},\n\nHere is your link to set a new Dynamo password (it works once and expires ${until}):\n${link.url}\n\nYour two-factor sign-in stays the same. If you didn't ask for this, tell your manager.\n`;
+  const html = invite
+    ? `<p>Hi ${name},</p><p>You've been given an account on <strong>Dynamo</strong>, the MES clinical governance system.</p>` +
+      `<p><a href="${escapeHtml(link.url)}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600">Set your password</a></p>` +
+      `<p>The link works once and expires <strong>${escapeHtml(until)}</strong>.</p>` +
+      `<p>After that, sign in at <a href="${escapeHtml(origin)}">${escapeHtml(origin)}</a> and set up two-factor sign-in with an authenticator app (for example Microsoft Authenticator), or use <strong>Sign in with Microsoft</strong>.</p>`
+    : `<p>Hi ${name},</p><p>Here is your link to set a new Dynamo password.</p>` +
+      `<p><a href="${escapeHtml(link.url)}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600">Set a new password</a></p>` +
+      `<p>The link works once and expires <strong>${escapeHtml(until)}</strong>. Your two-factor sign-in stays the same. If you didn't ask for this, tell your manager.</p>`;
+  return await sendMail({ to: [target.email], subject, text, html: emailShell(html), kind: invite ? "Invite" : "Password reset", actor: auth });
+}
+
+// Weekly summary: Mondays from 07:00 UK time, once a week, when switched on.
+function londonNow() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", hour: "2-digit", hourCycle: "h23" }).formatToParts(new Date()).map((p) => [p.type, p.value]));
+  return { weekday: parts.weekday as string, hour: Number(parts.hour) };
+}
+async function maybeWeeklyDigest() {
+  if (!mailProvider()) return "email not set up";
+  const [st] = await sql`SELECT digest_auto, digest_last_sent_at FROM app_settings WHERE id = 1`;
+  if (!st || st.digest_auto === false) return "off";
+  const { weekday, hour } = londonNow();
+  if (weekday !== "Mon" || hour < 7) return "not due";
+  if (st.digest_last_sent_at && Date.now() - new Date(st.digest_last_sent_at).getTime() < 5 * 86400000) return "already sent";
+  const r = await runDigest();
+  if (r.emailSent) await sql`UPDATE app_settings SET digest_last_sent_at = now() WHERE id = 1`;
+  return r.emailSent ? `sent to ${r.recipientCount}` : "failed";
 }
 
 async function getMgrAndAdminEmails(): Promise<string[]> {
@@ -669,8 +737,8 @@ async function runDigest(): Promise<{ recipientCount: number; emailSent: boolean
       : "");
 
   const emails = await getMgrAndAdminEmails();
-  await sendAlertEmail(emails, `Dynamo weekly summary — ${new Date().toLocaleDateString("en-GB")}`, text, html);
-  return { recipientCount: emails.length, emailSent: !!RESEND_API_KEY };
+  const sent = await sendAlertEmail(emails, `Dynamo weekly summary — ${new Date().toLocaleDateString("en-GB", { timeZone: "Europe/London" })}`, text, html, "Weekly summary");
+  return { recipientCount: emails.length, emailSent: sent };
 }
 
 // Opportunistic escalation sweep: there's no background job runner in this
@@ -988,6 +1056,8 @@ async function ensureSchema() {
   // Backups (30 Nov 2026): automatic daily backup on/off and how long to keep them.
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS backup_auto BOOLEAN NOT NULL DEFAULT TRUE`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS backup_keep_days INTEGER NOT NULL DEFAULT 30`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_auto BOOLEAN NOT NULL DEFAULT TRUE`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_last_sent_at TIMESTAMPTZ`;
   await sql`
     CREATE TABLE IF NOT EXISTS backup_jobs (
       id SERIAL PRIMARY KEY,
@@ -3238,7 +3308,7 @@ function auditSection(path: string, method: string, url: URL): string {
   if (path.startsWith("/api/public/vdi")) return "fleet";
   if (path.startsWith("/api/public/drug-bags")) return "medication";
   if (path.startsWith("/api/gdpr")) return "admin";
-  if (path.startsWith("/api/audit") || path.startsWith("/api/backups") || path.startsWith("/api/system")) return "admin";
+  if (path.startsWith("/api/audit") || path.startsWith("/api/backups") || path.startsWith("/api/system") || path.startsWith("/api/email")) return "admin";
   if (path === "/api/staff") return "resources";
   if (path.startsWith("/api/auth") || path.startsWith("/api/me") || path.startsWith("/api/account-link")) return "account";
   if (path.startsWith("/api/settings") || path.startsWith("/api/digest")) return "account";
@@ -3353,6 +3423,7 @@ function serializeStaff(row: any) {
     role: row.role,
     active: row.active,
     mfaEnabled: row.totp_enabled_at !== undefined ? !!row.totp_enabled_at : undefined,
+    msLinked: row.ms_oid !== undefined ? !!row.ms_oid : undefined,
     datixAccess: row.datix_access !== undefined ? !!row.datix_access : undefined,
     datixRole: row.datix_role ?? null,
     menuAccess: row.menu_access !== undefined ? cleanMenuAccess(row.menu_access) : undefined,
@@ -3449,7 +3520,7 @@ async function renderPrivacyPage() {
 
 <h2>Who we share it with</h2>
 <p>Reports are seen only by authorised managers and administrators. Where the law requires it we may share information with regulators such as the Health and Safety Executive or the Care Quality Commission, with commissioners, insurers or legal advisers, or with the police or safeguarding authorities. We do not sell personal information or use it for marketing.</p>
-<p>We use service providers who process data on our behalf under contract: Railway (application hosting and database), an S3-compatible storage provider (photos and documents) and Resend (email delivery). Our hosting provider stores this data in ${escapeHtml(PRIVACY.hostingLocation)}. Where data is held outside the UK we rely on safeguards approved under UK law for international transfers.</p>
+<p>We use service providers who process data on our behalf under contract: Railway (application hosting and database), an S3-compatible storage provider (photos and documents) and Microsoft 365 (email delivery, through our own company mailbox). Our hosting provider stores this data in ${escapeHtml(PRIVACY.hostingLocation)}. Where data is held outside the UK we rely on safeguards approved under UK law for international transfers.</p>
 
 <h2>How long we keep it</h2>
 <ul>
@@ -3466,6 +3537,7 @@ async function renderPrivacyPage() {
 <h2>Keeping it secure</h2>
 <p>Dynamo is only available to named managers and administrators, over encrypted connections, with role-based access, two-factor sign-in, sign-in throttling and an audit trail of who viewed, changed or exported each record.</p>
 <p><strong>Sign in with Microsoft.</strong> Staff can sign in with their Medical Event Solutions Microsoft 365 account. Microsoft (our existing Microsoft 365 provider) checks the password and two-factor sign-in and tells Dynamo who you are; Dynamo stores your Microsoft account ID to recognise you next time. Microsoft does not receive any Dynamo records.</p>
+<p><strong>Emails from Dynamo.</strong> Dynamo sends account invites, password reset links, incident and deadline alerts, the weekly summary and incident report receipts from our own Microsoft 365 mailbox. Emails contain your name, an incident reference and category where relevant, but never the incident description or patient details. A record of each email (who it went to, the subject and whether it was sent, but not the message itself) is kept in the audit log.</p>
 <p><strong>Audit log.</strong> To keep information secure and to show who has accessed what, Dynamo records every sign-in (and failed sign-in attempt), and every time a staff member views, changes, opens, downloads or exports a record: who did it, when, what record, the result and the network address it came from. Crew submissions through the QR forms are recorded without a name. Only administrators can see the audit log. Entries can't be changed, and are deleted automatically after 6 years. We rely on our legitimate interest in keeping records secure and being able to investigate misuse (UK GDPR Article 6(1)(f)), and entries are not anonymised on request, because an audit log that could be edited would not be reliable; you can still ask for a copy of entries about you.</p>
 
 <h2>Your rights</h2>
@@ -3933,6 +4005,11 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
   const auditLogEntries = subject.user?.id
     ? await sql`SELECT at, action, section, record_type, record_id, status, ip, details FROM audit_log WHERE actor_id = ${userId} AND (${!!auth?.datixAccess} OR section IS DISTINCT FROM 'datix') ORDER BY at DESC LIMIT 20000`
     : [];
+  // Emails Dynamo sent to this person (address, subject, result; never the body).
+  const subjEmail = subject.user?.email || subject.email || null;
+  const emailsSent = subjEmail
+    ? await sql`SELECT at, action, record_type, details FROM audit_log WHERE action IN ('EMAIL_SENT','EMAIL_FAILED') AND details ILIKE ${"%" + String(subjEmail).replace(/[%_\\]/g, "\\$&") + "%"} ORDER BY at DESC LIMIT 5000`
+    : [];
   const caseNoteIds = (caseNotes as any[]).map((n) => n.id);
   const caseNoteEntries = caseNoteIds.length
     ? await sql`SELECT id, case_note_id, body, author_id, created_at FROM case_note_entries WHERE case_note_id IN ${sql(caseNoteIds)}`
@@ -3954,6 +4031,7 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     incidentAuditEntries: auditEntries,
     // What this staff member did in Dynamo (audit log, kept 6 years for security and accountability).
     auditLogEntries,
+    emailsSent,
     safetyAlertsAcknowledged: safetyAlertAcks,
     safetyAlertsCreated,
     caseNotes,
@@ -7138,6 +7216,7 @@ async function runScheduledSweep() {
   try { out.compliance = await runComplianceSweep(); } catch (err) { out.compliance = String(err); }
   try { await maybeRunRetention(); out.retention = "ok"; } catch (err) { out.retention = String(err); }
   try { out.auditPurged = await purgeOldAudit(); } catch (err) { out.auditPurge = String(err); }
+  try { out.digest = await maybeWeeklyDigest(); } catch (err) { out.digest = String(err); }
   try { out.backup = await maybeScheduledBackup(); } catch (err) { out.backup = String(err); console.log(`Scheduled backup error: ${err}`); }
   lastSweepAt = new Date();
   return out;
@@ -7284,6 +7363,53 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       const head = ["when (UTC)", "who", "role", "action", "section", "record type", "record id", "result", "ip", "request", "details"];
       const lines = [head.join(",")].concat((rows as any[]).map((r) => [r.at, r.actor_name, r.actor_role, r.action, r.section, r.record_type, r.record_id, r.status, r.ip, `${r.method} ${r.path}`, r.details].map(cell).join(",")));
       return new Response(lines.join("\r\n"), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="dynamo-audit-log-${new Date().toISOString().slice(0, 10)}.csv"`, "Cache-Control": "no-store" } });
+    }
+
+    // Email settings. Any manager can see whether email is on (Staff page
+    // buttons); only admins see details and change things.
+    if (path.startsWith("/api/email")) {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      if (path === "/api/email/status" && method === "GET") {
+        const provider = mailProvider();
+        if (!isAdmin(auth)) return json({ enabled: !!provider });
+        const [st] = await sql`SELECT digest_auto, digest_last_sent_at FROM app_settings WHERE id = 1`;
+        const [last] = await sql`SELECT at, action, details FROM audit_log WHERE action IN ('EMAIL_SENT','EMAIL_FAILED') ORDER BY at DESC, id DESC LIMIT 1`;
+        const recent = await sql`SELECT at, action, record_type, details FROM audit_log WHERE action IN ('EMAIL_SENT','EMAIL_FAILED') ORDER BY at DESC, id DESC LIMIT 20`;
+        return json({
+          enabled: !!provider, provider, from: mailFromAddress(),
+          digestAuto: st?.digest_auto !== false, digestLastSentAt: st?.digest_last_sent_at || null,
+          last: last ? { at: last.at, ok: last.action === "EMAIL_SENT", details: last.details } : null,
+          recent: (recent as any[]).map((r) => ({ at: r.at, ok: r.action === "EMAIL_SENT", kind: r.record_type, details: r.details })),
+        });
+      }
+      if (!isAdmin(auth)) return json({ error: "Email settings are for admins only." }, 403);
+      if (path === "/api/email/settings" && method === "PUT") {
+        const b = await req.json().catch(() => ({}));
+        const on = b?.digestAuto !== false;
+        await sql`UPDATE app_settings SET digest_auto = ${on} WHERE id = 1`;
+        await logGdpr(auth, "EMAIL_SETTINGS_CHANGED", `Weekly summary email turned ${on ? "on" : "off"}`);
+        return json({ ok: true, digestAuto: on });
+      }
+      if (path === "/api/email/test" && method === "POST") {
+        const r = await sendMail({
+          to: [auth.email], kind: "Test", actor: auth, subject: "Dynamo test email",
+          text: `Hi ${auth.name},
+
+This is a test email from Dynamo. If you can read this, Dynamo can send emails.
+`,
+          html: emailShell(`<p>Hi ${escapeHtml(auth.name)},</p><p>This is a test email from Dynamo. If you can read this, Dynamo can send emails.</p>`),
+        });
+        return json({ ...r, to: auth.email });
+      }
+      if (path === "/api/email/digest-now" && method === "POST") {
+        if (!mailProvider()) return json({ ok: false, error: "Email sending isn't set up yet." });
+        const r = await runDigest();
+        if (r.emailSent) await sql`UPDATE app_settings SET digest_last_sent_at = now() WHERE id = 1`;
+        return json({ ok: r.emailSent, recipientCount: r.recipientCount, error: r.emailSent ? undefined : "The summary couldn't be sent. See the email log." });
+      }
+      return json({ error: "Not found" }, 404);
     }
 
     // Backups and system health (admins only).
@@ -7453,7 +7579,7 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         })));
       }
       const rows = await sql`
-        SELECT id, name, email, phone, role, active, totp_enabled_at, datix_access, datix_role, menu_access FROM users
+        SELECT id, name, email, phone, role, active, totp_enabled_at, ms_oid, datix_access, datix_role, menu_access FROM users
         WHERE removed_at IS NULL AND anonymised_at IS NULL ORDER BY name
       `;
       return json(rows.map(serializeStaff));
@@ -7494,7 +7620,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
           await sql`UPDATE users SET menu_access = ${startAccess} WHERE id = ${row.id}`;
           await logGdpr(auth, "MENU_ACCESS_CHANGED", `Staff account #${row.id} given access to: ${startAccess.map((k) => MENU_SECTION_LABELS[k]).join(", ")}`);
         }
-        const invite = inviting ? await createAccountLink(row.id, "INVITE", auth, publicOrigin(req)) : null;
+        const invite: any = inviting ? await createAccountLink(row.id, "INVITE", auth, publicOrigin(req)) : null;
+        if (invite && body.sendInvite && mailProvider() && row.active) invite.emailed = await emailAccountLink(row, invite, auth, publicOrigin(req));
         return json({ ...row, menuAccess: startAccess, invite }, 201);
       } catch (err: any) {
         if (String(err?.message || "").includes("duplicate key")) {
@@ -7523,12 +7650,13 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       // Each person gets a one-time reset link (valid 24 hours). Their current
       // password keeps working until they use it, and nobody else ever sees
       // their new password.
-      const results: { id: number; name: string; email: string; url: string; expiresAt: string }[] = [];
+      const results: { id: number; name: string; email: string; url: string; expiresAt: string; emailed?: any }[] = [];
       for (const id of userIds) {
         const [row] = await sql`SELECT id, name, email, active, removed_at FROM users WHERE id = ${id}`;
         if (!row || !row.active || row.removed_at) continue;
         const link = await createAccountLink(row.id, "RESET", auth, publicOrigin(req));
-        results.push({ id: row.id, name: row.name, email: row.email, url: link.url, expiresAt: link.expiresAt });
+        const emailed = body.send && mailProvider() ? await emailAccountLink(row, link, auth, publicOrigin(req)) : undefined;
+        results.push({ id: row.id, name: row.name, email: row.email, url: link.url, expiresAt: link.expiresAt, emailed });
       }
       return json({ results });
     }
@@ -7548,7 +7676,30 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       const body = await req.json().catch(() => ({}));
       const purpose = body?.purpose === "INVITE" ? "INVITE" : "RESET";
       const link = await createAccountLink(id, purpose, auth, publicOrigin(req));
-      return json({ id: target.id, name: target.name, email: target.email, ...link });
+      const emailed = body?.send && mailProvider() ? await emailAccountLink(target, link, auth, publicOrigin(req)) : undefined;
+      return json({ id: target.id, name: target.name, email: target.email, ...link, emailed });
+    }
+
+    // Email an invite to everyone who hasn't finished setting up their
+    // account (no authenticator and never signed in with Microsoft). Admins only.
+    if (path === "/api/staff/invite-all" && method === "POST") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isAdmin(auth)) return json({ error: "Only an admin can send invites to everyone." }, 403);
+      if (!mailProvider()) return json({ error: "Email sending isn't set up yet." }, 400);
+      const rows = await sql`
+        SELECT id, name, email FROM users
+        WHERE active = TRUE AND removed_at IS NULL AND anonymised_at IS NULL
+          AND totp_enabled_at IS NULL AND ms_oid IS NULL AND id <> ${auth.sub}
+        ORDER BY name
+      `;
+      const results: any[] = [];
+      for (const row of rows as any[]) {
+        const link = await createAccountLink(row.id, "INVITE", auth, publicOrigin(req));
+        const r = await emailAccountLink(row, link, auth, publicOrigin(req));
+        results.push({ id: row.id, name: row.name, email: row.email, ok: r.ok, error: r.error });
+      }
+      return json({ results });
     }
 
     // Admin / manager resets someone's two-factor sign-in (lost phone). They

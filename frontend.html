@@ -593,8 +593,13 @@ const api = {
   deleteStaff: (id) => request(`/staff/${id}`, { method: 'DELETE' }),
   listRemovedStaff: () => request('/staff', { params: { removed: 1 } }),
   restoreStaff: (id) => request(`/staff/${id}/restore`, { method: 'POST' }),
-  resetStaffPasswords: (userIds) => request('/staff/reset-password', { method: 'POST', body: { userIds } }),
-  createStaffLink: (id, purpose) => request(`/staff/${id}/link`, { method: 'POST', body: { purpose } }),
+  resetStaffPasswords: (userIds, send) => request('/staff/reset-password', { method: 'POST', body: { userIds, send: !!send } }),
+  createStaffLink: (id, purpose, send) => request(`/staff/${id}/link`, { method: 'POST', body: { purpose, send: !!send } }),
+  inviteAllStaff: () => request('/staff/invite-all', { method: 'POST' }),
+  emailStatus: () => request('/email/status'),
+  saveEmailSettings: (data) => request('/email/settings', { method: 'PUT', body: data }),
+  testEmail: () => request('/email/test', { method: 'POST' }),
+  sendDigestNow: () => request('/email/digest-now', { method: 'POST' }),
   getAccountLink: (token) => request('/account-link', { params: { token } }),
   listAudit: (params) => request('/audit', { params }),
   systemHealth: () => request('/system/health'),
@@ -1012,8 +1017,26 @@ function Layout({ children }) {
 const ROLES = ['MANAGER', 'ADMIN'];
 const DATIX_ROLES = ['Director', 'Clinical Team Manager', 'Registered Manager', 'Other'];
 
-// Shows a one-time invite / reset link with Copy and "Email via Outlook".
-function LinkBox({ name, email, url, expiresAt, purpose, compact }) {
+// Whether Dynamo can send emails itself (checked once per page load).
+let emailStatusPromise = null;
+function useEmailEnabled() {
+  const [on, setOn] = useState(false);
+  useEffect(() => {
+    if (!emailStatusPromise) emailStatusPromise = api.emailStatus().catch(() => ({ enabled: false }));
+    emailStatusPromise.then((r) => setOn(!!r?.enabled));
+  }, []);
+  return on;
+}
+function EmailedNote({ emailed, email }) {
+  if (!emailed) return null;
+  return emailed.ok
+    ? <div className="success-banner" style={{ margin: '6px 0', padding: '6px 10px' }}>✓ Emailed to {email}</div>
+    : <div className="error-banner" style={{ margin: '6px 0', padding: '6px 10px' }}>Email not sent: {emailed.error}. Copy the link or use Outlook instead.</div>;
+}
+
+// Shows a one-time invite / reset link with Copy and "Email via Outlook"
+// (and whether Dynamo already emailed it).
+function LinkBox({ name, email, url, expiresAt, purpose, compact, emailed }) {
   const [copied, setCopied] = useState(false);
   const isInvite = purpose === 'INVITE';
   const until = expiresAt ? new Date(expiresAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
@@ -1027,11 +1050,12 @@ function LinkBox({ name, email, url, expiresAt, purpose, compact }) {
   }
   return (
     <div style={{ margin: compact ? '4px 0' : '8px 0' }}>
-      {!compact && <p style={{ marginTop: 0 }}>{isInvite ? 'Invite link' : 'Password reset link'} for <strong>{name}</strong>{email ? ` (${email})` : ''}. It works once and expires <strong>{until}</strong>. Send it only to them.</p>}
+      {!compact && <p style={{ marginTop: 0 }}>{isInvite ? 'Invite link' : 'Password reset link'} for <strong>{name}</strong>{email ? ` (${email})` : ''}. It works once and expires <strong>{until}</strong>. {emailed?.ok ? 'Dynamo has emailed it to them; the link is below in case you need it.' : 'Send it only to them.'}</p>}
+      <EmailedNote emailed={emailed} email={email} />
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
         <input readOnly value={url} onFocus={(e) => e.target.select()} style={{ flex: 1, minWidth: 200, fontFamily: 'monospace', fontSize: 12 }} />
         <button type="button" className="btn btn-ghost btn-sm" onClick={copy}>{copied ? 'Copied ✓' : 'Copy'}</button>
-        <a className="btn btn-primary btn-sm" href={mailto}>Email via Outlook</a>
+        <a className={emailed?.ok ? 'btn btn-ghost btn-sm' : 'btn btn-primary btn-sm'} href={mailto}>Email via Outlook</a>
       </div>
     </div>
   );
@@ -1047,6 +1071,7 @@ function StaffModal({ staff, onClose, onSaved }) {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const emailOn = useEmailEnabled();
   const [createdTemp, setCreatedTemp] = useState(null);
   const { user: me } = useAuth();
   const iAmAdmin = me?.role === 'ADMIN';
@@ -1074,6 +1099,7 @@ function StaffModal({ staff, onClose, onSaved }) {
     try {
       const payload = { name, email, phone, role, active };
       if (password) payload.password = password;
+      if (!password && emailOn) payload.sendInvite = true;
       if (canManageDatix) { payload.datixAccess = datixAccess; payload.datixRole = datixAccess ? (datixRole || null) : null; }
       if (canManageMenus) payload.menuAccess = menuAccess;
       if (isEdit) {
@@ -1100,7 +1126,7 @@ function StaffModal({ staff, onClose, onSaved }) {
           <div className="modal-header">
             <h2>Staff member added</h2>
           </div>
-          <LinkBox name={createdTemp.name} email={createdTemp.email} url={createdTemp.invite.url} expiresAt={createdTemp.invite.expiresAt} purpose="INVITE" />
+          <LinkBox name={createdTemp.name} email={createdTemp.email} url={createdTemp.invite.url} expiresAt={createdTemp.invite.expiresAt} purpose="INVITE" emailed={createdTemp.invite.emailed} />
           <p className="muted" style={{ fontSize: 13 }}>They open the link, choose their own password, then sign in and set up two-factor sign-in. If the link expires, use <strong>Invite link</strong> on the Staff page to make a new one.</p>
           <div className="modal-footer">
             <div />
@@ -3697,11 +3723,24 @@ function Staff() {
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null); // staff object, 'new', or null
   const [linkShown, setLinkShown] = useState(null);
+  const emailOn = useEmailEnabled();
+  const [inviteAll, setInviteAll] = useState(null); // null | 'busy' | results[]
+
+  async function handleInviteAll() {
+    const waiting = staff.filter((s) => s.active !== false && !s.mfaEnabled && !s.msLinked && s.id !== me?.id);
+    if (!waiting.length) { alert('Everyone has already finished setting up their account.'); return; }
+    if (!confirm(`Email a new invite to ${waiting.length} staff member${waiting.length === 1 ? '' : 's'} who haven't finished setting up their account?\n\n${waiting.map((s) => s.name).join(', ')}\n\nAny earlier invite link they have stops working.`)) return;
+    setInviteAll('busy');
+    try { const r = await api.inviteAllStaff(); setInviteAll(r.results); }
+    catch (err) { setInviteAll(null); alert(err.message || 'Could not send the invites'); }
+  }
 
   async function handleLink(e, s) {
     e.stopPropagation();
+    const purpose = s.mfaEnabled || s.msLinked ? 'RESET' : 'INVITE';
+    if (emailOn && !confirm(`${purpose === 'INVITE' ? 'Email an invite' : 'Email a password reset link'} to ${s.name} (${s.email})?`)) return;
     try {
-      const r = await api.createStaffLink(s.id, s.mfaEnabled ? 'RESET' : 'INVITE');
+      const r = await api.createStaffLink(s.id, purpose, emailOn);
       setLinkShown(r);
     } catch (err) {
       alert(err.message || 'Could not create the link');
@@ -3754,7 +3793,10 @@ function Staff() {
     <div>
       <div className="page-header">
         <h1>Staff</h1>
-        <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add staff</button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          {emailOn && me?.role === 'ADMIN' && <button className="btn btn-ghost" onClick={handleInviteAll}>✉ Email invites to everyone not set up</button>}
+          <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add staff</button>
+        </div>
       </div>
 
       <div className="tabs">
@@ -3856,8 +3898,8 @@ function Staff() {
                   <td className="actions-cell">
                     {s.active && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
                       <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => handleLink(e, s)}
-                        title={s.mfaEnabled ? 'One-time link to set a new password (valid 24 hours)' : 'One-time link to set their password and finish setting up (valid 72 hours)'}>
-                        {s.mfaEnabled ? 'Reset link' : 'Invite link'}
+                        title={(s.mfaEnabled || s.msLinked) ? 'One-time link to set a new password (valid 24 hours)' : 'One-time link to set their password and finish setting up (valid 72 hours)'}>
+                        {emailOn ? ((s.mfaEnabled || s.msLinked) ? '✉ Email reset' : '✉ Email invite') : ((s.mfaEnabled || s.msLinked) ? 'Reset link' : 'Invite link')}
                       </button>
                     )}
                     {s.mfaEnabled && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
@@ -3882,11 +3924,29 @@ function Staff() {
 
       )}
 
+      {inviteAll && (
+        <div className="modal-backdrop" onMouseDown={() => inviteAll !== 'busy' && setInviteAll(null)}>
+          <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-header"><h2>Invites to everyone not set up</h2></div>
+            {inviteAll === 'busy' ? (
+              <div className="working-banner"><Spinner big /> Sending invites… please wait.</div>
+            ) : inviteAll.length === 0 ? <p>Nobody needed an invite.</p> : (
+              <>
+                <p>{inviteAll.filter((r) => r.ok).length} of {inviteAll.length} invite{inviteAll.length === 1 ? '' : 's'} emailed. Each link works once and expires in 72 hours.</p>
+                <table className="table"><thead><tr><th>Name</th><th>Email</th><th>Result</th></tr></thead><tbody>
+                  {inviteAll.map((r) => <tr key={r.id}><td>{r.name}</td><td>{r.email}</td><td>{r.ok ? <span style={{ color: '#15803d', fontWeight: 600 }}>✓ Sent</span> : <span style={{ color: '#b91c1c' }}>Not sent: {r.error}</span>}</td></tr>)}
+                </tbody></table>
+              </>
+            )}
+            <div className="modal-footer"><div /><div className="modal-footer-right"><button type="button" className="btn btn-primary" disabled={inviteAll === 'busy'} onClick={() => setInviteAll(null)}>Done</button></div></div>
+          </div>
+        </div>
+      )}
       {linkShown && (
         <div className="modal-backdrop" onMouseDown={() => setLinkShown(null)}>
           <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
             <div className="modal-header"><h2>{linkShown.purpose === 'INVITE' ? 'Invite link' : 'Password reset link'}</h2></div>
-            <LinkBox name={linkShown.name} email={linkShown.email} url={linkShown.url} expiresAt={linkShown.expiresAt} purpose={linkShown.purpose} />
+            <LinkBox name={linkShown.name} email={linkShown.email} url={linkShown.url} expiresAt={linkShown.expiresAt} purpose={linkShown.purpose} emailed={linkShown.emailed} />
             <p className="muted" style={{ fontSize: 13 }}>Making a new link cancels any earlier one for this person. {linkShown.purpose === 'RESET' ? 'Their current password keeps working until they use the link.' : ''}</p>
             <div className="modal-footer"><div /><div className="modal-footer-right"><button type="button" className="btn btn-primary" onClick={() => setLinkShown(null)}>Done</button></div></div>
           </div>
@@ -4245,6 +4305,57 @@ function AuditLog() {
   );
 }
 
+function EmailSettingsCard() {
+  const [st, setSt] = useState(null);
+  const [busy, setBusy] = useState('');
+  const [msg, setMsg] = useState(null);
+  const load = () => api.emailStatus().then(setSt).catch((e) => setMsg({ err: e.message }));
+  useEffect(() => { load(); }, []);
+  async function act(label, fn, ok) {
+    setBusy(label); setMsg(null);
+    try { const r = await fn(); if (r && r.ok === false) throw new Error(r.error || 'Failed'); setMsg({ ok: ok(r) }); }
+    catch (e) { setMsg({ err: e.message }); } finally { setBusy(''); load(); }
+  }
+  const fmt = (t) => t ? new Date(t).toLocaleString('en-GB') : 'never';
+  return (
+    <div className="card" style={{ maxWidth: 560, marginTop: 20 }}>
+      <div className="settings-section-title">Emails from Dynamo</div>
+      {busy && <div className="working-banner"><Spinner big /> {busy === 'test' ? 'Sending a test email' : busy === 'digest' ? 'Sending the weekly summary' : 'Saving'}… please wait.</div>}
+      {msg?.ok && <div className="success-banner">{msg.ok}</div>}
+      {msg?.err && <div className="error-banner">{msg.err}</div>}
+      {!st ? <p className="muted">Loading…</p> : (
+        <>
+          <p style={{ marginTop: 0 }}>
+            {st.enabled
+              ? <>Dynamo sends emails from <strong>{st.from}</strong>{st.provider === 'microsoft' ? ' (your Microsoft 365)' : ''}.</>
+              : <>Email sending <strong>isn't set up yet</strong>. Until it is, invite and reset links are shown for you to send, and alerts only appear in Dynamo.</>}
+          </p>
+          <p className="muted" style={{ marginTop: -4 }}>Dynamo emails: staff invites and password reset links, urgent and high-severity incident alerts, overdue response and RIDDOR/CQC deadline alerts, receipts to people who report an incident, and the weekly summary. Emails never include incident descriptions or patient details.</p>
+          {st.last && <p style={{ fontSize: 13 }}>Last email: {fmt(st.last.at)} — {st.last.ok ? <span style={{ color: '#15803d', fontWeight: 600 }}>sent</span> : <span style={{ color: '#b91c1c', fontWeight: 600 }}>failed</span>}</p>}
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '10px 0' }}>
+            <input type="checkbox" checked={st.digestAuto} disabled={!!busy} onChange={(e) => act('save', () => api.saveEmailSettings({ digestAuto: e.target.checked }), (r) => `Weekly summary turned ${r.digestAuto ? 'on' : 'off'}.`)} />
+            Send the weekly summary to all managers and admins every Monday at 7am
+          </label>
+          <p className="muted" style={{ fontSize: 13, marginTop: -4 }}>Last weekly summary: {fmt(st.digestLastSentAt)}</p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy || !st.enabled} onClick={() => act('test', api.testEmail, (r) => `Test email sent to ${r.to}. Check your inbox.`)}>{busy === 'test' ? <><Spinner /> Sending…</> : 'Send me a test email'}</button>
+            <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy || !st.enabled} onClick={() => act('digest', api.sendDigestNow, (r) => `Weekly summary sent to ${r.recipientCount} manager${r.recipientCount === 1 ? '' : 's'} and admins.`)}>{busy === 'digest' ? <><Spinner /> Sending…</> : 'Send weekly summary now'}</button>
+          </div>
+          {st.recent?.length > 0 && (
+            <details style={{ marginTop: 12 }}>
+              <summary style={{ cursor: 'pointer', fontWeight: 600 }}>Recent emails ({st.recent.length})</summary>
+              <table className="table" style={{ fontSize: 13 }}><thead><tr><th>When</th><th>Type</th><th>Result</th><th>Details</th></tr></thead><tbody>
+                {st.recent.map((r, i) => <tr key={i}><td style={{ whiteSpace: 'nowrap' }}>{fmt(r.at)}</td><td>{r.kind}</td><td>{r.ok ? '✓ Sent' : 'Failed'}</td><td style={{ wordBreak: 'break-word' }}>{r.details}</td></tr>)}
+              </tbody></table>
+              <p className="muted" style={{ fontSize: 12 }}>Full history is in the Audit Log (filter by action EMAIL_SENT / EMAIL_FAILED).</p>
+            </details>
+          )}
+        </>
+      )}
+    </div>
+  );
+}
+
 function Settings() {
   const { user, refreshUser } = useAuth();
   const isAdmin = isMgrOrAdmin(user?.role);
@@ -4269,11 +4380,9 @@ function Settings() {
   const [selectedStaffIds, setSelectedStaffIds] = useState([]);
   const [resetError, setResetError] = useState('');
   const [resetBusy, setResetBusy] = useState(false);
+  const emailOn = useEmailEnabled();
   const [resetResults, setResetResults] = useState(null);
 
-  const [digestBusy, setDigestBusy] = useState(false);
-  const [digestResult, setDigestResult] = useState(null);
-  const [digestError, setDigestError] = useState('');
 
   useEffect(() => {
     if (isAdmin) {
@@ -4305,7 +4414,7 @@ function Settings() {
     }
     setResetBusy(true);
     try {
-      const { results } = await api.resetStaffPasswords(selectedStaffIds);
+      const { results } = await api.resetStaffPasswords(selectedStaffIds, emailOn);
       setResetResults(results);
       setSelectedStaffIds([]);
     } catch (err) {
@@ -4334,20 +4443,6 @@ function Settings() {
       setSlaError(err.message || 'Failed to save setting');
     } finally {
       setSlaBusy(false);
-    }
-  }
-
-  async function handleSendDigest() {
-    setDigestError('');
-    setDigestResult(null);
-    setDigestBusy(true);
-    try {
-      const result = await api.runDigest();
-      setDigestResult(result);
-    } catch (err) {
-      setDigestError(err.message || 'Failed to send digest');
-    } finally {
-      setDigestBusy(false);
     }
   }
 
@@ -4502,28 +4597,7 @@ function Settings() {
         </div>
       )}
 
-      {isAdmin && (
-        <div className="card" style={{ maxWidth: 560, marginTop: 20 }}>
-          {digestError && <div className="error-banner">{digestError}</div>}
-          {digestResult && (
-            <div className="success-banner">
-              Digest sent to {digestResult.recipientCount} manager{digestResult.recipientCount === 1 ? '' : 's'}.
-              {!digestResult.emailSent && ' (No email provider is configured, so this was logged but not actually emailed — set RESEND_API_KEY to enable delivery.)'}
-            </div>
-          )}
-          <div className="settings-section-title">Weekly summary email</div>
-          <p className="muted" style={{ marginTop: -4, marginBottom: 12 }}>
-            Sends an open/overdue/RIDDOR/CQC/overdue-actions summary to every manager and admin.
-            Trigger it manually here, or point a weekly scheduled job at <code>POST /api/digest/run</code> with header
-            <code> X-Digest-Key</code> set to the <code>DIGEST_SECRET</code> environment variable.
-          </p>
-          <div className="settings-footer">
-            <button type="button" className="btn btn-primary" onClick={handleSendDigest} disabled={digestBusy}>
-              {digestBusy ? 'Sending…' : 'Send weekly digest now'}
-            </button>
-          </div>
-        </div>
-      )}
+      {isAdmin && <EmailSettingsCard />}
 
       {isAdmin && canUse(user, 'resources') && (
         <div className="card" style={{ maxWidth: 560, marginTop: 20 }}>
@@ -4533,7 +4607,7 @@ function Settings() {
             <div className="settings-section-title">Password reset</div>
             <p className="muted" style={{ marginTop: -4, marginBottom: 12 }}>
               Select staff members who need a new password. Each gets a one-time reset link (valid 24 hours)
-              to send them, for example with <strong>Email via Outlook</strong>. Their current password keeps working until they use it.
+              {emailOn ? 'which Dynamo emails to them.' : <>to send them, for example with <strong>Email via Outlook</strong>.</>} Their current password keeps working until they use it.
             </p>
 
             {staffList.length === 0 ? (
@@ -4565,7 +4639,7 @@ function Settings() {
           {resetResults && resetResults.length > 0 && (
             <div style={{ marginTop: 16 }}>
               <div className="success-banner">
-                Reset links made for {resetResults.length} staff member{resetResults.length === 1 ? '' : 's'}. Send each person their own link. Each works once and expires in 24 hours.
+                Reset links made for {resetResults.length} staff member{resetResults.length === 1 ? '' : 's'}. {resetResults.some((r) => r.emailed) ? `${resetResults.filter((r) => r.emailed?.ok).length} emailed by Dynamo; send any others yourself.` : 'Send each person their own link.'} Each works once and expires in 24 hours.
               </div>
               <table className="table">
                 <thead>
@@ -4580,7 +4654,7 @@ function Settings() {
                     <tr key={r.id}>
                       <td>{r.name}</td>
                       <td>{r.email}</td>
-                      <td style={{ minWidth: 320 }}><LinkBox compact name={r.name} email={r.email} url={r.url} expiresAt={r.expiresAt} purpose="RESET" /></td>
+                      <td style={{ minWidth: 320 }}><LinkBox compact name={r.name} email={r.email} url={r.url} expiresAt={r.expiresAt} purpose="RESET" emailed={r.emailed} /></td>
                     </tr>
                   ))}
                 </tbody>

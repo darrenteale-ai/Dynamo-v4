@@ -17,6 +17,7 @@
 - **Only one account (Darren) exists in Dynamo.** Add a second admin so a locked-out admin can be reset.
 - **Audit log live:** every sign-in (and failed attempt), view, open, change, delete, export and refused request is recorded in `audit_log` with who, when, what record, result and IP address. Append-only (database trigger), deleted automatically after 6 years, admin-only screen, Datix entries only for admins with Datix access, included in subject access exports, not anonymised on request (integrity of the log). Lawful basis drafted as legitimate interests (Art. 6(1)(f)); **needs a short legitimate interests assessment and a DPIA update (staff monitoring), and staff should be told** — privacy notice updated. Not in the JSON snapshots (size); covered by Railway volume backups once on Pro.
 - **Sign in with Microsoft live:** Entra ID in MES's own tenant (Microsoft is already MES's processor under M365). Only the Microsoft account ID (`users.ms_oid`), email and name are received; Dynamo sends nothing to Microsoft. MFA enforced by Conditional Access for the "Dynamo Users" group. Privacy notice updated. Note: an admin account was directly assigned to the Entra app outside the group (not covered by the MFA policy) — remove it or add it to the group.
+- **Emails sent through MES's own Microsoft 365 (30 Nov 2026):** Dynamo sends invites, reset links, incident/deadline alerts, report receipts and the Monday weekly summary from one company mailbox (`MAIL_FROM`) via Microsoft Graph, using the existing Entra app. No new processor (Microsoft is already MES's processor under M365; data stays with Microsoft). The app's send permission is limited by Exchange to that one mailbox (RBAC for Applications), so it can't read mail or send as anyone else. Emails carry names, incident reference/category and links, never incident descriptions or patient details. Each email (recipients, subject, kind, result; no body) is logged in `audit_log` (EMAIL_SENT / EMAIL_FAILED, 6 years) and included in subject access exports (`emailsSent`). Weekly summary can be switched off (logged in `gdpr_log`). Resend is no longer needed; keep `RESEND_API_KEY` unset.
 
 ## Backend GDPR review — 26 November 2026
 
@@ -37,7 +38,7 @@ Reviewed the live code (`Dynamo-v4@dynamo-app`, commit 54330c3, deployed 24 Nov)
 - Remove leftover variables: `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*`, `APP_NEXT_*`, `DUMP_FRONTEND`. The bucket's `backups/` folder now holds the 30 Nov snapshot (kept as the current backup); delete any older snapshots.
 - ✅ *Fixed 26 Nov (`02f7f1f`).* Staff "Remove" no longer hard-deletes: the account is kept but signed out and blocked, listed under Staff → Removed staff (restorable), and anonymised by the leaver retention period. Logged in `gdpr_log`.
 - Logs include email addresses (e.g. "Skipping … email to …"). The escalation sweep also re-logs the same five 14/11 incidents every few seconds because nothing is marked escalated when email is off.
-- `RESEND_API_KEY` still unset, so no alert emails go out. When enabled: DPA with Resend, EU region.
+- Alert emails: now sent via MES's Microsoft 365 once Total Group allows the Dynamo app to send from the Dynamo mailbox and `MAIL_FROM` is set (no Resend needed).
 - Railway Hobby plan: no backups (confirmed 30 Nov); DPA cover still to confirm.
 - **Railway's DPA excludes special-category data** (Exhibit A: "Sensitive Data or Special Categories of Data: None"; Railway won't amend it). Dynamo's incidents, attachments, Datix documents and CD register hold health data, so hosting terms don't cover them. Needs legal advice and a hosting decision (see SEED.md §9a). Added 30 Nov.
 
@@ -103,7 +104,7 @@ Remaining clean-up:
 
 - **Default admin password** was `ChangeMe123!` and was written to the logs on every restart — change it if not done.
 - Dynamo repos on GitHub are **public**; consider making them private.
-- `RESEND_API_KEY` isn't set, so no emails are sent yet. When it is, sign a DPA with Resend and check its data region.
+- Emails go through MES's Microsoft 365 (see 30 Nov note); Resend not used.
 - Railway Hobby plan: no backups (confirmed 30 Nov); check Railway's DPA and terms cover this use.
 
 ## 1. What personal data Dynamo holds
@@ -136,7 +137,7 @@ Remaining clean-up:
 - Confirm lawful basis + Article 9 condition; legal review of `/privacy`; set the contact env vars.
 - Record of Processing Activities (ROPA) — §1 is the data map.
 - Retention schedule — decide periods, enter on `/gdpr`.
-- DPAs with Railway, the storage provider and Resend. Railway's DPA doesn't cover special-category data (see above). Total Group's DPA covers only their engineers' access.
+- DPAs with Railway and the storage provider (Resend no longer used; email goes via Microsoft 365). Railway's DPA doesn't cover special-category data (see above). Total Group's DPA covers only their engineers' access.
 - DPIA (health data + staff audit logging).
 - Breach procedure (72-hour ICO notification).
 - Named data protection lead / DPO.
