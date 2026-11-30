@@ -765,74 +765,13 @@ async function escalateBreachedIncidents() {
   }
 }
 
-// The built frontend (gzip+base64) is too large for a single env var, so it is
-// split across DYNAMO_HTML_B64_0..N and reconstructed here at boot.
-function loadIndexHtmlGzB64(): string {
-  const parts: string[] = [];
-  let i = 0;
-  while (true) {
-    const part = Bun.env[`DYNAMO_HTML_B64_${i}`];
-    if (part === undefined) break;
-    const h = new Bun.CryptoHasher("sha256");
-    h.update(part);
-    console.log(`DYNAMO_HTML_B64_${i}: length=${part.length} sha256=${h.digest("hex")}`);
-    parts.push(part);
-    for (const suffix of ["_EXT", "_EXT2", "_EXT3"]) {
-      const ext = Bun.env[`DYNAMO_HTML_B64_${i}${suffix}`];
-      if (ext !== undefined) {
-        const he = new Bun.CryptoHasher("sha256");
-        he.update(ext);
-        console.log(`DYNAMO_HTML_B64_${i}${suffix}: length=${ext.length} sha256=${he.digest("hex")}`);
-        parts.push(ext);
-      }
-    }
-    i++;
-  }
-  if (parts.length === 0) {
-    throw new Error("DYNAMO_HTML_B64_0.. environment variables are not set");
-  }
-  return parts.join("");
-}
-// Newer frontend builds are stored in FRONTEND_B64_0..N (gzip+base64, each
-// wrapped in "#" markers) with FRONTEND_SHA256; used when present and the
-// checksum matches, otherwise the original DYNAMO_HTML_B64_* build is served.
-function loadFrontendGzB64(): string {
-  const parts: string[] = [];
-  for (let i = 0; ; i++) {
-    const v = Bun.env[`FRONTEND_B64_${i}`];
-    if (v === undefined) break;
-    parts.push(v.replace(/^#/, "").replace(/#$/, ""));
-  }
-  if (parts.length) {
-    const joined = parts.join("");
-    const h = new Bun.CryptoHasher("sha256");
-    h.update(joined);
-    const sum = h.digest("hex");
-    if (sum === Bun.env.FRONTEND_SHA256) {
-      console.log(`Frontend: using FRONTEND_B64 build (${parts.length} parts, sha256=${sum})`);
-      return joined;
-    }
-    console.log(`Frontend: FRONTEND_B64 checksum mismatch (got ${sum}); falling back to previous build`);
-  }
-  return loadIndexHtmlGzB64();
-}
-// Since deploying from GitHub, the frontend lives in the repo as frontend.html
-// and is used when present; the env-var builds remain as a fallback.
+// The screens live in the repo as frontend.html (since 9 Oct 2026). The old
+// copies kept in Railway variables (DYNAMO_HTML_B64_*, FRONTEND_B64_*) are no
+// longer read, so those leftover variables can be deleted.
 const FRONTEND_FILE = `${import.meta.dir}/frontend.html`;
-const FRONTEND_FROM_FILE: string | null = (await Bun.file(FRONTEND_FILE).exists()) ? await Bun.file(FRONTEND_FILE).text() : null;
-if (FRONTEND_FROM_FILE) console.log(`Frontend: using frontend.html from the repo (${FRONTEND_FROM_FILE.length} chars)`);
-const INDEX_HTML_GZ_B64 = FRONTEND_FROM_FILE ? "" : loadFrontendGzB64();
-{
-  const hasher = new Bun.CryptoHasher("sha256");
-  hasher.update(INDEX_HTML_GZ_B64);
-  console.log(
-    `INDEX_HTML_GZ_B64 loaded: length=${INDEX_HTML_GZ_B64.length} sha256=${hasher.digest("hex")}`
-  );
-}
-// User guide (guide.html in the repo), opened from Settings → User guide.
-const GUIDE_FILE = `${import.meta.dir}/guide.html`;
-const GUIDE_HTML: string | null = (await Bun.file(GUIDE_FILE).exists()) ? await Bun.file(GUIDE_FILE).text() : null;
-const INDEX_HTML_RAW = FRONTEND_FROM_FILE ?? new TextDecoder("utf-8").decode(Bun.gunzipSync(Buffer.from(INDEX_HTML_GZ_B64, "base64")));
+if (!(await Bun.file(FRONTEND_FILE).exists())) throw new Error("frontend.html is missing from the deployment");
+const INDEX_HTML_RAW = await Bun.file(FRONTEND_FILE).text();
+console.log(`Frontend: using frontend.html from the repo (${INDEX_HTML_RAW.length} chars)`);
 
 async function ensureSchema() {
   // Older deploy attempts may have left behind tables with an incompatible
@@ -7261,18 +7200,6 @@ Bun.serve({
 // run without calling the API: results go to the deploy logs.
 async function bootMaintenance() {
   try {
-    if (Bun.env.SNAPSHOT_ON_BOOT === "1") {
-      const r = await snapshotDatabase();
-      console.log(`DB_SNAPSHOT ${JSON.stringify(r)}`);
-      await logGdpr(null, "DB_SNAPSHOT", `Database snapshot written to EU bucket (${r.key})`);
-    }
-    if (Bun.env.PURGE_SNAPSHOTS === "1") {
-      const page: any = await s3.list({ prefix: "backups/", maxKeys: 1000 });
-      let n = 0;
-      for (const o of page.contents || []) { await s3.file(o.key).delete(); n++; }
-      console.log(`PURGE_SNAPSHOTS deleted=${n}`);
-      if (n) await logGdpr(null, "DB_SNAPSHOT_DELETED", `${n} temporary database snapshot(s) deleted`);
-    }
     if (legacyS3) {
       const r = await migrateBucket();
       console.log(`STORAGE_MIGRATION ${JSON.stringify(r)}`);
