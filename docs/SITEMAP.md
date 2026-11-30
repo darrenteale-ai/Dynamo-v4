@@ -15,17 +15,12 @@
 | **dynamo-app** | App service | Amsterdam (EU) | The live Dynamo app. Deploys automatically from GitHub `dynamo-app`. Start `bun index.tsx`, health check `/api/health` (120 s). 1 copy running. | Online, last deploy 30 Nov 2026 | ✅ Live |
 | **Postgres** | Database | Amsterdam (EU) | Dynamo's database. Volume `postgres-volume` (500 MB). | Online | ✅ Live |
 | **dynamo-documents-eu** | File bucket | Amsterdam (EU) | Photos and files. `datix/` = Datix documents, `incidents/` = incident photos. | Active | ✅ Live |
-| **Dynamo-v4** | App service | USA (sfo) | Old rota app. Deploys from `main` and runs `prisma db push` on start. **Still publicly reachable** at dynamo-v4-production.up.railway.app. | Online since 15 Oct 2026 | ❌ Remove (to-do 1) |
-| **Postgres-QGT-** | Database | USA (sfo) | Old rota database. Volume `postgres-volume-6jb1` (5 GB). | Online | ❌ Check, then remove |
 
 Not set up in Railway: custom domain, private networking, tracing, observability dashboard, monitors/alerts, volume backups (Hobby plan allows none). **Dynamo now does its own daily database backups** (Admin → Backups) and has its own System Health dashboard; see `docs/railway-api-and-backups.md`. Database volume: about 0.12 GB used of 500 MB (30 Nov 2026).
 
 ### Project: Dynamo-Rota (production environment)
 
-| Item | Type | Region | Status | Keep? |
-|---|---|---|---|---|
-| dynamo-rota-volume | Volume, 500 MB | USA (sfo) | Unattached (no service) | ❌ Check, then remove |
-| postgres-volume | Volume, 500 MB | USA (sfo) | Unattached (no service) | ❌ Check, then remove |
+Empty since 30 Nov 2026 (no services, volumes or buckets). The project itself can be deleted in the Railway dashboard (Project → Settings → Danger).
 
 ### Variables on dynamo-app (names only, never values)
 
@@ -152,7 +147,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 |---|---|---|
 | Postgres (Railway) | Amsterdam | All tables listed in SEED.md section 8, including unused `assets` and `asset_issues` |
 | Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
-| Old US stores | USA | Postgres-QGT-, two Dynamo-Rota volumes (to remove). US bucket deleted 30 Nov. |
+| Old US stores | — | **None left.** US bucket deleted 30 Nov; old US app, US database (Postgres-QGT-) and its volume, and both Dynamo-Rota volumes deleted 30 Nov 17:53 UTC. |
 
 ## 5. Access register (who can get into what)
 
@@ -210,3 +205,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Backups page: spinner and "please wait" bar while a backup, test, upload, restore, settings save or clean-up is running. Guide v2.4. | Claude for Darren |
 | 30 Nov 2026 | System Health: Alert emails card removed. Guide v2.5. Note for custom domain: all links, QR codes and the Microsoft return address follow the address in use (or `PUBLIC_URL`); see SEED to-do. | Claude for Darren |
 | 30 Nov 2026 | **Emails from Dynamo via Microsoft 365** (Graph, mailbox `MAIL_FROM`, same Entra app): invites and resets emailed automatically, Email invite / Email reset buttons, Email invites to everyone not set up, weekly summary every Monday 07:00 (switchable; `app_settings.digest_auto`, `digest_last_sent_at`), test email, Settings → Emails from Dynamo with recent-email log. Every email logged (EMAIL_SENT/EMAIL_FAILED) in `audit_log` and in subject access exports. Privacy notice updated. Guide v2.6. | Claude for Darren |
+| 30 Nov 2026 | **All US resources deleted** (17:53 UTC) after checks: live `dynamo-app` connects only to `postgres.railway.internal` (Amsterdam `Postgres`) and the EU bucket (network-flow and DNS logs); no code/screen references; old US app and DB had no traffic. Deleted: `Dynamo-v4` service (sfo, deployed from `main`), `Postgres-QGT-` service and volume `postgres-volume-6jb1` (5 GB), `Dynamo-Rota` volumes `dynamo-rota-volume` and `postgres-volume`. Live app confirmed healthy afterwards. Nothing deploys from `main` any more. | Claude for Darren |
