@@ -118,54 +118,6 @@ async function migrateBucket() {
 
 // JSON snapshot of every table, written to the primary bucket. Taken
 // before the database region move as a safety copy.
-// ONE-OFF (30 Nov 2026, before go-live): clear test data. Takes a database
-// snapshot first and writes the result to the data protection log. Runs from
-// the admin-only endpoint, or once at start-up when CLEAR_TEST_DATA is set to
-// "CLEAR TEST DATA" (skipped if it has already run). To be removed after use.
-async function purgeTestData(auth: any, actorName: string) {
-  const snap = await snapshotDatabase();
-  await logGdpr(auth || null, "DB_SNAPSHOT", `Database snapshot written to EU bucket before clearing test data (${snap.key})`);
-  const tables = [
-    "safety_alert_acks", "safety_alerts", "corrective_actions", "incident_deadline_alerts",
-    "incident_audit_log", "incident_attachments", "incidents",
-    "vehicle_defects", "vdi_checks", "drug_bag_events", "drug_bag_movements", "drug_bags", "vehicles",
-    "med_movements", "med_batches", "med_items",
-    "meeting_actions", "meetings",
-    "case_note_entries", "case_notes",
-  ];
-  const fileKeys = ((await sql`SELECT file_key FROM incident_attachments`) as any[]).map((r) => r.file_key).filter(Boolean);
-  const counts: Record<string, number> = {};
-  await sql.begin(async (tx: any) => {
-    for (const t of tables) {
-      const r = await tx.unsafe(`DELETE FROM ${t}`);
-      counts[t] = (r as any).count ?? 0;
-    }
-    for (const t of tables) {
-      await tx.unsafe(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), 1, false)`);
-    }
-  });
-  // Incident photos and statements in the EU bucket.
-  const keys = new Set<string>(fileKeys);
-  try {
-    let token: string | undefined;
-    do {
-      const page: any = await s3.list({ prefix: "incidents/", maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
-      for (const o of page.contents || []) keys.add(o.key);
-      token = page.isTruncated ? page.nextContinuationToken : undefined;
-    } while (token);
-  } catch (err) {
-    console.log(`purge-test-data: could not list incidents/: ${err}`);
-  }
-  let filesDeleted = 0;
-  const fileFailures: string[] = [];
-  for (const k of keys) {
-    try { await s3.file(k).delete(); filesDeleted++; } catch (err) { fileFailures.push(`${k}: ${err}`); }
-  }
-  const summary = { snapshot: snap.key, rowsDeleted: counts, filesDeleted, fileFailures: fileFailures.slice(0, 20) };
-  await logGdpr(auth || null, "TEST_DATA_CLEARED", `Test data cleared before go-live by ${actorName}: ${JSON.stringify({ ...summary, fileFailures: fileFailures.length })}`);
-  return summary;
-}
-
 async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
@@ -3736,11 +3688,53 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
   if (!auth) return json({ error: "Unauthorized" }, 401);
   if (!isAdmin(auth)) return json({ error: "Data protection tools are restricted to admins." }, 403);
 
-  // ONE-OFF: clear test data (see purgeTestData). Admin only, typed confirmation.
+  // ONE-OFF (30 Nov 2026, before go-live): clear test data. Admin only, needs
+  // a typed confirmation, takes a database snapshot first, and is written to
+  // the data protection log. To be removed again straight after use.
   if (path === "/api/gdpr/purge-test-data" && method === "POST") {
     const body = await req.json().catch(() => ({}));
     if (body?.confirm !== "CLEAR TEST DATA") return json({ error: 'Type "CLEAR TEST DATA" to confirm.' }, 400);
-    return json(await purgeTestData(auth, auth.name));
+    const snap = await snapshotDatabase();
+    await logGdpr(auth, "DB_SNAPSHOT", `Database snapshot written to EU bucket before clearing test data (${snap.key})`);
+    const tables = [
+      "safety_alert_acks", "safety_alerts", "corrective_actions", "incident_deadline_alerts",
+      "incident_audit_log", "incident_attachments", "incidents",
+      "vehicle_defects", "vdi_checks", "drug_bag_events", "drug_bag_movements", "drug_bags", "vehicles",
+      "med_movements", "med_batches", "med_items",
+      "meeting_actions", "meetings",
+      "case_note_entries", "case_notes",
+    ];
+    const fileKeys = ((await sql`SELECT file_key FROM incident_attachments`) as any[]).map((r) => r.file_key).filter(Boolean);
+    const counts: Record<string, number> = {};
+    await sql.begin(async (tx: any) => {
+      for (const t of tables) {
+        const r = await tx.unsafe(`DELETE FROM ${t}`);
+        counts[t] = (r as any).count ?? 0;
+      }
+      for (const t of tables) {
+        await tx.unsafe(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), 1, false)`);
+      }
+    });
+    // Incident photos and statements in the EU bucket.
+    const keys = new Set<string>(fileKeys);
+    try {
+      let token: string | undefined;
+      do {
+        const page: any = await s3.list({ prefix: "incidents/", maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
+        for (const o of page.contents || []) keys.add(o.key);
+        token = page.isTruncated ? page.nextContinuationToken : undefined;
+      } while (token);
+    } catch (err) {
+      console.log(`purge-test-data: could not list incidents/: ${err}`);
+    }
+    let filesDeleted = 0;
+    const fileFailures: string[] = [];
+    for (const k of keys) {
+      try { await s3.file(k).delete(); filesDeleted++; } catch (err) { fileFailures.push(`${k}: ${err}`); }
+    }
+    const summary = { snapshot: snap.key, rowsDeleted: counts, filesDeleted, fileFailures: fileFailures.slice(0, 20) };
+    await logGdpr(auth, "TEST_DATA_CLEARED", `Test data cleared before go-live by ${auth.name}: ${JSON.stringify({ ...summary, fileFailures: fileFailures.length })}`);
+    return json(summary);
   }
 
   if (path === "/api/gdpr/search" && method === "GET") {
@@ -6513,14 +6507,6 @@ Bun.serve({
 // run without calling the API: results go to the deploy logs.
 async function bootMaintenance() {
   try {
-    if (Bun.env.CLEAR_TEST_DATA === "CLEAR TEST DATA") {
-      const done = await sql`SELECT 1 FROM gdpr_log WHERE action = 'TEST_DATA_CLEARED' LIMIT 1`;
-      if (done.length) console.log("CLEAR_TEST_DATA: already done, skipping. Remove the variable.");
-      else {
-        const r = await purgeTestData(null, "Darren Teale (via Railway setting CLEAR_TEST_DATA)");
-        console.log(`CLEAR_TEST_DATA ${JSON.stringify(r)}`);
-      }
-    }
     if (Bun.env.SNAPSHOT_ON_BOOT === "1") {
       const r = await snapshotDatabase();
       console.log(`DB_SNAPSHOT ${JSON.stringify(r)}`);
