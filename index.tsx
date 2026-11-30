@@ -3688,55 +3688,6 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
   if (!auth) return json({ error: "Unauthorized" }, 401);
   if (!isAdmin(auth)) return json({ error: "Data protection tools are restricted to admins." }, 403);
 
-  // ONE-OFF (30 Nov 2026, before go-live): clear test data. Admin only, needs
-  // a typed confirmation, takes a database snapshot first, and is written to
-  // the data protection log. To be removed again straight after use.
-  if (path === "/api/gdpr/purge-test-data" && method === "POST") {
-    const body = await req.json().catch(() => ({}));
-    if (body?.confirm !== "CLEAR TEST DATA") return json({ error: 'Type "CLEAR TEST DATA" to confirm.' }, 400);
-    const snap = await snapshotDatabase();
-    await logGdpr(auth, "DB_SNAPSHOT", `Database snapshot written to EU bucket before clearing test data (${snap.key})`);
-    const tables = [
-      "safety_alert_acks", "safety_alerts", "corrective_actions", "incident_deadline_alerts",
-      "incident_audit_log", "incident_attachments", "incidents",
-      "vehicle_defects", "vdi_checks", "drug_bag_events", "drug_bag_movements", "drug_bags", "vehicles",
-      "med_movements", "med_batches", "med_items",
-      "meeting_actions", "meetings",
-      "case_note_entries", "case_notes",
-    ];
-    const fileKeys = ((await sql`SELECT file_key FROM incident_attachments`) as any[]).map((r) => r.file_key).filter(Boolean);
-    const counts: Record<string, number> = {};
-    await sql.begin(async (tx: any) => {
-      for (const t of tables) {
-        const r = await tx.unsafe(`DELETE FROM ${t}`);
-        counts[t] = (r as any).count ?? 0;
-      }
-      for (const t of tables) {
-        await tx.unsafe(`SELECT setval(pg_get_serial_sequence('${t}', 'id'), 1, false)`);
-      }
-    });
-    // Incident photos and statements in the EU bucket.
-    const keys = new Set<string>(fileKeys);
-    try {
-      let token: string | undefined;
-      do {
-        const page: any = await s3.list({ prefix: "incidents/", maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
-        for (const o of page.contents || []) keys.add(o.key);
-        token = page.isTruncated ? page.nextContinuationToken : undefined;
-      } while (token);
-    } catch (err) {
-      console.log(`purge-test-data: could not list incidents/: ${err}`);
-    }
-    let filesDeleted = 0;
-    const fileFailures: string[] = [];
-    for (const k of keys) {
-      try { await s3.file(k).delete(); filesDeleted++; } catch (err) { fileFailures.push(`${k}: ${err}`); }
-    }
-    const summary = { snapshot: snap.key, rowsDeleted: counts, filesDeleted, fileFailures: fileFailures.slice(0, 20) };
-    await logGdpr(auth, "TEST_DATA_CLEARED", `Test data cleared before go-live by ${auth.name}: ${JSON.stringify({ ...summary, fileFailures: fileFailures.length })}`);
-    return json(summary);
-  }
-
   if (path === "/api/gdpr/search" && method === "GET") {
     const subject = await resolveSubject({
       userId: url.searchParams.get("userId"),
