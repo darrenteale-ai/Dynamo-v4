@@ -591,6 +591,8 @@ const api = {
   resetStaffPasswords: (userIds) => request('/staff/reset-password', { method: 'POST', body: { userIds } }),
   createStaffLink: (id, purpose) => request(`/staff/${id}/link`, { method: 'POST', body: { purpose } }),
   getAccountLink: (token) => request('/account-link', { params: { token } }),
+  listAudit: (params) => request('/audit', { params }),
+  exportAudit: (params) => downloadBlob('/audit/export?' + new URLSearchParams(Object.entries(params).filter(([, v]) => v !== '' && v != null)).toString()),
   useAccountLink: (token, password) => request('/account-link', { method: 'POST', body: { token, password } }),
   getStaffProfile: (id) => request(`/staff/${id}`),
   listIncidents: () => request('/incidents'),
@@ -891,7 +893,9 @@ function buildNav(user) {
       { to: '/case-notes', label: 'Case Notes', icon: '📝' },
     ] });
   }
-  nav.push({ section: 'ACCOUNT', items: [{ to: '/settings', label: 'Settings', icon: '⚙️' }] });
+  const account = [{ to: '/settings', label: 'Settings', icon: '⚙️' }];
+  if (user?.role === 'ADMIN') account.push({ to: '/audit', label: 'Audit Log', icon: '🧾' });
+  nav.push({ section: 'ACCOUNT', items: account });
   return nav;
 }
 
@@ -925,7 +929,8 @@ function Layout({ children }) {
     : location.pathname.startsWith('/medication') ? 'Medication'
     : location.pathname.startsWith('/staff') ? 'Staff'
     : location.pathname.startsWith('/case-notes') ? 'Case Notes'
-    : location.pathname.startsWith('/settings') ? 'Settings' : 'Incident Reporting';
+    : location.pathname.startsWith('/settings') ? 'Settings'
+    : location.pathname.startsWith('/audit') ? 'Audit Log' : 'Incident Reporting';
 
   return (
     <div className="app-shell">
@@ -3914,6 +3919,80 @@ function TwoFactorSettingsCard() {
           <button type="button" className="btn btn-primary" onClick={() => setSettingUp(true)}>Set up two-factor sign-in</button>
         </>
       )}
+    </div>
+  );
+}
+
+// ---- Audit log (admins only) ----
+const AUDIT_ACTIONS = ['SIGN_IN', 'SIGN_IN_FAILED', 'VIEW', 'OPEN', 'CREATE', 'UPDATE', 'DELETE', 'EXPORT', 'REFUSED'];
+const AUDIT_ACTION_LABELS = { SIGN_IN: 'Signed in', SIGN_IN_FAILED: 'Failed sign-in', VIEW: 'Viewed', OPEN: 'Opened (with reason)', CREATE: 'Created / submitted', UPDATE: 'Changed', DELETE: 'Deleted', EXPORT: 'Downloaded / exported', REFUSED: 'Refused (no access)' };
+const AUDIT_SECTIONS = [...MENU_SECTIONS.map((m) => ({ key: m.key, label: m.label })), { key: 'account', label: 'Account & sign-in' }, { key: 'admin', label: 'Data protection & audit' }, { key: 'other', label: 'Other' }];
+function auditWhat(r) {
+  const t = (r.recordType || '').replace('public/', 'QR form: ').replace(/-/g, ' ');
+  return t ? `${t}${r.recordId ? ' #' + r.recordId : ''}` : (r.path || '');
+}
+function AuditLog() {
+  const [staff, setStaff] = useState([]);
+  const [f, setF] = useState({ actorId: '', section: '', action: '', from: '', to: '', q: '' });
+  const [rows, setRows] = useState([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { api.listStaff().then(setStaff).catch(() => {}); }, []);
+  async function load(offset = 0) {
+    setLoading(true); setError('');
+    try {
+      const params = { ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '')), limit: 100, offset };
+      const r = await api.listAudit(params);
+      setRows(offset ? [...rows, ...r.rows] : r.rows); setTotal(r.total);
+    } catch (e) { setError(e.message || 'Could not load the audit log'); }
+    finally { setLoading(false); }
+  }
+  useEffect(() => { load(0); /* eslint-disable-next-line */ }, []);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  return (
+    <div className="page">
+      <div className="page-header"><h2>Audit Log</h2></div>
+      <p className="muted" style={{ marginTop: -8 }}>Every sign-in, and every time someone views, changes, opens, downloads or exports a record. Entries can't be changed and are kept for 6 years. Admins only.</p>
+      <div className="card" style={{ marginBottom: 12 }}>
+        <div className="form-grid">
+          <div className="form-field"><label>Person</label>
+            <select value={f.actorId} onChange={set('actorId')}><option value="">Everyone</option>{staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+          <div className="form-field"><label>Section</label>
+            <select value={f.section} onChange={set('section')}><option value="">All sections</option>{AUDIT_SECTIONS.map((x) => <option key={x.key} value={x.key}>{x.label}</option>)}</select></div>
+          <div className="form-field"><label>What they did</label>
+            <select value={f.action} onChange={set('action')}><option value="">Anything</option>{AUDIT_ACTIONS.map((a) => <option key={a} value={a}>{AUDIT_ACTION_LABELS[a]}</option>)}</select></div>
+          <div className="form-field"><label>From</label><input type="date" value={f.from} onChange={set('from')} /></div>
+          <div className="form-field"><label>To</label><input type="date" value={f.to} onChange={set('to')} /></div>
+          <div className="form-field"><label>Search (name, address, details)</label><input value={f.q} onChange={set('q')} placeholder="e.g. incidents/12 or a name" /></div>
+        </div>
+        <div className="settings-footer" style={{ gap: 8 }}>
+          <button type="button" className="btn btn-ghost" onClick={() => api.exportAudit(f).catch((e) => alert(e.message))}>Download CSV</button>
+          <button type="button" className="btn btn-primary" onClick={() => load(0)} disabled={loading}>{loading ? 'Loading…' : 'Search'}</button>
+        </div>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      <div className="muted" style={{ marginBottom: 6 }}>{total} entr{total === 1 ? 'y' : 'ies'}{rows.length < total ? `, showing ${rows.length}` : ''}</div>
+      <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
+        <table className="table">
+          <thead><tr><th>When</th><th>Who</th><th>What they did</th><th>Section</th><th>Record</th><th>Result</th><th>From</th></tr></thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.id} title={`${r.method || ''} ${r.path || ''}${r.details ? ' — ' + r.details : ''}`}>
+                <td style={{ whiteSpace: 'nowrap' }}>{new Date(r.at).toLocaleString('en-GB')}</td>
+                <td>{r.actorName || '—'}{r.actorRole ? <span className="muted" style={{ fontSize: 12 }}> · {r.actorRole}</span> : null}</td>
+                <td><span className={'badge ' + (r.action === 'SIGN_IN_FAILED' || r.action === 'REFUSED' ? 'badge-red' : r.action === 'DELETE' || r.action === 'EXPORT' ? 'badge-amber' : r.action === 'VIEW' ? 'badge-grey' : 'badge-blue')}>{AUDIT_ACTION_LABELS[r.action] || r.action}</span></td>
+                <td>{(AUDIT_SECTIONS.find((x) => x.key === r.section) || {}).label || r.section || '—'}</td>
+                <td>{auditWhat(r)}{r.details ? <div className="muted" style={{ fontSize: 12 }}>{r.details}</div> : null}</td>
+                <td>{r.status >= 400 ? <span className="badge badge-red">{r.status}</span> : <span className="muted">OK</span>}</td>
+                <td className="muted" style={{ fontSize: 12 }}>{r.ip || ''}</td>
+              </tr>
+            ))}
+            {!rows.length && !loading && <tr><td colSpan={7} className="muted" style={{ textAlign: 'center', padding: 20 }}>No entries match.</td></tr>}
+          </tbody>
+        </table>
+      </div>
+      {rows.length < total && <div style={{ textAlign: 'center', margin: 12 }}><button type="button" className="btn btn-ghost" onClick={() => load(rows.length)} disabled={loading}>Load more</button></div>}
     </div>
   );
 }
@@ -9487,6 +9566,13 @@ function PublicDrugBag() {
   );
 }
 
+// Admins only (not managers), e.g. the audit log.
+function AdminOnlyRoute({ children }) {
+  const { user } = useAuth();
+  if (user?.role !== 'ADMIN') return <Navigate to="/dashboard" replace />;
+  return children;
+}
+
 function AdminRoute({ children, section }) {
   const { user } = useAuth();
   if (!isMgrOrAdmin(user?.role)) return <Navigate to="/dashboard" replace />;
@@ -9534,6 +9620,7 @@ function AppRoutes() {
                 <Route path="/datix" element={<AdminRoute section="datix"><DatixDocuments /></AdminRoute>} />
                 <Route path="/datix-dashboard" element={<AdminRoute section="datix"><DatixDashboard /></AdminRoute>} />
                 <Route path="/settings" element={<Settings />} />
+                <Route path="/audit" element={<AdminOnlyRoute><AuditLog /></AdminOnlyRoute>} />
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>
             </Layout>

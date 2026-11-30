@@ -49,7 +49,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 2.0, 30 November 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 2.1, 30 November 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -632,6 +632,15 @@ hr { display:none; }
 <li>view the log of every data protection action, including exports, anonymisations, retention runs, admin access changes, staff removals and restores and two-factor set-ups and resets.</li>
 </ul>
 <p>Retention is <strong>off until an admin enters the periods</strong>. Once set, it runs about once a day; use <strong>Preview</strong> first to see what would be removed.</p>
+<h3 id="sec-audit-log">Audit Log (admins only)</h3>
+<p><strong>Account → Audit Log</strong> shows who has accessed what. Dynamo records every sign-in and failed sign-in attempt, and every time someone views, opens, changes, deletes, downloads or exports a record, plus anything refused because the person didn't have access to that section. Each entry shows when, who, what they did, the section, the record (for example "incidents #12"), whether it worked, and the network address. Crew QR form submissions are recorded as "Public QR form".</p>
+<ul>
+<li>Filter by person, section, what they did and dates, or search for a record (for example <code>incidents/12</code>). <strong>Download CSV</strong> exports what you've filtered, for an investigation or CQC.</li>
+<li>Entries <strong>can't be changed or deleted</strong>, not even by an admin. They are deleted automatically after <strong>6 years</strong>.</li>
+<li>Only admins can see the log. Datix entries are only shown to admins with Datix access.</li>
+<li>Looking at the audit log is itself recorded.</li>
+<li>Changes made directly in Railway or GitHub happen outside Dynamo, so they aren't in this log; the access register covers those.</li>
+</ul>
 <p>The <strong>Privacy notice</strong> (<code>/privacy</code>) explains to staff and the public what Dynamo holds and why.</p>
 <hr />
 <h2 id="sec-11-quick-reference">11. Quick reference</h2>

@@ -62,6 +62,7 @@ flowchart TD
   S5 --> S5a[Fleet Management]
   S6 --> S6a[Staff] & S6b[Case Notes]
   S7 --> S7a[Settings] --> G[/guide/]
+  S7 --> S7b[Audit Log, admins only]
   Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/]
   P --> P1[/privacy/] & P2[/gdpr admins/]
 ```
@@ -88,6 +89,7 @@ flowchart TD
 | RESOURCES | Staff (+ Removed staff tab) | `/staff` | Managers, admins (only admins manage admin accounts) | users |
 | | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
 | ACCOUNT | Settings | `/settings` | Everyone signed in | app_settings, own two-factor and recovery codes |
+| | Audit Log | `/audit` | Admins only (Datix entries only for admins with Datix access) | audit_log (append-only, 6-year retention) |
 
 Any unknown address sends you to the Dashboard.
 
@@ -107,7 +109,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.0) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.1) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -128,6 +130,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/settings` | Settings |
 | `/api/staff/:id/link`, `/api/staff/reset-password` | Make one-time invite / reset links (Staff page, Settings) |
 | `/api/account-link` | Public: check and use a one-time link (set-password page) |
+| `/api/audit`, `/api/audit/export` | Audit Log screen and CSV (admins only) |
 | `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*` | Crew QR pages (no login) |
 | `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
 | `/api/cron/sweep`, `/api/digest/run` | Deadline sweep, weekly digest (need `DIGEST_SECRET`) |
@@ -190,3 +193,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Section switches for managers (per sidebar section, off by default, admin-only to change, logged as MENU_ACCESS_CHANGED, enforced on the server). New column `users.menu_access`. Guide v1.8. | Claude for Darren |
 | 30 Nov 2026 | Backups tab on `/gdpr`: take backup now, list backups (`GET /api/gdpr/storage/backups`), restore test (`POST /api/gdpr/storage/restore-test`, loads latest snapshot into a temporary schema, compares counts, drops it; logged as RESTORE_TEST). Guide v1.9. | Claude for Darren |
 | 30 Nov 2026 | Invite and password reset links: new staff added without a password get a one-time invite link (72 h); Staff page Invite link / Reset link buttons; Settings password reset now makes reset links (24 h) instead of temporary passwords. New page `/set-password`, new table `account_links` (token hashes only). Logged as INVITE_LINK_CREATED, RESET_LINK_CREATED, INVITE_ACCEPTED, PASSWORD_RESET_BY_LINK. Guide v2.0. | Claude for Darren |
+| 30 Nov 2026 | **Audit log**: every sign-in (and failure), view, open, change, delete, export and refused request recorded in new append-only table `audit_log` (database trigger blocks edits/deletes; automatic deletion after 6 years only). Admin-only Audit Log page `/audit` with filters and CSV; Datix entries only for admins with Datix access; included in subject access exports; privacy notice updated. Guide v2.1. | Claude for Darren |

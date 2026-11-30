@@ -14,7 +14,8 @@
 - **Invite and reset links (no more temporary passwords):** new staff set their own password from a one-time link (invite 72 h, reset 24 h); only a SHA-256 hash of each link is stored (`account_links`), earlier links are cancelled when a new one is made, sessions end when a password is reset, and creation/use is logged in `gdpr_log`. Links are sent by the admin through Outlook/Teams (no new email provider). Housekeeping to add later: delete used/expired `account_links` rows after 30 days.
 - **Backups tab on `/gdpr`:** take backup now, list backups, restore test (temporary schema, live tables untouched; logged as RESTORE_TEST).
 - **Only one account (Darren) exists in Dynamo.** Add a second admin so a locked-out admin can be reset.
-- **Planned (not built):** full audit log of every view, change, export and sign-in (needs DPIA update), and "Sign in with Microsoft" via Entra ID (only name, email and Microsoft account ID would come from Microsoft). See SEED.md §9b.
+- **Audit log live:** every sign-in (and failed attempt), view, open, change, delete, export and refused request is recorded in `audit_log` with who, when, what record, result and IP address. Append-only (database trigger), deleted automatically after 6 years, admin-only screen, Datix entries only for admins with Datix access, included in subject access exports, not anonymised on request (integrity of the log). Lawful basis drafted as legitimate interests (Art. 6(1)(f)); **needs a short legitimate interests assessment and a DPIA update (staff monitoring), and staff should be told** — privacy notice updated. Not in the JSON snapshots (size); covered by Railway volume backups once on Pro.
+- **Planned (not built):** "Sign in with Microsoft" via Entra ID (only name, email and Microsoft account ID would come from Microsoft). See SEED.md §9b.
 
 ## Backend GDPR review — 26 November 2026
 
@@ -124,6 +125,7 @@ Remaining clean-up:
 | `assets` | none (equipment details) | Module removed from the app 6 Nov; data kept |
 | `asset_issues` | name of person issued to, notes, issuing/returning manager | Module removed 6 Nov; data kept; still covered by export and anonymise |
 | `gdpr_log` | acting admin's name | Record of data protection actions |
+| `audit_log` | staff member's name, role and account ID; what they viewed/changed; IP address; attempted email on failed sign-ins | Added 30 Nov; append-only; 6 years; in subject access exports |
 | `account_links` | which staff account a one-time invite/reset link belongs to, who made it, when (hash of the link only) | Added 30 Nov; deleted with the account |
 | Bucket `backups/` | full-database JSON snapshots (all tables above) | Added to the data map 30 Nov; keep only the latest few |
 

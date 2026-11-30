@@ -31,6 +31,10 @@ Dynamo is Medical Emergency Solutions' clinical governance system. It gives dire
 - [ ] Keep the current password + two-factor sign-in as a break-glass route for one admin.
 
 ### 3. Prove it's trustworthy (by end of March 2027)
+- [x] Full audit log of who viewed, changed or exported what (live 30 Nov 2026).
+- [x] Least-privilege access: section switches per manager (live 30 Nov 2026).
+- [x] Invite and reset links instead of temporary passwords (live 30 Nov 2026).
+- [x] Backup restore test available on `/gdpr` (live 30 Nov 2026).
 - [ ] Independent penetration test before relying on Dynamo for all real data.
 - [ ] DPIA, Record of Processing Activities, breach procedure and named data protection lead in place.
 - [ ] Make the GitHub repository private.

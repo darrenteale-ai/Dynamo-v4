@@ -1158,6 +1158,42 @@ async function ensureSchema() {
       used_at TIMESTAMPTZ
     )
   `;
+  // Audit log (30 Nov 2026): who signed in, viewed, changed or exported what.
+  // Append-only: rows can't be changed, and can only be deleted by the
+  // automatic 6-year clean-up (which sets dynamo.audit_purge for its own
+  // transaction). No foreign key on actor_id so history survives account removal.
+  await sql`
+    CREATE TABLE IF NOT EXISTS audit_log (
+      id BIGSERIAL PRIMARY KEY,
+      at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      actor_id INTEGER,
+      actor_name TEXT,
+      actor_role TEXT,
+      action TEXT NOT NULL,
+      section TEXT,
+      method TEXT,
+      path TEXT,
+      record_type TEXT,
+      record_id TEXT,
+      status INTEGER,
+      ip TEXT,
+      details TEXT
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS audit_log_at ON audit_log (at DESC)`;
+  await sql`CREATE INDEX IF NOT EXISTS audit_log_actor ON audit_log (actor_id, at DESC)`;
+  await sql`CREATE INDEX IF NOT EXISTS audit_log_record ON audit_log (record_type, record_id)`;
+  await sql`
+    CREATE OR REPLACE FUNCTION audit_log_protect() RETURNS trigger AS $$
+    BEGIN
+      IF TG_OP = 'DELETE' AND current_setting('dynamo.audit_purge', true) = 'on' AND OLD.at < now() - interval '6 years' THEN
+        RETURN OLD;
+      END IF;
+      RAISE EXCEPTION 'Audit log entries cannot be changed or deleted';
+    END $$ LANGUAGE plpgsql
+  `;
+  await sql`DROP TRIGGER IF EXISTS audit_log_protect ON audit_log`;
+  await sql`CREATE TRIGGER audit_log_protect BEFORE UPDATE OR DELETE ON audit_log FOR EACH ROW EXECUTE FUNCTION audit_log_protect()`;
 }
 
 async function seed() {
@@ -2827,6 +2863,121 @@ async function findAccountLink(token: string) {
   return row;
 }
 
+// ---- Audit log (30 Nov 2026) ----
+const AUDIT_RETENTION_YEARS = 6;
+const AUDIT_SKIP = new Set(["/api/health", "/api/auth/me"]);
+function auditSection(path: string, method: string, url: URL): string {
+  const secs = sectionsForRequest(path, method, url);
+  if (secs) return secs[0];
+  if (path.startsWith("/api/public/incidents")) return "safety";
+  if (path.startsWith("/api/public/vdi")) return "fleet";
+  if (path.startsWith("/api/public/drug-bags")) return "medication";
+  if (path.startsWith("/api/gdpr")) return "admin";
+  if (path.startsWith("/api/audit")) return "admin";
+  if (path === "/api/staff") return "resources";
+  if (path.startsWith("/api/auth") || path.startsWith("/api/me") || path.startsWith("/api/account-link")) return "account";
+  if (path.startsWith("/api/settings") || path.startsWith("/api/digest")) return "account";
+  return "other";
+}
+function auditAction(path: string, method: string, status: number): string {
+  if (status === 403) return "REFUSED";
+  if (/\/(export|download)(\b|\/|-)|export-summary|\/api\/gdpr\/export|\/api\/audit\/export/.test(path)) return "EXPORT";
+  if (path.endsWith("/open")) return "OPEN";
+  if (method === "GET") return "VIEW";
+  if (method === "DELETE") return "DELETE";
+  if (method === "POST") return "CREATE";
+  return "UPDATE";
+}
+function auditRecord(path: string): { type: string | null; id: string | null } {
+  const parts = path.replace(/^\/api\//, "").split("/").filter(Boolean);
+  const type = parts[0] === "public" ? `public/${parts[1] || ""}` : parts[0] || null;
+  const idPart = parts.find((p) => /^\d+$/.test(p)) || null;
+  return { type, id: idPart };
+}
+// Never throws and never delays the response.
+function writeAudit(e: { actorId?: number | null; actorName?: string | null; actorRole?: string | null; action: string; section?: string | null; method?: string; path?: string; recordType?: string | null; recordId?: string | null; status?: number; ip?: string; details?: string | null }) {
+  sql`
+    INSERT INTO audit_log (actor_id, actor_name, actor_role, action, section, method, path, record_type, record_id, status, ip, details)
+    VALUES (${e.actorId ?? null}, ${e.actorName ?? null}, ${e.actorRole ?? null}, ${e.action}, ${e.section ?? null}, ${e.method ?? null},
+      ${e.path ?? null}, ${e.recordType ?? null}, ${e.recordId ?? null}, ${e.status ?? null}, ${e.ip ?? null}, ${e.details ?? null})
+  `.catch((err: any) => console.log(`audit write failed: ${err}`));
+}
+// Called for every request after the response is ready.
+async function auditRequest(req: Request, reqCopy: Request | null, res: Response, ip: string) {
+  const url = new URL(req.url);
+  const path = url.pathname;
+  const method = req.method;
+  if (!path.startsWith("/api/") || AUDIT_SKIP.has(path)) return;
+  const status = res.status;
+  // Sign-in steps: record success or failure with the account involved.
+  if (path === "/api/auth/login" || path === "/api/auth/mfa/verify" || path === "/api/auth/mfa/enable") {
+    let body: any = {};
+    try { body = reqCopy ? await reqCopy.json() : {}; } catch {}
+    let out: any = {};
+    try { out = await res.clone().json(); } catch {}
+    let who: any = null;
+    if (body.mfaToken) { try { const p: any = jwt.verify(body.mfaToken, JWT_SECRET); who = { id: p.sub }; } catch {} }
+    if (out?.user) who = out.user;
+    if (!who?.name && who?.id) { const [u] = await sql`SELECT id, name, role FROM users WHERE id = ${who.id}`; if (u) who = u; }
+    const email = typeof body.email === "string" ? body.email.trim().toLowerCase().slice(0, 200) : null;
+    const ok = status === 200 && !!out?.token;
+    const stepOk = status === 200 && (out?.mfaRequired || out?.mfaSetupRequired);
+    if (stepOk) return; // password right, waiting for the code: logged at the next step
+    writeAudit({
+      actorId: who?.id ?? null, actorName: who?.name ?? (email ? `(attempted: ${email})` : null), actorRole: who?.role ?? null,
+      action: ok ? "SIGN_IN" : "SIGN_IN_FAILED", section: "account", method, path, status, ip,
+      details: ok ? (path === "/api/auth/login" ? "Password only (two-factor not required)" : "Password and two-factor code") : (out?.error || null),
+    });
+    return;
+  }
+  let actor: any = null;
+  const h = req.headers.get("authorization");
+  if (h?.startsWith("Bearer ")) { try { const p: any = jwt.verify(h.slice(7), JWT_SECRET); if (!p.purpose) actor = p; } catch {} }
+  const isPublic = path.startsWith("/api/public/") || path.startsWith("/api/account-link");
+  if (!actor && !isPublic) return; // signed-out noise (expired sessions etc.)
+  if (isPublic && method === "GET") return; // form set-up lookups
+  const rec = auditRecord(path);
+  writeAudit({
+    actorId: actor?.sub ?? null,
+    actorName: actor?.name ?? (path.startsWith("/api/account-link") ? "Link holder (set-password page)" : "Public QR form"),
+    actorRole: actor?.role ?? null,
+    action: auditAction(path, method, status), section: auditSection(path, method, url), method,
+    path: path + (url.search && url.search.length < 300 ? url.search.replace(/token=[^&]+/, "token=…") : ""),
+    recordType: rec.type, recordId: rec.id, status, ip,
+  });
+}
+async function purgeOldAudit() {
+  const n = await sql.begin(async (tx: any) => {
+    await tx.unsafe(`SET LOCAL dynamo.audit_purge = 'on'`);
+    const r = await tx.unsafe(`DELETE FROM audit_log WHERE at < now() - interval '${AUDIT_RETENTION_YEARS} years'`);
+    return (r as any).count ?? 0;
+  });
+  if (n) await logGdpr(null, "AUDIT_LOG_RETENTION", `${n} audit log entries older than ${AUDIT_RETENTION_YEARS} years deleted`);
+  return n;
+}
+function auditFilters(url: URL, auth: any) {
+  const q = url.searchParams;
+  const actorId = q.get("actorId") ? Number(q.get("actorId")) : null;
+  const section = q.get("section") || null;
+  const action = q.get("action") || null;
+  const recordType = q.get("recordType") || null;
+  const recordId = q.get("recordId") || null;
+  const from = q.get("from") || null;
+  const to = q.get("to") || null;
+  const text = q.get("q") ? `%${String(q.get("q")).replace(/[%_\\]/g, "\\$&")}%` : null;
+  return sql`
+    (${actorId}::int IS NULL OR actor_id = ${actorId})
+    AND (${section}::text IS NULL OR section = ${section})
+    AND (${action}::text IS NULL OR action = ${action})
+    AND (${recordType}::text IS NULL OR record_type = ${recordType})
+    AND (${recordId}::text IS NULL OR record_id = ${recordId})
+    AND (${from}::date IS NULL OR at >= ${from}::date)
+    AND (${to}::date IS NULL OR at < ${to}::date + 1)
+    AND (${text}::text IS NULL OR actor_name ILIKE ${text} OR path ILIKE ${text} OR details ILIKE ${text})
+    AND (${!!auth.datixAccess} OR section IS DISTINCT FROM 'datix')
+  `;
+}
+
 function serializeStaff(row: any) {
   return {
     id: row.id,
@@ -2948,6 +3099,7 @@ async function renderPrivacyPage() {
 
 <h2>Keeping it secure</h2>
 <p>Dynamo is only available to named managers and administrators, over encrypted connections, with role-based access, two-factor sign-in, sign-in throttling and an audit trail of who viewed, changed or exported each record.</p>
+<p><strong>Audit log.</strong> To keep information secure and to show who has accessed what, Dynamo records every sign-in (and failed sign-in attempt), and every time a staff member views, changes, opens, downloads or exports a record: who did it, when, what record, the result and the network address it came from. Crew submissions through the QR forms are recorded without a name. Only administrators can see the audit log. Entries can't be changed, and are deleted automatically after 6 years. We rely on our legitimate interest in keeping records secure and being able to investigate misuse (UK GDPR Article 6(1)(f)), and entries are not anonymised on request, because an audit log that could be edited would not be reliable; you can still ask for a copy of entries about you.</p>
 
 <h2>Your rights</h2>
 <p>You can ask for a copy of the personal information we hold about you, ask us to correct it, ask us to delete it or restrict how we use it, and object to how we use it. Some rights are limited where we must keep records by law (for example, we may anonymise rather than delete an incident record). We will respond within one month. To make a request, use the contact details above.</p>
@@ -3411,6 +3563,9 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
         WHERE i.issued_to_name ILIKE ${like} ORDER BY i.issued_at ASC
       `
     : [];
+  const auditLogEntries = subject.user?.id
+    ? await sql`SELECT at, action, section, record_type, record_id, status, ip, details FROM audit_log WHERE actor_id = ${userId} AND (${!!auth?.datixAccess} OR section IS DISTINCT FROM 'datix') ORDER BY at DESC LIMIT 20000`
+    : [];
   const caseNoteIds = (caseNotes as any[]).map((n) => n.id);
   const caseNoteEntries = caseNoteIds.length
     ? await sql`SELECT id, case_note_id, body, author_id, created_at FROM case_note_entries WHERE case_note_id IN ${sql(caseNoteIds)}`
@@ -3430,6 +3585,8 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     attachments,
     correctiveActions,
     incidentAuditEntries: auditEntries,
+    // What this staff member did in Dynamo (audit log, kept 6 years for security and accountability).
+    auditLogEntries,
     safetyAlertsAcknowledged: safetyAlertAcks,
     safetyAlertsCreated,
     caseNotes,
@@ -6614,6 +6771,7 @@ async function runScheduledSweep() {
   try { await escalateBreachedIncidents(); out.escalation = "ok"; } catch (err) { out.escalation = String(err); }
   try { out.compliance = await runComplianceSweep(); } catch (err) { out.compliance = String(err); }
   try { await maybeRunRetention(); out.retention = "ok"; } catch (err) { out.retention = String(err); }
+  try { out.auditPurged = await purgeOldAudit(); } catch (err) { out.auditPurge = String(err); }
   return out;
 }
 const SWEEP_INTERVAL_MS = 15 * 60 * 1000;
@@ -6638,7 +6796,10 @@ Bun.serve({
     const ip = clientIp(req, server);
     const isApi = new URL(req.url).pathname.startsWith("/api/");
     try {
+      const p0 = new URL(req.url).pathname;
+      const reqCopy = (p0 === "/api/auth/login" || p0 === "/api/auth/mfa/verify" || p0 === "/api/auth/mfa/enable") ? req.clone() : null;
       const res = await handleRequest(req, ip);
+      if (isApi) auditRequest(req, reqCopy, res, ip).catch((err) => console.log(`audit failed: ${err}`));
       return withSecurityHeaders(res, isApi);
     } catch (err) {
       console.log(`Unhandled error on ${req.method} ${new URL(req.url).pathname}: ${err}`);
@@ -6732,6 +6893,28 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.
+
+    // Audit log: admins only. Datix entries only for admins with Datix access.
+    if (path === "/api/audit" && method === "GET") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isAdmin(auth)) return json({ error: "The audit log is for admins only." }, 403);
+      const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 100));
+      const offset = Math.max(0, Number(url.searchParams.get("offset")) || 0);
+      const rows = await sql`SELECT * FROM audit_log WHERE ${auditFilters(url, auth)} ORDER BY at DESC, id DESC LIMIT ${limit} OFFSET ${offset}`;
+      const [{ total }] = await sql`SELECT COUNT(*)::int AS total FROM audit_log WHERE ${auditFilters(url, auth)}`;
+      return json({ total, rows: (rows as any[]).map((r) => ({ id: Number(r.id), at: r.at, actorId: r.actor_id, actorName: r.actor_name, actorRole: r.actor_role, action: r.action, section: r.section, method: r.method, path: r.path, recordType: r.record_type, recordId: r.record_id, status: r.status, ip: r.ip, details: r.details })) });
+    }
+    if (path === "/api/audit/export" && method === "GET") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isAdmin(auth)) return json({ error: "The audit log is for admins only." }, 403);
+      const rows = await sql`SELECT * FROM audit_log WHERE ${auditFilters(url, auth)} ORDER BY at DESC, id DESC LIMIT 50000`;
+      const cell = (v: any) => { const t = v === null || v === undefined ? "" : String(v instanceof Date ? v.toISOString() : v); return /[",\n\r]/.test(t) || /^[=+\-@]/.test(t) ? '"' + (/^[=+\-@]/.test(t) ? "'" : "") + t.replace(/"/g, '""') + '"' : t; };
+      const head = ["when (UTC)", "who", "role", "action", "section", "record type", "record id", "result", "ip", "request", "details"];
+      const lines = [head.join(",")].concat((rows as any[]).map((r) => [r.at, r.actor_name, r.actor_role, r.action, r.section, r.record_type, r.record_id, r.status, r.ip, `${r.method} ${r.path}`, r.details].map(cell).join(",")));
+      return new Response(lines.join("\r\n"), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="dynamo-audit-log-${new Date().toISOString().slice(0, 10)}.csv"`, "Cache-Control": "no-store" } });
+    }
 
     // Public: check / use a one-time invite or reset link.
     if (path === "/api/account-link" && method === "GET") {
