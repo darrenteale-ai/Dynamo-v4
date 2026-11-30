@@ -170,7 +170,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Dynamo admin accounts | Everything in Dynamo, admin accounts, GDPR tools | See Staff page in Dynamo | Admin | Each person (own password + authenticator) | Yes, enforced | |
 | Dynamo Datix access (max 4) | Datix documents | Two directors, Darren, Clinical Team Manager | Datix | n/a (permission on account) | Yes, enforced | |
 | Domain / DNS (if a custom domain is added) | Web address | | | | | |
-| Resend (alert emails, not set up yet) | Sending emails | | | | | |
+| Dynamo mailbox in Microsoft 365 (`MAIL_FROM`, to be created by Total Group) | Emails sent by Dynamo; the Entra app "Dynamo" may send from this mailbox only | Total Group (mailbox admin); Dynamo app (send only) | Application Mail.Send, scoped to that mailbox | Total Group | n/a (shared mailbox, no sign-in) | |
 
 ### App secret keys (stored only in Railway, on dynamo-app)
 
