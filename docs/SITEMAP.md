@@ -137,7 +137,36 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/`, possibly `backups/` (to check) |
 | Old US stores | USA | Postgres-QGT-, bucket dynamo-documents, two Dynamo-Rota volumes (to remove) |
 
-## 5. Removed on purpose (don't rebuild unless Darren asks)
+## 5. Access register (who can get into what)
+
+**Never write passwords, keys or codes here.** Record only the system, who has access, what level, where the login is kept and whether two-factor is on. Review every 3 months and whenever someone joins, leaves or changes role. Darren to fill in the blanks.
+
+| System | What it controls | Who has access | Level | Login kept in | Two-factor on? | Last reviewed |
+|---|---|---|---|---|---|---|
+| Railway account (workspace "My Projects") | Live app, database, file store, all app secret keys | Darren | Owner | ? | ? | |
+| GitHub account darrenteale-ai | Dynamo code (public repo); pushing to `dynamo-app` changes the live app | Darren | Owner | ? | ? | |
+| Railway ↔ GitHub link | Lets Railway read the code and redeploy | Railway GitHub app | Read code | GitHub → Settings → Applications | n/a | |
+| claude.ai account (Claude) | Claude's access to Railway and GitHub via connectors | Darren | Owner | ? | ? | |
+| Microsoft 365 tenant (MES) | Email, staff accounts; future Dynamo sign-in | Total Group (Global Admin, billing) | Global Admin | Total Group | ? | |
+| Microsoft 365 tenant (MES) | | Darren / directors | ? | ? | ? | |
+| Dynamo admin accounts | Everything in Dynamo, admin accounts, GDPR tools | See Staff page in Dynamo | Admin | Each person (own password + authenticator) | Yes, enforced | |
+| Dynamo Datix access (max 4) | Datix documents | Two directors, Darren, Clinical Team Manager | Datix | n/a (permission on account) | Yes, enforced | |
+| Domain / DNS (if a custom domain is added) | Web address | | | | | |
+| Resend (alert emails, not set up yet) | Sending emails | | | | | |
+
+### App secret keys (stored only in Railway, on dynamo-app)
+
+| Key name | What it unlocks | If it leaks | Notes |
+|---|---|---|---|
+| `DATABASE_URL` | The whole database | Full data breach | Set by Railway from the Postgres service |
+| `JWT_SECRET` | Signing people in | Someone could pretend to be any user | Changing it signs everyone out (safe) |
+| `MFA_ENCRYPTION_KEY` | Everyone's two-factor setup | Weakens two-factor | **Never change or delete** |
+| `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY` | Photos and Datix files | Files breach | Can be reset in Railway bucket settings |
+| `LEGACY_BUCKET_*`, `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH` | Old US bucket, old admin login | Unnecessary risk | **Delete** (leftovers) |
+
+Recommended: mark the live keys as *sealed* in Railway (nobody can read them back once set), keep human logins in a business password manager with EU data storage and emergency access for a second director, and turn on two-factor for every account above.
+
+## 6. Removed on purpose (don't rebuild unless Darren asks)
 
 Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data kept).
 
@@ -148,3 +177,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | Date | Change | By |
 |---|---|---|
 | 30 Nov 2026 | Site map created from Railway inventory and code at `4a7581c`. | Claude for Darren |
+| 30 Nov 2026 | Access register added (section 5). | Claude for Darren |
