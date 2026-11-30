@@ -133,7 +133,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Store | Location | Contents |
 |---|---|---|
 | Postgres (Railway) | Amsterdam | All tables listed in SEED.md section 8, including unused `assets` and `asset_issues` |
-| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/` (21 files on 30 Nov), `backups/` (database snapshots; latest 30 Nov 13:15) |
+| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
 | Old US stores | USA | Postgres-QGT-, two Dynamo-Rota volumes (to remove). US bucket deleted 30 Nov. |
 
 ## 5. Access register (who can get into what)
@@ -181,3 +181,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Show/Hide button on password boxes (sign-in, Staff add/edit, Settings). Guide v1.6. | Claude for Darren |
 | 30 Nov 2026 | Concertina sidebar: Dashboard pinned at top, each section folds open/shut, remembered per browser, current section opens automatically. Guide v1.7. | Claude for Darren |
 | 30 Nov 2026 | US bucket `dynamo-documents` deleted after copy check (21/21 files in EU, 0 missing); `LEGACY_BUCKET_*` (5) removed; database snapshot taken first. | Claude for Darren |
+| 30 Nov 2026 | **Test data cleared before go-live** (14:02 UTC): 13 incidents (+147 history entries, 3 attachments, 9 photo files), 2 vehicles (+3 checks, 7 defects), 2 drug bags, medication store (1 item), 1 meeting, 2 case notes. Kept: staff, settings, Datix, CD register, data protection log. Snapshot `backups/db-snapshot-2026-11-30T14-02-32-945Z.json` taken first; logged as TEST_DATA_CLEARED. One-off code removed again. | Claude for Darren |
