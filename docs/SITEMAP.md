@@ -19,7 +19,7 @@
 | **Postgres-QGT-** | Database | USA (sfo) | Old rota database. Volume `postgres-volume-6jb1` (5 GB). | Online | ❌ Check, then remove |
 | **dynamo-documents** | File bucket | USA (sjc) | Old US bucket. All files confirmed copied to the EU bucket on 26 Nov. | Active | ❌ Check, then remove |
 
-Not set up: custom domain, private networking for dynamo-app, tracing, observability dashboard, monitors/alerts.
+Not set up: custom domain, private networking for dynamo-app, tracing, observability dashboard, monitors/alerts, **backups** (Hobby plan allows none; see `docs/railway-api-and-backups.md`). Database volume: about 0.12 GB used of 500 MB (30 Nov 2026).
 
 ### Project: Dynamo-Rota (production environment)
 
@@ -178,3 +178,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 |---|---|---|
 | 30 Nov 2026 | Site map created from Railway inventory and code at `4a7581c`. | Claude for Darren |
 | 30 Nov 2026 | Access register added (section 5). | Claude for Darren |
+| 30 Nov 2026 | Railway plan (Hobby, no backups) and volume usage noted; API and backup doc added. | Claude for Darren |
