@@ -15,7 +15,7 @@
 - **Backups tab on `/gdpr`:** take backup now, list backups, restore test (temporary schema, live tables untouched; logged as RESTORE_TEST).
 - **Only one account (Darren) exists in Dynamo.** Add a second admin so a locked-out admin can be reset.
 - **Audit log live:** every sign-in (and failed attempt), view, open, change, delete, export and refused request is recorded in `audit_log` with who, when, what record, result and IP address. Append-only (database trigger), deleted automatically after 6 years, admin-only screen, Datix entries only for admins with Datix access, included in subject access exports, not anonymised on request (integrity of the log). Lawful basis drafted as legitimate interests (Art. 6(1)(f)); **needs a short legitimate interests assessment and a DPIA update (staff monitoring), and staff should be told** — privacy notice updated. Not in the JSON snapshots (size); covered by Railway volume backups once on Pro.
-- **Planned (not built):** "Sign in with Microsoft" via Entra ID (only name, email and Microsoft account ID would come from Microsoft). See SEED.md §9b.
+- **Sign in with Microsoft live:** Entra ID in MES's own tenant (Microsoft is already MES's processor under M365). Only the Microsoft account ID (`users.ms_oid`), email and name are received; Dynamo sends nothing to Microsoft. MFA enforced by Conditional Access for the "Dynamo Users" group. Privacy notice updated. Note: an admin account was directly assigned to the Entra app outside the group (not covered by the MFA policy) — remove it or add it to the group.
 
 ## Backend GDPR review — 26 November 2026
 
@@ -109,7 +109,7 @@ Remaining clean-up:
 
 | Table | Personal data | Notes |
 |---|---|---|
-| `users` | name, email, phone, password hash, role | Staff accounts |
+| `users` | name, email, phone, password hash, role, section access, Microsoft account ID | Staff accounts |
 | `incidents` | reporter, crew names, `people_involved`, `description`, `location`, `reporter_email`, vehicle reg | **Likely special category (health) data** |
 | `incident_attachments` | photos/files | Same special-category concern |
 | `corrective_actions`, `safety_alerts`, `safety_alert_acks` | staff names | Lower risk |

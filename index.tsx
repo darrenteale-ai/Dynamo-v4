@@ -18,7 +18,7 @@ import {
 } from "docx";
 import { imageSize } from "image-size";
 import QRCode from "qrcode";
-import { createHmac, createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import PDFDocument from "pdfkit";
 
 // No built-in fallback: a known default secret would let anyone forge a
@@ -599,6 +599,9 @@ async function ensureSchema() {
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS datix_access BOOLEAN NOT NULL DEFAULT FALSE`;
   // Sidebar sections a manager may use (admins always have every section). Empty = none.
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS menu_access TEXT[] NOT NULL DEFAULT '{}'`;
+  // Microsoft (Entra ID) account linked on first "Sign in with Microsoft".
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS ms_oid TEXT`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS users_ms_oid ON users (ms_oid) WHERE ms_oid IS NOT NULL`;
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS datix_role TEXT`;
   // "Remove" on the Staff page keeps the account (so records still show who
   // did what) but signs the person out and lists them under Removed.
@@ -1236,8 +1239,8 @@ async function seed() {
 // than leaving a token valid for days.
 const SESSION_HOURS = 12;
 
-function signToken(user: any) {
-  return jwt.sign({ sub: user.id, email: user.email, name: user.name, role: user.role }, JWT_SECRET, {
+function signToken(user: any, via?: string) {
+  return jwt.sign({ sub: user.id, email: user.email, name: user.name, role: user.role, ...(via ? { via } : {}) }, JWT_SECRET, {
     expiresIn: `${SESSION_HOURS}h`,
   });
 }
@@ -1292,7 +1295,8 @@ async function getAuth(req: Request): Promise<any> {
   if (!user || !user.active) return null;
   // While two-factor sign-in is required, sessions for accounts that haven't
   // set it up stop working; the person signs in again and sets it up.
-  if (MFA_REQUIRED && !user.totp_enabled_at) return null;
+  // (Microsoft sign-ins are covered by Microsoft's MFA policy instead.)
+  if (MFA_REQUIRED && !user.totp_enabled_at && payload.via !== "microsoft") return null;
   if (user.tokens_valid_after && payload.iat && payload.iat * 1000 < new Date(user.tokens_valid_after).getTime() - 1000) {
     return null;
   }
@@ -1388,6 +1392,124 @@ function newRecoveryCodes(): { codes: string[]; hashes: string[] } {
   }
   return { codes, hashes: codes.map(hashRecovery) };
 }
+// ---- Sign in with Microsoft (Entra ID, MES tenant only) — 30 Nov 2026 ----
+// Authorization code flow with PKCE. Microsoft checks the password and MFA
+// (Conditional Access policy "Dynamo – require MFA"); Dynamo checks the ID
+// token and that the person is an active Dynamo manager/admin, matched by
+// their Microsoft account ID (or by email the first time, which then links it).
+const MS_TENANT_ID = Bun.env.MS_TENANT_ID || "";
+const MS_CLIENT_ID = Bun.env.MS_CLIENT_ID || "";
+const MS_CLIENT_SECRET = Bun.env.MS_CLIENT_SECRET || "";
+const MS_AUTHORITY = (Bun.env.MS_AUTHORITY_BASE || "https://login.microsoftonline.com").replace(/\/$/, "");
+const MS_ENABLED = !!(MS_TENANT_ID && MS_CLIENT_ID && MS_CLIENT_SECRET);
+const msExchangeCodes = new Map<string, { userId: number; exp: number }>();
+let msJwks: { keys: any[]; at: number } | null = null;
+function b64url(buf: Buffer) { return buf.toString("base64url"); }
+async function msKeys(force = false) {
+  if (!force && msJwks && Date.now() - msJwks.at < 6 * 3600 * 1000) return msJwks.keys;
+  const r = await fetch(`${MS_AUTHORITY}/${MS_TENANT_ID}/discovery/v2.0/keys`);
+  if (!r.ok) throw new Error(`Could not load Microsoft signing keys (${r.status})`);
+  msJwks = { keys: (await r.json()).keys || [], at: Date.now() };
+  return msJwks.keys;
+}
+async function verifyMsIdToken(idToken: string, nonce: string) {
+  const [h, p, sig] = String(idToken).split(".");
+  if (!h || !p || !sig) throw new Error("Malformed ID token");
+  const header = JSON.parse(Buffer.from(h, "base64url").toString());
+  const claims = JSON.parse(Buffer.from(p, "base64url").toString());
+  if (header.alg !== "RS256") throw new Error("Unexpected token algorithm");
+  let jwk = (await msKeys()).find((k: any) => k.kid === header.kid);
+  if (!jwk) jwk = (await msKeys(true)).find((k: any) => k.kid === header.kid);
+  if (!jwk) throw new Error("Unknown signing key");
+  const key = createPublicKey({ key: { kty: jwk.kty, n: jwk.n, e: jwk.e }, format: "jwk" });
+  if (!cryptoVerify("RSA-SHA256", Buffer.from(`${h}.${p}`), key, Buffer.from(sig, "base64url"))) throw new Error("Bad token signature");
+  const now = Math.floor(Date.now() / 1000);
+  if (claims.iss !== `${MS_AUTHORITY}/${MS_TENANT_ID}/v2.0`) throw new Error("Token is from the wrong organisation");
+  if (claims.tid && claims.tid !== MS_TENANT_ID) throw new Error("Token is from the wrong organisation");
+  if (claims.aud !== MS_CLIENT_ID) throw new Error("Token is for a different app");
+  if (!claims.exp || claims.exp < now - 60) throw new Error("Token has expired");
+  if (claims.nbf && claims.nbf > now + 300) throw new Error("Token not yet valid");
+  if (claims.nonce !== nonce) throw new Error("Sign-in check failed (nonce)");
+  // If Microsoft tells us how the person signed in, insist on MFA.
+  if (Array.isArray(claims.amr) && !claims.amr.includes("mfa")) throw new Error("Microsoft did not confirm two-factor sign-in (MFA)");
+  if (!claims.oid) throw new Error("Token has no account ID");
+  return claims;
+}
+function msRedirectUri(req: Request) { return `${publicOrigin(req)}/api/auth/microsoft/callback`; }
+function readCookie(req: Request, name: string) {
+  const m = (req.headers.get("cookie") || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]+)`));
+  return m ? decodeURIComponent(m[1]) : null;
+}
+const MS_COOKIE = "dynamo_ms";
+function msCookieFlags(req: Request) { return publicOrigin(req).startsWith("https") ? "; HttpOnly; Secure; SameSite=Lax" : "; HttpOnly; SameSite=Lax"; }
+function msFail(req: Request, reason: string, who?: { id?: number; name?: string; email?: string }) {
+  writeAudit({ actorId: who?.id ?? null, actorName: who?.name ?? (who?.email ? `(attempted: ${who.email})` : null), action: "SIGN_IN_FAILED", section: "account", method: "GET", path: "/api/auth/microsoft/callback", status: 403, ip: req.headers.get("x-real-ip") || "", details: `Microsoft: ${reason}` });
+  return new Response(null, { status: 302, headers: { Location: `/login?mserror=${encodeURIComponent(reason)}`, "Set-Cookie": `${MS_COOKIE}=; Path=/api/auth/microsoft; Max-Age=0${msCookieFlags(req)}` } });
+}
+async function handleMicrosoftAuth(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/auth/microsoft") && path !== "/api/auth/config") return null;
+  if (path === "/api/auth/config" && method === "GET") return json({ microsoft: MS_ENABLED });
+  if (!MS_ENABLED) return json({ error: "Sign in with Microsoft isn't set up." }, 404);
+  if (path === "/api/auth/microsoft/start" && method === "GET") {
+    const state = b64url(randomBytes(24)), nonce = b64url(randomBytes(24)), verifier = b64url(randomBytes(48));
+    const challenge = b64url(createHash("sha256").update(verifier).digest());
+    const cookie = jwt.sign({ purpose: "ms-login", state, nonce, verifier }, JWT_SECRET, { expiresIn: "10m" });
+    const q = new URLSearchParams({
+      client_id: MS_CLIENT_ID, response_type: "code", redirect_uri: msRedirectUri(req), response_mode: "query",
+      scope: "openid profile email", state, nonce, code_challenge: challenge, code_challenge_method: "S256", prompt: "select_account",
+    });
+    return new Response(null, { status: 302, headers: { Location: `${MS_AUTHORITY}/${MS_TENANT_ID}/oauth2/v2.0/authorize?${q}`, "Set-Cookie": `${MS_COOKIE}=${cookie}; Path=/api/auth/microsoft; Max-Age=600${msCookieFlags(req)}`, "Cache-Control": "no-store" } });
+  }
+  if (path === "/api/auth/microsoft/callback" && method === "GET") {
+    let saved: any = null;
+    try { saved = jwt.verify(readCookie(req, MS_COOKIE) || "", JWT_SECRET); } catch {}
+    if (!saved || saved.purpose !== "ms-login") return msFail(req, "Your sign-in timed out. Please try again.");
+    if (url.searchParams.get("error")) return msFail(req, `Microsoft said: ${String(url.searchParams.get("error_description") || url.searchParams.get("error")).slice(0, 160)}`);
+    if (url.searchParams.get("state") !== saved.state) return msFail(req, "Sign-in check failed. Please try again.");
+    const code = url.searchParams.get("code");
+    if (!code) return msFail(req, "No sign-in code from Microsoft.");
+    let claims: any;
+    try {
+      const tr = await fetch(`${MS_AUTHORITY}/${MS_TENANT_ID}/oauth2/v2.0/token`, {
+        method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ client_id: MS_CLIENT_ID, client_secret: MS_CLIENT_SECRET, grant_type: "authorization_code", code, redirect_uri: msRedirectUri(req), code_verifier: saved.verifier, scope: "openid profile email" }),
+      });
+      const tj: any = await tr.json().catch(() => ({}));
+      if (!tr.ok || !tj.id_token) throw new Error(tj.error_description ? String(tj.error_description).split("\r\n")[0].slice(0, 160) : `token request failed (${tr.status})`);
+      claims = await verifyMsIdToken(tj.id_token, saved.nonce);
+    } catch (err: any) {
+      return msFail(req, `Couldn't confirm your Microsoft sign-in: ${err?.message || err}`);
+    }
+    const email = String(claims.email || claims.preferred_username || "").trim().toLowerCase();
+    let [user] = await sql`SELECT * FROM users WHERE ms_oid = ${claims.oid}`;
+    if (!user && email) {
+      [user] = await sql`SELECT * FROM users WHERE lower(email) = ${email} AND removed_at IS NULL AND anonymised_at IS NULL`;
+      if (user && user.ms_oid && user.ms_oid !== claims.oid) return msFail(req, "This Dynamo account is linked to a different Microsoft account. Ask an admin.", { id: user.id, name: user.name });
+      if (user) {
+        await sql`UPDATE users SET ms_oid = ${claims.oid} WHERE id = ${user.id}`;
+        await logGdpr({ sub: user.id, name: user.name }, "MICROSOFT_LINKED", `Staff account #${user.id} linked to its Microsoft account on first Microsoft sign-in`);
+      }
+    }
+    if (!user) return msFail(req, "You don't have a Dynamo account. Ask an admin to add you on the Staff page.", { email });
+    if (!user.active || user.removed_at || user.anonymised_at) return msFail(req, "Your Dynamo account is not active. Ask an admin.", { id: user.id, name: user.name });
+    if (!isMgrOrAdmin(user)) return msFail(req, "Dynamo is restricted to managers and admins.", { id: user.id, name: user.name });
+    const one = b64url(randomBytes(32));
+    msExchangeCodes.set(one, { userId: user.id, exp: Date.now() + 60_000 });
+    for (const [k, v] of msExchangeCodes) if (v.exp < Date.now()) msExchangeCodes.delete(k);
+    return new Response(null, { status: 302, headers: { Location: `/login?ms=${one}`, "Set-Cookie": `${MS_COOKIE}=; Path=/api/auth/microsoft; Max-Age=0${msCookieFlags(req)}`, "Cache-Control": "no-store" } });
+  }
+  if (path === "/api/auth/microsoft/exchange" && method === "POST") {
+    const body = await req.json().catch(() => ({}));
+    const entry = msExchangeCodes.get(String(body.code || ""));
+    msExchangeCodes.delete(String(body.code || ""));
+    if (!entry || entry.exp < Date.now()) return json({ error: "Your Microsoft sign-in timed out. Please try again." }, 400);
+    const [user] = await sql`SELECT * FROM users WHERE id = ${entry.userId}`;
+    if (!user || !user.active || user.removed_at) return json({ error: "Your Dynamo account is not active." }, 403);
+    return sessionResponse(user, {}, "microsoft");
+  }
+  return json({ error: "Not found" }, 404);
+}
+
 function signMfaToken(user: any, stage: "verify" | "setup") {
   return jwt.sign({ sub: user.id, purpose: "mfa", stage }, JWT_SECRET, { expiresIn: "10m" });
 }
@@ -1405,8 +1527,8 @@ async function readMfaToken(token: any, stage: "verify" | "setup"): Promise<any>
   if (user.tokens_valid_after && payload.iat * 1000 < new Date(user.tokens_valid_after).getTime() - 1000) return null;
   return user;
 }
-function sessionResponse(user: any, extra: Record<string, any> = {}) {
-  return json({ token: signToken(user), user: { id: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(user.menu_access) }, ...extra });
+function sessionResponse(user: any, extra: Record<string, any> = {}, via?: string) {
+  return json({ token: signToken(user, via), user: { id: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(user.menu_access) }, ...extra });
 }
 function mfaLocked(userId: number) {
   return recentAttempts(`mfa:${userId}`, MFA_WINDOW_MS).length >= MFA_MAX_FAILS;
@@ -2910,7 +3032,8 @@ async function auditRequest(req: Request, reqCopy: Request | null, res: Response
   if (!path.startsWith("/api/") || AUDIT_SKIP.has(path)) return;
   const status = res.status;
   // Sign-in steps: record success or failure with the account involved.
-  if (path === "/api/auth/login" || path === "/api/auth/mfa/verify" || path === "/api/auth/mfa/enable") {
+  if (path === "/api/auth/microsoft/start" || path === "/api/auth/microsoft/callback" || path === "/api/auth/config") return; // callback failures are logged by msFail
+  if (path === "/api/auth/login" || path === "/api/auth/mfa/verify" || path === "/api/auth/mfa/enable" || path === "/api/auth/microsoft/exchange") {
     let body: any = {};
     try { body = reqCopy ? await reqCopy.json() : {}; } catch {}
     let out: any = {};
@@ -2926,7 +3049,7 @@ async function auditRequest(req: Request, reqCopy: Request | null, res: Response
     writeAudit({
       actorId: who?.id ?? null, actorName: who?.name ?? (email ? `(attempted: ${email})` : null), actorRole: who?.role ?? null,
       action: ok ? "SIGN_IN" : "SIGN_IN_FAILED", section: "account", method, path, status, ip,
-      details: ok ? (path === "/api/auth/login" ? "Password only (two-factor not required)" : "Password and two-factor code") : (out?.error || null),
+      details: ok ? (path === "/api/auth/microsoft/exchange" ? "Sign in with Microsoft (MFA by Microsoft)" : path === "/api/auth/login" ? "Password only (two-factor not required)" : "Password and two-factor code") : (out?.error || null),
     });
     return;
   }
@@ -3099,6 +3222,7 @@ async function renderPrivacyPage() {
 
 <h2>Keeping it secure</h2>
 <p>Dynamo is only available to named managers and administrators, over encrypted connections, with role-based access, two-factor sign-in, sign-in throttling and an audit trail of who viewed, changed or exported each record.</p>
+<p><strong>Sign in with Microsoft.</strong> Staff can sign in with their Medical Event Solutions Microsoft 365 account. Microsoft (our existing Microsoft 365 provider) checks the password and two-factor sign-in and tells Dynamo who you are; Dynamo stores your Microsoft account ID to recognise you next time. Microsoft does not receive any Dynamo records.</p>
 <p><strong>Audit log.</strong> To keep information secure and to show who has accessed what, Dynamo records every sign-in (and failed sign-in attempt), and every time a staff member views, changes, opens, downloads or exports a record: who did it, when, what record, the result and the network address it came from. Crew submissions through the QR forms are recorded without a name. Only administrators can see the audit log. Entries can't be changed, and are deleted automatically after 6 years. We rely on our legitimate interest in keeping records secure and being able to investigate misuse (UK GDPR Article 6(1)(f)), and entries are not anonymised on request, because an audit log that could be edited would not be reliable; you can still ask for a copy of entries about you.</p>
 
 <h2>Your rights</h2>
@@ -6797,7 +6921,7 @@ Bun.serve({
     const isApi = new URL(req.url).pathname.startsWith("/api/");
     try {
       const p0 = new URL(req.url).pathname;
-      const reqCopy = (p0 === "/api/auth/login" || p0 === "/api/auth/mfa/verify" || p0 === "/api/auth/mfa/enable") ? req.clone() : null;
+      const reqCopy = (p0 === "/api/auth/login" || p0 === "/api/auth/mfa/verify" || p0 === "/api/auth/mfa/enable" || p0 === "/api/auth/microsoft/exchange") ? req.clone() : null;
       const res = await handleRequest(req, ip);
       if (isApi) auditRequest(req, reqCopy, res, ip).catch((err) => console.log(`audit failed: ${err}`));
       return withSecurityHeaders(res, isApi);
@@ -6915,6 +7039,9 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       const lines = [head.join(",")].concat((rows as any[]).map((r) => [r.at, r.actor_name, r.actor_role, r.action, r.section, r.record_type, r.record_id, r.status, r.ip, `${r.method} ${r.path}`, r.details].map(cell).join(",")));
       return new Response(lines.join("\r\n"), { headers: { "Content-Type": "text/csv; charset=utf-8", "Content-Disposition": `attachment; filename="dynamo-audit-log-${new Date().toISOString().slice(0, 10)}.csv"`, "Cache-Control": "no-store" } });
     }
+
+    const msResponse = await handleMicrosoftAuth(req, url, path, method);
+    if (msResponse) return msResponse;
 
     // Public: check / use a one-time invite or reset link.
     if (path === "/api/account-link" && method === "GET") {

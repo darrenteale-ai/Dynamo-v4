@@ -564,6 +564,7 @@ async function request(path, { method = 'GET', body, params } = {}) {
 
 const api = {
   login: (email, password) => request('/auth/login', { method: 'POST', body: { email, password } }),
+  msExchange: (code) => request('/auth/microsoft/exchange', { method: 'POST', body: { code } }),
   mfaVerify: (data) => request('/auth/mfa/verify', { method: 'POST', body: data }),
   mfaSetup: (data) => request('/auth/mfa/setup', { method: 'POST', body: data || {} }),
   mfaEnable: (data) => request('/auth/mfa/enable', { method: 'POST', body: data }),
@@ -2739,6 +2740,27 @@ function Login() {
   const [useRecovery, setUseRecovery] = useState(false);
   const [pending, setPending] = useState(null); // session held back while recovery codes are shown
   const navigate = useNavigate();
+  const [msEnabled, setMsEnabled] = useState(false);
+  const [msBusy, setMsBusy] = useState(false);
+
+  // Sign in with Microsoft: show the button if it's set up, and finish the
+  // sign-in when Microsoft sends the person back here with a one-time code.
+  useEffect(() => {
+    fetch('/api/auth/config').then((r) => r.json()).then((j) => setMsEnabled(!!j.microsoft)).catch(() => {});
+    const qs = new URLSearchParams(window.location.search);
+    const msErr = qs.get('mserror');
+    const ms = qs.get('ms');
+    if (msErr || ms) window.history.replaceState(null, '', '/login');
+    if (msErr) setError(msErr);
+    if (ms) {
+      setMsBusy(true);
+      api.msExchange(ms)
+        .then((res) => { finishLogin(res); navigate('/dashboard'); })
+        .catch((e) => setError(e.message || 'Microsoft sign-in failed. Please try again.'))
+        .finally(() => setMsBusy(false));
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   if (!loading && user) return <Navigate to="/dashboard" replace />;
 
@@ -2890,6 +2912,16 @@ function Login() {
         {brand}
         <h1>Sign in</h1>
         {error && <div className="error-banner">{error}</div>}
+        {msBusy && <div className="muted">Finishing Microsoft sign-in…</div>}
+        {msEnabled && (
+          <>
+            <a href="/api/auth/microsoft/start" className="btn" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 10, border: '1px solid #8c8c8c', background: '#fff', color: '#5e5e5e', fontWeight: 600, textDecoration: 'none', padding: '10px 12px' }}>
+              <svg width="18" height="18" viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#f25022"/><rect x="11" y="1" width="9" height="9" fill="#7fba00"/><rect x="1" y="11" width="9" height="9" fill="#00a4ef"/><rect x="11" y="11" width="9" height="9" fill="#ffb900"/></svg>
+              Sign in with Microsoft
+            </a>
+            <div className="muted" style={{ textAlign: 'center', fontSize: 12 }}>or sign in with your Dynamo password</div>
+          </>
+        )}
         <label>Email</label>
         <input
           type="email"

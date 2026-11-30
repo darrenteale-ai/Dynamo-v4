@@ -29,11 +29,12 @@ Not set up: custom domain, private networking for dynamo-app, tracing, observabi
 
 ### Variables on dynamo-app (names only, never values)
 
-94 variables are set (30 Nov). Only about 10 are actually needed.
+97 variables are set (30 Nov). Only about 10 are actually needed.
 
 | Group | Names | Notes |
 |---|---|---|
 | Needed | `DATABASE_URL`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY`, `BUCKET_NAME`, `BUCKET_ENDPOINT`, `BUCKET_REGION`, `SEED_ADMIN_EMAIL` | **Never change or delete `MFA_ENCRYPTION_KEY`.** |
+| Microsoft sign-in (set 30 Nov) | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET` (sealed; expires about Nov 2028, see MyGlue) | Entra app "Dynamo" in tenant Medical Event Solutions; only members of Entra group "Dynamo Users" can sign in; Conditional Access "Dynamo – require MFA". |
 | Not set yet (optional) | `DIGEST_SECRET`, `PUBLIC_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_DPO_NAME`, `PRIVACY_CONTROLLER`, `PRIVACY_HOSTING_LOCATION`, `PRIVACY_LAST_UPDATED` | Without `DIGEST_SECRET` the weekly digest and scheduled retention trigger can't be called. |
 | Emergency switches (not set; leave unset) | `MFA_REQUIRED`, `MFA_RESET_EMAIL` | Only for emergencies. |
 | Leftovers to remove | `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*` (9), `APP_NEXT_*` (4), `DUMP_FRONTEND`, `DYNAMO_DEPLOY_TRIGGER`, `FRONTEND_B64_*` (3), `FRONTEND_SHA256`, `DYNAMO_HTML_B64_*` (about 60) | See SEED.md to-do 2 and 5. |
@@ -106,10 +107,10 @@ Any unknown address sends you to the Dashboard.
 
 | Page | Address | Who |
 |---|---|---|
-| Sign in (password + two-factor) | `/login` | Managers, admins |
+| Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.1) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.2) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -121,6 +122,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Group | Used by |
 |---|---|
 | `/api/auth/*`, `/api/me/*` | Sign in, two-factor, recovery codes |
+| `/api/auth/config`, `/api/auth/microsoft/start`, `/callback`, `/exchange` | Sign in with Microsoft (Entra ID, MES tenant only; redirect `https://dynamo-app-production.up.railway.app/api/auth/microsoft/callback`) |
 | `/api/incidents*`, `/api/actions`, `/api/safety-alerts` | Safety & Compliance |
 | `/api/meetings` | Managers' Meetings |
 | `/api/medication/*`, `/api/med-store/*`, `/api/cd/*` | Medication |
@@ -154,7 +156,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | GitHub account darrenteale-ai | Dynamo code (public repo); pushing to `dynamo-app` changes the live app | Darren | Owner | ? | ? | |
 | Railway ↔ GitHub link | Lets Railway read the code and redeploy | Railway GitHub app | Read code | GitHub → Settings → Applications | n/a | |
 | claude.ai account (Claude) | Claude's access to Railway and GitHub via connectors | Darren | Owner | ? | ? | |
-| Microsoft 365 tenant (MES) | Email, staff accounts; future Dynamo sign-in | Total Group (Global Admin, billing) | Global Admin | Total Group | ? | |
+| Microsoft 365 tenant (Medical Event Solutions) | Email, staff accounts, Dynamo sign-in (Entra app "Dynamo", group "Dynamo Users") | Total Group (Global Admin, billing) | Global Admin | Total Group | ? | |
+| Entra app "Dynamo" client secret | Lets Dynamo complete Microsoft sign-ins | Railway (sealed) + MyGlue backup | n/a | MyGlue | n/a | Expires ~Nov 2028 |
 | Microsoft 365 tenant (MES) | | Darren / directors | ? | ? | ? | |
 | Dynamo admin accounts | Everything in Dynamo, admin accounts, GDPR tools | See Staff page in Dynamo | Admin | Each person (own password + authenticator) | Yes, enforced | |
 | Dynamo Datix access (max 4) | Datix documents | Two directors, Darren, Clinical Team Manager | Datix | n/a (permission on account) | Yes, enforced | |
@@ -194,3 +197,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Backups tab on `/gdpr`: take backup now, list backups (`GET /api/gdpr/storage/backups`), restore test (`POST /api/gdpr/storage/restore-test`, loads latest snapshot into a temporary schema, compares counts, drops it; logged as RESTORE_TEST). Guide v1.9. | Claude for Darren |
 | 30 Nov 2026 | Invite and password reset links: new staff added without a password get a one-time invite link (72 h); Staff page Invite link / Reset link buttons; Settings password reset now makes reset links (24 h) instead of temporary passwords. New page `/set-password`, new table `account_links` (token hashes only). Logged as INVITE_LINK_CREATED, RESET_LINK_CREATED, INVITE_ACCEPTED, PASSWORD_RESET_BY_LINK. Guide v2.0. | Claude for Darren |
 | 30 Nov 2026 | **Audit log**: every sign-in (and failure), view, open, change, delete, export and refused request recorded in new append-only table `audit_log` (database trigger blocks edits/deletes; automatic deletion after 6 years only). Admin-only Audit Log page `/audit` with filters and CSV; Datix entries only for admins with Datix access; included in subject access exports; privacy notice updated. Guide v2.1. | Claude for Darren |
+| 30 Nov 2026 | **Sign in with Microsoft** live: Entra ID (tenant Medical Event Solutions) set up by Total Group/Claude; Railway variables `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`; code flow with PKCE, ID token signature/issuer/audience/nonce checked, MFA required (Conditional Access; `amr` checked when present), staff matched by Microsoft account ID (`users.ms_oid`, linked by email on first sign-in). Password + authenticator sign-in kept as backup. Guide v2.2. | Claude for Darren |
