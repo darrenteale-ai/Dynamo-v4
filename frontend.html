@@ -487,6 +487,10 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
   .cd-table { font-size: 11px; }
   .card { box-shadow: none !important; border: 1px solid #ccc; }
 }
+.spinner { display:inline-block; width:14px; height:14px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation: dyn-spin .7s linear infinite; vertical-align:-2px; flex-shrink:0; }
+.spinner-lg { width:18px; height:18px; border-width:3px; }
+@keyframes dyn-spin { to { transform: rotate(360deg); } }
+.working-banner { display:flex; align-items:center; gap:10px; background:#eef4ff; color:#1d4ed8; border:1px solid #c7d7fe; border-radius:8px; padding:10px 14px; margin-bottom:12px; font-weight:600; }
     </style>
     <script type="importmap">
       {
@@ -4032,6 +4036,8 @@ function SystemHealth() {
   );
 }
 const JOB_LABELS = { BACKUP: 'Backup', RESTORE_TEST: 'Restore test', RESTORE: 'Restore', PURGE: 'Old backups deleted', UPLOAD: 'Backup uploaded' };
+function Spinner({ big }) { return <span className={big ? 'spinner spinner-lg' : 'spinner'} role="status" aria-label="Working" />; }
+
 function Backups() {
   const [d, setD] = useState(null);
   const [busy, setBusy] = useState('');
@@ -4064,14 +4070,15 @@ function Backups() {
         <h2 style={{ margin: 0 }}>Backups</h2>{d && <TrafficLight light={d.light} big />}
       </div>
       {d && <p style={{ marginTop: -4 }}>{d.reasons.join(' · ')}</p>}
+      {busy && <div className="working-banner"><Spinner big /> {({ run: 'Taking a backup', test: 'Running restore test', upload: 'Uploading backup', restore: 'Restoring – do not close this page', settings: 'Saving settings', purge: 'Deleting old backups' })[busy] || 'Working'}… please wait.</div>}
       {msg?.ok && <div className="success-banner">{msg.ok}</div>}
       {msg?.err && <div className="error-banner">{msg.err}</div>}
 
       <div className="card" style={{ marginBottom: 14 }}>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          <button type="button" className="btn btn-primary" disabled={!!busy} onClick={() => act('run', api.runBackup, (r) => `Backup saved (${fmtBytes(r.size)}).`)}>{busy === 'run' ? 'Backing up…' : 'Take backup now'}</button>
-          <button type="button" className="btn btn-ghost" disabled={!!busy || !d?.backups?.length} onClick={async () => { const r = await act('test', () => api.testBackup(null), (r) => r.ok ? 'Restore test passed: the latest backup can be restored.' : 'Restore test found problems.'); if (r) setTestResult(r); }}>{busy === 'test' ? 'Testing…' : 'Test restore of latest backup'}</button>
-          <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => fileRef.current?.click()}>{busy === 'upload' ? 'Uploading…' : 'Upload a backup file'}</button>
+          <button type="button" className="btn btn-primary" disabled={!!busy} onClick={() => act('run', api.runBackup, (r) => `Backup saved (${fmtBytes(r.size)}).`)}>{busy === 'run' ? <><Spinner /> Backing up…</> : 'Take backup now'}</button>
+          <button type="button" className="btn btn-ghost" disabled={!!busy || !d?.backups?.length} onClick={async () => { const r = await act('test', () => api.testBackup(null), (r) => r.ok ? 'Restore test passed: the latest backup can be restored.' : 'Restore test found problems.'); if (r) setTestResult(r); }}>{busy === 'test' ? <><Spinner /> Testing…</> : 'Test restore of latest backup'}</button>
+          <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => fileRef.current?.click()}>{busy === 'upload' ? <><Spinner /> Uploading…</> : 'Upload a backup file'}</button>
           <input ref={fileRef} type="file" accept=".json,application/json" hidden onChange={upload} />
         </div>
         <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>Backups hold the whole database (not photos or Datix files, which stay in the file store) and are kept in Amsterdam. <strong>Download</strong> saves a copy to your computer, for example your OneDrive Backups folder. It contains all staff and patient-related records, so keep it somewhere only directors can open.</p>
@@ -4089,8 +4096,8 @@ function Backups() {
         <div style={{ display: 'flex', gap: 16, alignItems: 'center', flexWrap: 'wrap' }}>
           <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} style={{ width: 'auto' }} /> Take a backup automatically every day</label>
           <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}>Keep backups for <input type="number" min={7} max={365} value={keepDays} onChange={(e) => setKeepDays(e.target.value)} style={{ width: 80 }} /> days</label>
-          <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => act('settings', () => api.saveBackupSettings({ auto, keepDays: Number(keepDays) }), () => 'Backup settings saved.')}>Save</button>
-          <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => act('purge', api.purgeBackups, (r) => `${r.deleted} old backup(s) deleted.`)}>Delete old backups now</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => act('settings', () => api.saveBackupSettings({ auto, keepDays: Number(keepDays) }), () => 'Backup settings saved.')}>{busy === 'settings' ? <><Spinner /> Saving…</> : 'Save'}</button>
+          <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy} onClick={() => act('purge', api.purgeBackups, (r) => `${r.deleted} old backup(s) deleted.`)}>{busy === 'purge' ? <><Spinner /> Deleting…</> : 'Delete old backups now'}</button>
         </div>
         <p className="muted" style={{ fontSize: 13, marginBottom: 0 }}>The newest 3 backups are always kept. Older ones are deleted automatically after the number of days above (minimum 7), because they contain personal data.</p>
       </div>
@@ -4154,7 +4161,7 @@ function Backups() {
               <button type="button" className="btn btn-ghost" disabled={!!busy} onClick={() => setRestoreKey(null)}>Cancel</button>
               <button type="button" className="btn btn-primary" style={{ background: '#b91c1c' }} disabled={confirmText !== 'RESTORE' || !!busy}
                 onClick={async () => { const k = restoreKey.key; const r = await act('restore', () => api.restoreBackup(k), (r) => `Restored. A safety backup was taken first (${r.safetyBackup.replace('backups/', '')}).`); if (r) setRestoreKey(null); }}>
-                {busy === 'restore' ? 'Restoring…' : 'Restore'}
+                {busy === 'restore' ? <><Spinner /> Restoring…</> : 'Restore'}
               </button>
             </div></div>
           </div>
