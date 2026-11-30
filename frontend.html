@@ -796,6 +796,22 @@ function useAuth() {
 }
 
 // Manager has the same permissions as Admin throughout the app.
+function PasswordInput({ autoComplete, ...props }) {
+  // Show / hide what has been typed. Starts hidden every time.
+  const [show, setShow] = useState(false);
+  return (
+    <div style={{ position: 'relative', display: 'flex', alignItems: 'center' }}>
+      <input {...props} type={show ? 'text' : 'password'} autoComplete={autoComplete}
+        spellCheck={false} autoCapitalize="off" style={{ ...(props.style || {}), paddingRight: '4.5rem', width: '100%' }} />
+      <button type="button" onClick={() => setShow((v) => !v)}
+        aria-label={show ? 'Hide password' : 'Show password'} aria-pressed={show}
+        style={{ position: 'absolute', right: '0.35rem', padding: '0.2rem 0.55rem', fontSize: '0.8rem', border: '1px solid #cbd5e1', borderRadius: '6px', background: '#f8fafc', color: '#334155', cursor: 'pointer' }}>
+        {show ? 'Hide' : 'Show'}
+      </button>
+    </div>
+  );
+}
+
 function isMgrOrAdmin(role) {
   return role === 'ADMIN' || role === 'MANAGER';
 }
@@ -1034,7 +1050,7 @@ function StaffModal({ staff, onClose, onSaved }) {
 
           <div className="form-field form-field-wide">
             <label>{isEdit ? 'Reset password (optional)' : 'Password (optional)'}</label>
-            <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={12} placeholder={isEdit ? 'Leave blank to keep current password' : 'Leave blank to generate a temporary password'} />
+            <PasswordInput autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={12} placeholder={isEdit ? 'Leave blank to keep current password' : 'Leave blank to generate a temporary password'} />
             <small className="muted">At least 12 characters; not a common password or your email name.</small>
           </div>
 
@@ -2772,14 +2788,15 @@ function Login() {
           type="email"
           value={email}
           onChange={(e) => setEmail(e.target.value)}
+          autoComplete="username"
           required
           autoFocus
         />
         <label>Password</label>
-        <input
-          type="password"
+        <PasswordInput
           value={password}
           onChange={(e) => setPassword(e.target.value)}
+          autoComplete="current-password"
           required
         />
         <button className="btn btn-primary" type="submit" disabled={busy}>
@@ -3947,8 +3964,8 @@ function Settings() {
           <div className="form-grid">
             <div className="form-field form-field-wide">
               <label>Current password</label>
-              <input
-                type="password"
+              <PasswordInput
+                autoComplete="current-password"
                 value={currentPassword}
                 onChange={(e) => setCurrentPassword(e.target.value)}
                 placeholder="Required to set a new password"
@@ -3956,11 +3973,11 @@ function Settings() {
             </div>
             <div className="form-field">
               <label>New password</label>
-              <input type="password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 12 characters (leave blank to keep current)" />
+              <PasswordInput autoComplete="new-password" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder="At least 12 characters (leave blank to keep current)" />
             </div>
             <div className="form-field">
               <label>Confirm new password</label>
-              <input type="password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
+              <PasswordInput autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} />
             </div>
           </div>
 

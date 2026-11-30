@@ -105,7 +105,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v1.5) | `/guide` | Everyone, linked from Settings |
+| User guide (v1.6) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -179,3 +179,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Site map created from Railway inventory and code at `4a7581c`. | Claude for Darren |
 | 30 Nov 2026 | Access register added (section 5). | Claude for Darren |
 | 30 Nov 2026 | Railway plan (Hobby, no backups) and volume usage noted; API and backup doc added. | Claude for Darren |
+| 30 Nov 2026 | Show/Hide button on password boxes (sign-in, Staff add/edit, Settings). Guide v1.6. *Not yet live: waiting for GitHub access.* | Claude for Darren |
