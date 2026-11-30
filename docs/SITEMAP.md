@@ -1,0 +1,150 @@
+# Dynamo site map
+
+**Keep this file up to date with every change.** Any change that adds, removes, renames or moves a screen, a crew QR page, a web address, a Railway service, a variable or a storage location must update this file in the same commit, and add a line to the change log at the bottom.
+
+*Last checked: 30 November 2026, against Railway (live) and GitHub branch `dynamo-app` at commit `4a7581c`.*
+
+---
+
+## 1. Railway inventory (what is running and where)
+
+### Project: profound-bravery (production environment)
+
+| Item | Type | Region | What it is | Status | Keep? |
+|---|---|---|---|---|---|
+| **dynamo-app** | App service | Amsterdam (EU) | The live Dynamo app. Deploys automatically from GitHub `dynamo-app`. Start `bun index.tsx`, health check `/api/health` (120 s). 1 copy running. | Online, last deploy 27 Nov 2026 | ✅ Live |
+| **Postgres** | Database | Amsterdam (EU) | Dynamo's database. Volume `postgres-volume` (500 MB). | Online | ✅ Live |
+| **dynamo-documents-eu** | File bucket | Amsterdam (EU) | Photos and files. `datix/` = Datix documents, `incidents/` = incident photos. | Active | ✅ Live |
+| **Dynamo-v4** | App service | USA (sfo) | Old rota app. Deploys from `main` and runs `prisma db push` on start. **Still publicly reachable** at dynamo-v4-production.up.railway.app. | Online since 15 Oct 2026 | ❌ Remove (to-do 1) |
+| **Postgres-QGT-** | Database | USA (sfo) | Old rota database. Volume `postgres-volume-6jb1` (5 GB). | Online | ❌ Check, then remove |
+| **dynamo-documents** | File bucket | USA (sjc) | Old US bucket. All files confirmed copied to the EU bucket on 26 Nov. | Active | ❌ Check, then remove |
+
+Not set up: custom domain, private networking for dynamo-app, tracing, observability dashboard, monitors/alerts.
+
+### Project: Dynamo-Rota (production environment)
+
+| Item | Type | Region | Status | Keep? |
+|---|---|---|---|---|
+| dynamo-rota-volume | Volume, 500 MB | USA (sfo) | Unattached (no service) | ❌ Check, then remove |
+| postgres-volume | Volume, 500 MB | USA (sfo) | Unattached (no service) | ❌ Check, then remove |
+
+### Variables on dynamo-app (names only, never values)
+
+99 variables are set. Only about 10 are actually needed.
+
+| Group | Names | Notes |
+|---|---|---|
+| Needed | `DATABASE_URL`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY`, `BUCKET_NAME`, `BUCKET_ENDPOINT`, `BUCKET_REGION`, `SEED_ADMIN_EMAIL` | **Never change or delete `MFA_ENCRYPTION_KEY`.** |
+| Not set yet (optional) | `DIGEST_SECRET`, `PUBLIC_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_DPO_NAME`, `PRIVACY_CONTROLLER`, `PRIVACY_HOSTING_LOCATION`, `PRIVACY_LAST_UPDATED` | Without `DIGEST_SECRET` the weekly digest and scheduled retention trigger can't be called. |
+| Emergency switches (not set; leave unset) | `MFA_REQUIRED`, `MFA_RESET_EMAIL` | Only for emergencies. |
+| Leftovers to remove | `LEGACY_BUCKET_*` (5), `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*` (9), `APP_NEXT_*` (4), `DUMP_FRONTEND`, `DYNAMO_DEPLOY_TRIGGER`, `FRONTEND_B64_*` (3), `FRONTEND_SHA256`, `DYNAMO_HTML_B64_*` (about 60) | See SEED.md to-do 2 and 5. |
+
+---
+
+## 2. App site map (what people see)
+
+```mermaid
+flowchart TD
+  A[dynamo-app-production.up.railway.app] --> L[/login + two-factor/]
+  A --> Q[Crew QR pages, no login]
+  A --> P[Public pages]
+  L --> D[Dashboard]
+  D --> S1[Safety & Compliance]
+  D --> S2[Managers' Meetings]
+  D --> S3[Medication]
+  D --> S4[Datix]
+  D --> S5[Fleet]
+  D --> S6[Resources]
+  D --> S7[Account]
+  S1 --> S1a[Incident Reporting] & S1b[Corrective Actions] & S1c[Safety Alerts]
+  S2 --> S2a[Daily Meeting] & S2b[Weekly Meeting]
+  S3 --> S3a[Medication Dashboard] & S3b[Drug Bag Sign In/Out] & S3c[Medication Store] & S3d[Controlled Medication]
+  S4 --> S4a[Datix Dashboard] & S4b[Datix Documents]
+  S5 --> S5a[Fleet Management]
+  S6 --> S6a[Staff] & S6b[Case Notes]
+  S7 --> S7a[Settings] --> G[/guide/]
+  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/]
+  P --> P1[/privacy/] & P2[/gdpr admins/]
+```
+
+### Signed-in screens (managers and admins, two-factor required)
+
+| Sidebar section | Screen | Address | Who sees it | Main data |
+|---|---|---|---|---|
+| — | Dashboard | `/dashboard` (home) | Managers, admins | Summary of all modules |
+| SAFETY & COMPLIANCE | Incident Reporting | `/incidents` | Managers, admins | incidents, incident_attachments, incident_audit_log, incident_deadline_alerts |
+| | Corrective Actions | `/actions` | Managers, admins | corrective_actions |
+| | Safety Alerts | `/safety-alerts` | Managers, admins | safety_alerts, safety_alert_acks |
+| MANAGERS' MEETINGS | Daily Meeting | `/meetings/daily` (+ `/meetings/daily/:id`) | Managers, admins | meetings, meeting_actions |
+| | Weekly Meeting | `/meetings/weekly` (+ `/meetings/weekly/:id`) | Managers, admins | meetings, meeting_actions |
+| MEDICATION | Medication Dashboard | `/medication-dashboard` | Managers, admins | all medication tables |
+| | Drug Bag Sign In / Sign Out | `/medication` | Managers, admins | drug_bags, drug_bag_movements, drug_bag_events |
+| | Medication Store | `/medication-store` | Managers, admins | med_items, med_batches, med_movements |
+| | Controlled Medication | `/controlled-drugs` (+ `/controlled-drugs/:id` register) | Managers, admins | cd_drugs, cd_entries (no edit or delete) |
+| DATIX | Datix Dashboard | `/datix-dashboard` | Managers, admins (documents only for Datix-access staff, max 4) | datix_documents, datix_trusts, datix_events |
+| | Datix Documents | `/datix` | Same as above | Same, files in bucket `datix/` |
+| FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects |
+| RESOURCES | Staff (+ Removed staff tab) | `/staff` | Managers, admins (only admins manage admin accounts) | users |
+| | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
+| ACCOUNT | Settings | `/settings` | Everyone signed in | app_settings, own two-factor and recovery codes |
+
+Any unknown address sends you to the Dashboard.
+
+### Crew QR pages (no login)
+
+| Page | Address | What it does | Print QR codes at |
+|---|---|---|---|
+| Incident report | `/report` | Report an incident or near miss (anonymous allowed for near misses). Location dropdown: LUTON BASE, STEVENAGE, SOUTHALL. Up to 6 photos. | — |
+| Daily vehicle check | `/vdi` (`?reg=AB12CDE` pre-selects) | Vehicle daily inspection and defects | `/fleet/qr` |
+| Drug bag | `/drug-bag` | Sign a drug bag out or in | `/medication/qr` |
+
+### Other pages
+
+| Page | Address | Who |
+|---|---|---|
+| Sign in (password + two-factor) | `/login` | Managers, admins |
+| Privacy notice | `/privacy` | Everyone, linked from every page |
+| Data protection tools | `/gdpr` | Admins only (Datix documents only for admins with Datix access) |
+| User guide (v1.5) | `/guide` | Everyone, linked from Settings |
+| Health check | `/api/health` | Railway |
+
+---
+
+## 3. Behind the scenes (server address groups)
+
+Each screen talks to the server through these groups. Listed so we can spot leftovers.
+
+| Group | Used by |
+|---|---|
+| `/api/auth/*`, `/api/me/*` | Sign in, two-factor, recovery codes |
+| `/api/incidents*`, `/api/actions`, `/api/safety-alerts` | Safety & Compliance |
+| `/api/meetings` | Managers' Meetings |
+| `/api/medication/*`, `/api/med-store/*`, `/api/cd/*` | Medication |
+| `/api/datix/*` | Datix |
+| `/api/fleet/*` | Fleet |
+| `/api/staff*`, `/api/case-notes` | Resources |
+| `/api/settings` | Settings |
+| `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*` | Crew QR pages (no login) |
+| `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
+| `/api/cron/sweep`, `/api/digest/run` | Deadline sweep, weekly digest (need `DIGEST_SECRET`) |
+| `/api/assets*` | **Leftover code.** Company Assets was removed on 6 Nov; this code is still in `index.tsx` but not connected. Safe to delete in a future tidy-up. |
+
+## 4. Where data is stored
+
+| Store | Location | Contents |
+|---|---|---|
+| Postgres (Railway) | Amsterdam | All tables listed in SEED.md section 8, including unused `assets` and `asset_issues` |
+| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/`, possibly `backups/` (to check) |
+| Old US stores | USA | Postgres-QGT-, bucket dynamo-documents, two Dynamo-Rota volumes (to remove) |
+
+## 5. Removed on purpose (don't rebuild unless Darren asks)
+
+Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data kept).
+
+---
+
+## Change log
+
+| Date | Change | By |
+|---|---|---|
+| 30 Nov 2026 | Site map created from Railway inventory and code at `4a7581c`. | Claude for Darren |
