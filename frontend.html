@@ -59,8 +59,13 @@ body {
 .brand-icon-light .brand-icon-dot { border: 2px solid #fff; }
 
 .nav { flex: 1; padding: 12px 0; }
-.nav-group { margin-bottom: 18px; }
+.nav-group { margin-bottom: 6px; }
 .nav-section { font-size: 11px; font-weight: 700; color: #64748b; padding: 6px 18px; letter-spacing: 0.5px; }
+.nav-section-toggle { display: flex; width: 100%; align-items: center; justify-content: space-between; background: none; border: 0; cursor: pointer; text-align: left; font-family: inherit; }
+.nav-section-toggle:hover { color: #cbd5e1; }
+.nav-section-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
+.nav-chevron { font-size: 12px; transition: transform 0.15s ease; }
+.nav-chevron.open { transform: rotate(90deg); }
 .nav-item {
   display: flex; align-items: center; gap: 10px;
   padding: 10px 18px; color: #cbd5e1; text-decoration: none; font-size: 14px;
@@ -829,8 +834,8 @@ function fmtTime(d) {
 
 function buildNav(isAdmin) {
   const nav = [];
+  nav.push({ section: null, items: [{ to: '/dashboard', label: 'Dashboard', icon: '📊' }] });
   const safety = [
-    { to: '/dashboard', label: 'Dashboard', icon: '📊' },
     { to: '/incidents', label: 'Incident Reporting', icon: '🚨' },
   ];
   if (isAdmin) safety.push({ to: '/actions', label: 'Corrective Actions', icon: '✅' });
@@ -873,6 +878,22 @@ function Layout({ children }) {
   const { user, logout } = useAuth();
   const NAV = buildNav(isMgrOrAdmin(user?.role));
   const location = useLocation();
+  // Concertina sidebar: each section folds open/shut, choices are remembered
+  // on this browser, and the section holding the current page always opens.
+  const NAV_OPEN_KEY = 'dynamo_nav_open';
+  const [openSections, setOpenSections] = useState(() => {
+    try { return JSON.parse(localStorage.getItem(NAV_OPEN_KEY) || '{}') || {}; } catch { return {}; }
+  });
+  const currentSection = (NAV.find((g) => g.section && g.items.some((i) =>
+    location.pathname === i.to || location.pathname.startsWith(i.to + '/'))) || {}).section;
+  const saveOpen = (next) => {
+    setOpenSections(next);
+    try { localStorage.setItem(NAV_OPEN_KEY, JSON.stringify(next)); } catch {}
+  };
+  useEffect(() => {
+    if (currentSection && !openSections[currentSection]) saveOpen({ ...openSections, [currentSection]: true });
+  }, [currentSection]);
+  const toggleSection = (sec) => saveOpen({ ...openSections, [sec]: !openSections[sec] });
   const pageTitle = location.pathname.startsWith('/meetings/daily') ? 'Daily Meeting'
     : location.pathname.startsWith('/meetings/weekly') ? 'Weekly Meeting'
     : location.pathname.startsWith('/fleet') ? 'Fleet Management'
@@ -899,9 +920,15 @@ function Layout({ children }) {
         </div>
         <nav className="nav">
           {NAV.map((group) => (
-            <div key={group.section} className="nav-group">
-              <div className="nav-section">{group.section}</div>
-              {group.items.map((item) => (
+            <div key={group.section || 'top'} className="nav-group">
+              {group.section && (
+                <button type="button" className="nav-section nav-section-toggle"
+                  aria-expanded={!!openSections[group.section]} onClick={() => toggleSection(group.section)}>
+                  <span>{group.section}</span>
+                  <span className={'nav-chevron' + (openSections[group.section] ? ' open' : '')} aria-hidden="true">▸</span>
+                </button>
+              )}
+              {(!group.section || openSections[group.section]) && group.items.map((item) => (
                 <NavLink
                   key={item.to}
                   to={item.to}

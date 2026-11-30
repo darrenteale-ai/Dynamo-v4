@@ -48,7 +48,7 @@ flowchart TD
   A[dynamo-app-production.up.railway.app] --> L[/login + two-factor/]
   A --> Q[Crew QR pages, no login]
   A --> P[Public pages]
-  L --> D[Dashboard]
+  L --> D[Dashboard, always shown; sections below fold open/shut]
   D --> S1[Safety & Compliance]
   D --> S2[Managers' Meetings]
   D --> S3[Medication]
@@ -105,7 +105,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v1.6) | `/guide` | Everyone, linked from Settings |
+| User guide (v1.7) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -179,4 +179,5 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Site map created from Railway inventory and code at `4a7581c`. | Claude for Darren |
 | 30 Nov 2026 | Access register added (section 5). | Claude for Darren |
 | 30 Nov 2026 | Railway plan (Hobby, no backups) and volume usage noted; API and backup doc added. | Claude for Darren |
-| 30 Nov 2026 | Show/Hide button on password boxes (sign-in, Staff add/edit, Settings). Guide v1.6. *Not yet live: waiting for GitHub access.* | Claude for Darren |
+| 30 Nov 2026 | Show/Hide button on password boxes (sign-in, Staff add/edit, Settings). Guide v1.6. | Claude for Darren |
+| 30 Nov 2026 | Concertina sidebar: Dashboard pinned at top, each section folds open/shut, remembered per browser, current section opens automatically. Guide v1.7. | Claude for Darren |
