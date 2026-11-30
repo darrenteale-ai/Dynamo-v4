@@ -105,8 +105,8 @@ Any unknown address sends you to the Dashboard.
 |---|---|---|
 | Sign in (password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
-| Data protection tools | `/gdpr` | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v1.8) | `/guide` | Everyone, linked from Settings |
+| Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
+| User guide (v1.9) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -185,3 +185,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | US bucket `dynamo-documents` deleted after copy check (21/21 files in EU, 0 missing); `LEGACY_BUCKET_*` (5) removed; database snapshot taken first. | Claude for Darren |
 | 30 Nov 2026 | **Test data cleared before go-live** (14:02 UTC): 13 incidents (+147 history entries, 3 attachments, 9 photo files), 2 vehicles (+3 checks, 7 defects), 2 drug bags, medication store (1 item), 1 meeting, 2 case notes. Kept: staff, settings, Datix, CD register, data protection log. Snapshot `backups/db-snapshot-2026-11-30T14-02-32-945Z.json` taken first; logged as TEST_DATA_CLEARED. One-off code removed again. | Claude for Darren |
 | 30 Nov 2026 | Section switches for managers (per sidebar section, off by default, admin-only to change, logged as MENU_ACCESS_CHANGED, enforced on the server). New column `users.menu_access`. Guide v1.8. | Claude for Darren |
+| 30 Nov 2026 | Backups tab on `/gdpr`: take backup now, list backups (`GET /api/gdpr/storage/backups`), restore test (`POST /api/gdpr/storage/restore-test`, loads latest snapshot into a temporary schema, compares counts, drops it; logged as RESTORE_TEST). Guide v1.9. | Claude for Darren |

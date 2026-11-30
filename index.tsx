@@ -134,6 +134,75 @@ async function snapshotDatabase() {
   return { key, counts: Object.fromEntries(Object.entries(out).map(([k, v]) => [k, v.length])) };
 }
 
+// Lists the database snapshots in the EU bucket, newest first.
+async function listBackups() {
+  const out: { key: string; size: number; takenAt: string }[] = [];
+  let token: string | undefined;
+  do {
+    const page: any = await s3.list({ prefix: "backups/", maxKeys: 1000, ...(token ? { continuationToken: token } : {}) });
+    for (const o of page.contents || []) {
+      if (!String(o.key).endsWith(".json")) continue;
+      const m = String(o.key).match(/db-snapshot-(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})-(\d{2})-(\d{3})Z/);
+      const takenAt = m ? `${m[1]}T${m[2]}:${m[3]}:${m[4]}.${m[5]}Z` : (o.lastModified || "");
+      out.push({ key: o.key, size: o.size ?? 0, takenAt: String(takenAt) });
+    }
+    token = page.isTruncated ? page.nextContinuationToken : undefined;
+  } while (token);
+  return out.sort((a, b) => (a.key < b.key ? 1 : -1));
+}
+
+// Proves a snapshot can be restored: loads it into a temporary schema shaped
+// like the live tables, counts every table, then drops the temporary schema.
+// The live tables are never written to.
+async function restoreTest(key: string | null) {
+  const errors: string[] = [];
+  if (!key) {
+    const list = await listBackups();
+    if (!list.length) return { ok: false, key: "(none)", tables: [] as any[], errors: ["No backups found in the EU file store."] };
+    key = list[0].key;
+  }
+  if (!/^backups\/[\w.-]+\.json$/.test(key)) return { ok: false, key, tables: [] as any[], errors: ["Not a backup file."] };
+  const data = JSON.parse(await s3.file(key).text()) as Record<string, any[]>;
+  const schema = `restore_test_${Date.now()}`;
+  const tables: { table: string; inBackup: number; restored: number; ok: boolean }[] = [];
+  try {
+    await sql.unsafe(`CREATE SCHEMA ${schema}`);
+    for (const [t, rows] of Object.entries(data)) {
+      if (!/^[a-z_]+$/.test(t)) continue;
+      let restored = 0;
+      try {
+        await sql.unsafe(`CREATE TABLE ${schema}.${t} (LIKE public.${t} INCLUDING DEFAULTS)`);
+        const cols = ((await sql`SELECT column_name, data_type FROM information_schema.columns WHERE table_schema = ${schema} AND table_name = ${t}`) as any[]);
+        const colTypes = new Map(cols.map((c) => [c.column_name, c.data_type]));
+        for (let i = 0; i < rows.length; i += 200) {
+          const chunk = rows.slice(i, i + 200).map((r) => {
+            const o: Record<string, any> = {};
+            for (const [k, v] of Object.entries(r)) {
+              if (!colTypes.has(k)) continue;
+              const ty = colTypes.get(k);
+              o[k] = (ty === "json" || ty === "jsonb") && v !== null && typeof v !== "string" ? JSON.stringify(v) : v;
+            }
+            return o;
+          });
+          if (!chunk.length) continue;
+          const names = Object.keys(chunk[0]);
+          const params: any[] = [];
+          const values = chunk.map((o) => "(" + names.map((n) => { params.push(o[n] ?? null); return "$" + params.length; }).join(",") + ")").join(",");
+          await sql.unsafe(`INSERT INTO ${schema}.${t} (${names.map((n) => '"' + n + '"').join(",")}) VALUES ${values}`, params);
+        }
+        const [{ n }] = (await sql.unsafe(`SELECT COUNT(*)::int AS n FROM ${schema}.${t}`)) as any[];
+        restored = n;
+      } catch (err) {
+        errors.push(`${t}: ${String(err).slice(0, 200)}`);
+      }
+      tables.push({ table: t, inBackup: rows.length, restored, ok: restored === rows.length });
+    }
+  } finally {
+    await sql.unsafe(`DROP SCHEMA IF EXISTS ${schema} CASCADE`).catch(() => {});
+  }
+  return { ok: errors.length === 0 && tables.every((t) => t.ok), key, tables, errors };
+}
+
 const RESEND_API_KEY = Bun.env.RESEND_API_KEY;
 const RESEND_FROM_EMAIL = Bun.env.RESEND_FROM_EMAIL || "onboarding@resend.dev";
 
@@ -2870,6 +2939,7 @@ const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="
   <div class="tabs">
     <button data-tab="person" class="on">Person request</button>
     <button data-tab="retention">Retention</button>
+    <button data-tab="backups">Backups</button>
     <button data-tab="log">Log</button>
     <button id="logout" class="ghost">Sign out</button>
   </div>
@@ -2916,6 +2986,15 @@ const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="
     </div>
   </section>
 
+  <section data-panel="backups" hidden>
+    <div class="card">
+      <p>Dynamo can save a copy of the whole database into the EU file store (Amsterdam), and test that a copy can be restored. The restore test loads the copy into a temporary area, checks every table, then deletes the temporary area. <strong>Live data is never touched.</strong> Photos and Datix files are not in these copies (they stay in the file store).</p>
+      <button id="bTake">Take backup now</button> <button id="bTest" class="ghost">Test restore of latest backup</button> <button id="bList" class="ghost">Refresh list</button>
+      <div id="bOut"></div>
+      <div id="bListOut"></div>
+    </div>
+  </section>
+
   <section data-panel="log" hidden><div class="card" id="logOut"></div></section>
 </div>
 </main>
@@ -2932,6 +3011,28 @@ async function api(path, opts = {}) {
   return data;
 }
 function signOut() { token = null; $("app").hidden = true; $("login").hidden = false; }
+async function loadBackups() {
+  try {
+    const rows = await api("/api/gdpr/storage/backups");
+    $("bListOut").innerHTML = "<h2>Backups in the EU file store (" + rows.length + ")</h2>" + (rows.length ? "<ul>" + rows.map((r) => "<li>" + esc(new Date(r.takenAt).toLocaleString("en-GB")) + " — " + esc((r.size / 1024).toFixed(0)) + " KB <span class=muted>(" + esc(r.key) + ")</span></li>").join("") + "</ul>" : '<p class="muted">None yet.</p>');
+  } catch (e) { $("bListOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
+}
+$("bList").onclick = loadBackups;
+$("bTake").onclick = async () => {
+  $("bOut").innerHTML = '<p class="muted">Taking backup…</p>';
+  try { const r = await api("/api/gdpr/storage/snapshot", { method: "POST" }); $("bOut").innerHTML = "<p>✅ Backup saved: " + esc(r.key) + "</p>"; loadBackups(); }
+  catch (e) { $("bOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
+};
+$("bTest").onclick = async () => {
+  $("bOut").innerHTML = '<p class="muted">Testing restore… this can take a minute.</p>';
+  try {
+    const r = await api("/api/gdpr/storage/restore-test", { method: "POST", body: "{}" });
+    const rows = r.tables.map((t) => "<tr><td>" + esc(t.table) + "</td><td>" + t.inBackup + "</td><td>" + t.restored + "</td><td>" + (t.ok ? "✅" : "❌") + "</td></tr>").join("");
+    $("bOut").innerHTML = "<p>" + (r.ok ? "✅ <strong>Restore test passed.</strong>" : "❌ <strong>Restore test found problems.</strong>") + " Backup: " + esc(r.key) + "</p>" +
+      "<table><tr><th>Table</th><th>Rows in backup</th><th>Rows restored</th><th></th></tr>" + rows + "</table>" +
+      (r.errors && r.errors.length ? '<p class="warn">' + r.errors.map(esc).join("<br>") + "</p>" : "");
+  } catch (e) { $("bOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
+};
 $("logout").onclick = signOut;
 let mfaToken = null;
 $("loginBtn").onclick = async () => {
@@ -2967,6 +3068,7 @@ document.querySelectorAll("[data-tab]").forEach((b) => b.onclick = () => {
   document.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("on", x === b));
   document.querySelectorAll("[data-panel]").forEach((p) => p.hidden = p.dataset.panel !== b.dataset.tab);
   if (b.dataset.tab === "log") loadLog();
+  if (b.dataset.tab === "backups") loadBackups();
 });
 async function loadStaff() {
   const staff = await api("/api/gdpr/staff");
@@ -3714,6 +3816,15 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
   if ((isAdmin(auth) || keyOk) && method === "POST" && path === "/api/gdpr/storage/migrate") {
     const r = await migrateBucket();
     await logGdpr(auth, "STORAGE_MIGRATION", `File copy to EU bucket: ${JSON.stringify({ ...r, failures: undefined })}`);
+    return json(r);
+  }
+  if (isAdmin(auth) && method === "GET" && path === "/api/gdpr/storage/backups") {
+    return json(await listBackups());
+  }
+  if (isAdmin(auth) && method === "POST" && path === "/api/gdpr/storage/restore-test") {
+    const body = await req.json().catch(() => ({}));
+    const r = await restoreTest(body?.key ? String(body.key) : null);
+    await logGdpr(auth, "RESTORE_TEST", `Restore test of ${r.key}: ${r.ok ? "passed" : "FAILED"} (${r.tables.length} tables, ${r.tables.reduce((n: number, t: any) => n + t.restored, 0)} rows)${r.errors.length ? "; " + r.errors.slice(0, 3).join("; ") : ""}`);
     return json(r);
   }
   if ((isAdmin(auth) || keyOk) && method === "POST" && path === "/api/gdpr/storage/snapshot") {
