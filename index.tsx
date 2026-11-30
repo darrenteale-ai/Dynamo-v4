@@ -425,7 +425,6 @@ async function systemHealth() {
   const retentionSet = !!(r.incidentMonths || r.caseNoteMonths || r.inactiveStaffMonths || r.vdiMonths || r.medMonths || r.datixMonths);
   const contactSet = !!(PRIVACY.contactEmail);
   checks.push({ key: "settings", title: "Data protection settings", light: retentionSet && contactSet ? "green" : "amber", summary: `${retentionSet ? "Retention periods set" : "Retention periods not set"} · ${contactSet ? "privacy contact set" : "privacy contact details missing"}`, detail: ["Set retention on the data protection page (/gdpr) and privacy contact details in Railway"] });
-  checks.push({ key: "email", title: "Alert emails", light: Bun.env.RESEND_API_KEY ? "green" : "grey", summary: Bun.env.RESEND_API_KEY ? "Set up" : "Not set up (alerts show in Dynamo only)" });
   return { overall: worst(checks.map((c) => c.light)), checkedAt: new Date().toISOString(), checks };
 }
 

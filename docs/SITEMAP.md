@@ -113,7 +113,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.4) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.5) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -205,3 +205,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | **Sign in with Microsoft** live: Entra ID (tenant Medical Event Solutions) set up by Total Group/Claude; Railway variables `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`; code flow with PKCE, ID token signature/issuer/audience/nonce checked, MFA required (Conditional Access; `amr` checked when present), staff matched by Microsoft account ID (`users.ms_oid`, linked by email on first sign-in). Password + authenticator sign-in kept as backup. Guide v2.2. | Claude for Darren |
 | 30 Nov 2026 | **Backups and System Health**: new ADMIN sidebar section (System Health `/system`, Backups `/backups`, Audit Log moved here). Automatic daily database backup (first run 1 minute after start-up, then daily), retention 30 days (newest 3 always kept), backup task log (`backup_jobs`), take/test/restore/download/upload, traffic lights. Restore is all-or-nothing with a safety backup first and never deletes CD register entries, the audit log or the data protection log. Snapshots now also include `audit_log` and `incident_deadline_alerts`. Guide v2.3. | Claude for Darren |
 | 30 Nov 2026 | Backups page: spinner and "please wait" bar while a backup, test, upload, restore, settings save or clean-up is running. Guide v2.4. | Claude for Darren |
+| 30 Nov 2026 | System Health: Alert emails card removed. Guide v2.5. Note for custom domain: all links, QR codes and the Microsoft return address follow the address in use (or `PUBLIC_URL`); see SEED to-do. | Claude for Darren |
