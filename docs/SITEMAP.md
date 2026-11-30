@@ -98,6 +98,7 @@ Any unknown address sends you to the Dashboard.
 | Incident report | `/report` | Report an incident or near miss (anonymous allowed for near misses). Location dropdown: LUTON BASE, STEVENAGE, SOUTHALL. Up to 6 photos. | — |
 | Daily vehicle check | `/vdi` (`?reg=AB12CDE` pre-selects) | Vehicle daily inspection and defects | `/fleet/qr` |
 | Drug bag | `/drug-bag` | Sign a drug bag out or in | `/medication/qr` |
+| Set password | `/set-password?token=…` | Staff set their own password from a one-time invite (72 h) or reset (24 h) link | — |
 
 ### Other pages
 
@@ -106,7 +107,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v1.9) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.0) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -125,6 +126,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/fleet/*` | Fleet |
 | `/api/staff*`, `/api/case-notes` | Resources |
 | `/api/settings` | Settings |
+| `/api/staff/:id/link`, `/api/staff/reset-password` | Make one-time invite / reset links (Staff page, Settings) |
+| `/api/account-link` | Public: check and use a one-time link (set-password page) |
 | `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*` | Crew QR pages (no login) |
 | `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
 | `/api/cron/sweep`, `/api/digest/run` | Deadline sweep, weekly digest (need `DIGEST_SECRET`) |
@@ -186,3 +189,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | **Test data cleared before go-live** (14:02 UTC): 13 incidents (+147 history entries, 3 attachments, 9 photo files), 2 vehicles (+3 checks, 7 defects), 2 drug bags, medication store (1 item), 1 meeting, 2 case notes. Kept: staff, settings, Datix, CD register, data protection log. Snapshot `backups/db-snapshot-2026-11-30T14-02-32-945Z.json` taken first; logged as TEST_DATA_CLEARED. One-off code removed again. | Claude for Darren |
 | 30 Nov 2026 | Section switches for managers (per sidebar section, off by default, admin-only to change, logged as MENU_ACCESS_CHANGED, enforced on the server). New column `users.menu_access`. Guide v1.8. | Claude for Darren |
 | 30 Nov 2026 | Backups tab on `/gdpr`: take backup now, list backups (`GET /api/gdpr/storage/backups`), restore test (`POST /api/gdpr/storage/restore-test`, loads latest snapshot into a temporary schema, compares counts, drops it; logged as RESTORE_TEST). Guide v1.9. | Claude for Darren |
+| 30 Nov 2026 | Invite and password reset links: new staff added without a password get a one-time invite link (72 h); Staff page Invite link / Reset link buttons; Settings password reset now makes reset links (24 h) instead of temporary passwords. New page `/set-password`, new table `account_links` (token hashes only). Logged as INVITE_LINK_CREATED, RESET_LINK_CREATED, INVITE_ACCEPTED, PASSWORD_RESET_BY_LINK. Guide v2.0. | Claude for Darren |

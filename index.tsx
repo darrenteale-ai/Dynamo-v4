@@ -1144,6 +1144,20 @@ async function ensureSchema() {
       created_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `;
+  // One-time links for new staff to set their password (invite) or to reset a
+  // forgotten one. Only a hash of the link is stored.
+  await sql`
+    CREATE TABLE IF NOT EXISTS account_links (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      purpose TEXT NOT NULL,
+      token_hash TEXT NOT NULL UNIQUE,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      expires_at TIMESTAMPTZ NOT NULL,
+      used_at TIMESTAMPTZ
+    )
+  `;
 }
 
 async function seed() {
@@ -2779,6 +2793,38 @@ function genTempPassword() {
   let out = "";
   for (let i = 0; i < bytes.length; i++) out += chars[bytes[i] % chars.length];
   return out;
+}
+
+// ---- Invite and password reset links (30 Nov 2026) ----
+const INVITE_LINK_HOURS = 72;
+const RESET_LINK_HOURS = 24;
+function hashLinkToken(t: string) {
+  return createHash("sha256").update("dynamo-link-v1:" + t).digest("hex");
+}
+// Makes a new one-time link and cancels any earlier unused link for that person.
+async function createAccountLink(userId: number, purpose: "INVITE" | "RESET", auth: any, origin: string) {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  const token = Buffer.from(bytes).toString("base64url");
+  const hours = purpose === "INVITE" ? INVITE_LINK_HOURS : RESET_LINK_HOURS;
+  await sql`UPDATE account_links SET used_at = now() WHERE user_id = ${userId} AND used_at IS NULL`;
+  const [row] = await sql`
+    INSERT INTO account_links (user_id, purpose, token_hash, created_by, expires_at)
+    VALUES (${userId}, ${purpose}, ${hashLinkToken(token)}, ${auth?.sub || null}, now() + ${hours + " hours"}::interval)
+    RETURNING expires_at
+  `;
+  await logGdpr(auth, purpose === "INVITE" ? "INVITE_LINK_CREATED" : "RESET_LINK_CREATED",
+    `${purpose === "INVITE" ? "Invite" : "Password reset"} link created for staff account #${userId} (valid ${hours} hours)`);
+  return { url: `${origin}/set-password?token=${token}`, expiresAt: row.expires_at, purpose };
+}
+async function findAccountLink(token: string) {
+  if (!token || token.length < 20) return null;
+  const [row] = await sql`
+    SELECT l.id, l.user_id, l.purpose, l.expires_at, l.used_at, u.name, u.email, u.active, u.removed_at
+    FROM account_links l JOIN users u ON u.id = l.user_id WHERE l.token_hash = ${hashLinkToken(token)}
+  `;
+  if (!row || row.used_at || new Date(row.expires_at).getTime() < Date.now() || !row.active || row.removed_at) return null;
+  return row;
 }
 
 function serializeStaff(row: any) {
@@ -6687,6 +6733,29 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.
 
+    // Public: check / use a one-time invite or reset link.
+    if (path === "/api/account-link" && method === "GET") {
+      const link = await findAccountLink(String(url.searchParams.get("token") || ""));
+      if (!link) return json({ error: "This link has expired or has already been used. Ask an admin for a new one." }, 404);
+      return json({ purpose: link.purpose, name: link.name, email: link.email, expiresAt: link.expires_at });
+    }
+    if (path === "/api/account-link" && method === "POST") {
+      const ipKey = `link-ip:${ip}`;
+      if (recentAttempts(ipKey, LOGIN_WINDOW_MS).length >= LOGIN_MAX_PER_IP) {
+        return json({ error: "Too many attempts. Please wait 15 minutes and try again." }, 429);
+      }
+      const body = await req.json().catch(() => ({}));
+      const link = await findAccountLink(String(body.token || ""));
+      if (!link) { recordAttempt(ipKey); return json({ error: "This link has expired or has already been used. Ask an admin for a new one." }, 404); }
+      const problem = passwordProblem(String(body.password || ""), link.email);
+      if (problem) return json({ error: problem }, 400);
+      const hash = await bcrypt.hash(String(body.password), 10);
+      await sql`UPDATE users SET password_hash = ${hash}, tokens_valid_after = now() WHERE id = ${link.user_id}`;
+      await sql`UPDATE account_links SET used_at = now() WHERE user_id = ${link.user_id} AND used_at IS NULL`;
+      await sql`INSERT INTO gdpr_log (action, actor_id, actor_name, details) VALUES (${link.purpose === "INVITE" ? "INVITE_ACCEPTED" : "PASSWORD_RESET_BY_LINK"}, ${link.user_id}, ${link.name}, ${`Password set using a one-time ${link.purpose === "INVITE" ? "invite" : "reset"} link for staff account #${link.user_id}`})`;
+      return json({ ok: true, email: link.email });
+    }
+
     if (path === "/api/auth/login" && method === "POST") {
       const body = await req.json().catch(() => ({}));
       const emailKey = String(body.email || "").trim().toLowerCase();
@@ -6792,14 +6861,14 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       }
       // No default password: use the one given (if strong enough) or
       // generate a one-off temporary password and show it once.
-      let tempPassword: string | null = null;
+      // No password given: the account gets an unusable random password and an
+      // invite link, so the person sets their own password.
+      const inviting = !body.password;
       if (body.password) {
         const problem = passwordProblem(body.password, body.email);
         if (problem) return json({ error: problem }, 400);
-      } else {
-        tempPassword = genTempPassword();
       }
-      const hash = await bcrypt.hash(body.password || tempPassword!, 10);
+      const hash = await bcrypt.hash(body.password || genTempPassword() + genTempPassword() + genTempPassword(), 10);
       try {
         const [row] = await sql`
           INSERT INTO users (name, email, password_hash, phone, role, active)
@@ -6815,7 +6884,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
           await sql`UPDATE users SET menu_access = ${startAccess} WHERE id = ${row.id}`;
           await logGdpr(auth, "MENU_ACCESS_CHANGED", `Staff account #${row.id} given access to: ${startAccess.map((k) => MENU_SECTION_LABELS[k]).join(", ")}`);
         }
-        return json({ ...row, menuAccess: startAccess, tempPassword }, 201);
+        const invite = inviting ? await createAccountLink(row.id, "INVITE", auth, publicOrigin(req)) : null;
+        return json({ ...row, menuAccess: startAccess, invite }, 201);
       } catch (err: any) {
         if (String(err?.message || "").includes("duplicate key")) {
           const [old] = await sql`SELECT removed_at FROM users WHERE lower(email) = lower(${body.email})`;
@@ -6839,16 +6909,36 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         const admins = await sql`SELECT id FROM users WHERE id IN ${sql(userIds)} AND role = 'ADMIN'`;
         if (admins.length) return json({ error: "Only an admin can reset an admin's password." }, 403);
       }
-      const results: { id: number; name: string; email: string; tempPassword: string }[] = [];
+      if (userIds.includes(auth.sub)) return json({ error: "Use Settings → Change password to change your own password." }, 400);
+      // Each person gets a one-time reset link (valid 24 hours). Their current
+      // password keeps working until they use it, and nobody else ever sees
+      // their new password.
+      const results: { id: number; name: string; email: string; url: string; expiresAt: string }[] = [];
       for (const id of userIds) {
-        const [row] = await sql`SELECT id, name, email FROM users WHERE id = ${id}`;
-        if (!row) continue;
-        const tempPassword = genTempPassword();
-        const hash = await bcrypt.hash(tempPassword, 10);
-        await sql`UPDATE users SET password_hash = ${hash}, tokens_valid_after = now() WHERE id = ${id}`;
-        results.push({ id: row.id, name: row.name, email: row.email, tempPassword });
+        const [row] = await sql`SELECT id, name, email, active, removed_at FROM users WHERE id = ${id}`;
+        if (!row || !row.active || row.removed_at) continue;
+        const link = await createAccountLink(row.id, "RESET", auth, publicOrigin(req));
+        results.push({ id: row.id, name: row.name, email: row.email, url: link.url, expiresAt: link.expiresAt });
       }
       return json({ results });
+    }
+
+    // One-time invite / reset link for one person (Staff page buttons).
+    const linkMatch = path.match(/^\/api\/staff\/(\d+)\/link$/);
+    if (linkMatch && method === "POST") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      const id = Number(linkMatch[1]);
+      if (id === auth.sub) return json({ error: "Use Settings → Change password to change your own password." }, 400);
+      const [target] = await sql`SELECT id, name, email, role, active, removed_at, totp_enabled_at FROM users WHERE id = ${id}`;
+      if (!target || target.removed_at) return json({ error: "Not found" }, 404);
+      if (!target.active) return json({ error: "This account is inactive. Make it active first." }, 400);
+      if (target.role === "ADMIN" && !isAdmin(auth)) return json({ error: "Only an admin can create a link for an admin." }, 403);
+      const body = await req.json().catch(() => ({}));
+      const purpose = body?.purpose === "INVITE" ? "INVITE" : "RESET";
+      const link = await createAccountLink(id, purpose, auth, publicOrigin(req));
+      return json({ id: target.id, name: target.name, email: target.email, ...link });
     }
 
     // Admin / manager resets someone's two-factor sign-in (lost phone). They

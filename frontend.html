@@ -589,6 +589,9 @@ const api = {
   listRemovedStaff: () => request('/staff', { params: { removed: 1 } }),
   restoreStaff: (id) => request(`/staff/${id}/restore`, { method: 'POST' }),
   resetStaffPasswords: (userIds) => request('/staff/reset-password', { method: 'POST', body: { userIds } }),
+  createStaffLink: (id, purpose) => request(`/staff/${id}/link`, { method: 'POST', body: { purpose } }),
+  getAccountLink: (token) => request('/account-link', { params: { token } }),
+  useAccountLink: (token, password) => request('/account-link', { method: 'POST', body: { token, password } }),
   getStaffProfile: (id) => request(`/staff/${id}`),
   listIncidents: () => request('/incidents'),
   listDatix: (params) => request('/datix', { params }),
@@ -984,6 +987,31 @@ function Layout({ children }) {
 const ROLES = ['MANAGER', 'ADMIN'];
 const DATIX_ROLES = ['Director', 'Clinical Team Manager', 'Registered Manager', 'Other'];
 
+// Shows a one-time invite / reset link with Copy and "Email via Outlook".
+function LinkBox({ name, email, url, expiresAt, purpose, compact }) {
+  const [copied, setCopied] = useState(false);
+  const isInvite = purpose === 'INVITE';
+  const until = expiresAt ? new Date(expiresAt).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+  const subject = isInvite ? 'Your Dynamo account' : 'Reset your Dynamo password';
+  const bodyText = (isInvite
+    ? `Hi ${name},\n\nYou've been given an account on Dynamo, the MES clinical governance system.\n\nOpen this link to set your password (it works once and expires ${until}):\n${url}\n\nAfter that, sign in and set up two-factor sign-in with an authenticator app on your phone (for example Microsoft Authenticator).\n\nDynamo: ${window.location.origin}\n`
+    : `Hi ${name},\n\nHere is your link to set a new Dynamo password (it works once and expires ${until}):\n${url}\n\nYour two-factor sign-in stays the same.\n`);
+  const mailto = `mailto:${encodeURIComponent(email || '')}?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(bodyText)}`;
+  async function copy() {
+    try { await navigator.clipboard.writeText(url); setCopied(true); setTimeout(() => setCopied(false), 2000); } catch { window.prompt('Copy this link:', url); }
+  }
+  return (
+    <div style={{ margin: compact ? '4px 0' : '8px 0' }}>
+      {!compact && <p style={{ marginTop: 0 }}>{isInvite ? 'Invite link' : 'Password reset link'} for <strong>{name}</strong>{email ? ` (${email})` : ''}. It works once and expires <strong>{until}</strong>. Send it only to them.</p>}
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+        <input readOnly value={url} onFocus={(e) => e.target.select()} style={{ flex: 1, minWidth: 200, fontFamily: 'monospace', fontSize: 12 }} />
+        <button type="button" className="btn btn-ghost btn-sm" onClick={copy}>{copied ? 'Copied ✓' : 'Copy'}</button>
+        <a className="btn btn-primary btn-sm" href={mailto}>Email via Outlook</a>
+      </div>
+    </div>
+  );
+}
+
 function StaffModal({ staff, onClose, onSaved }) {
   const isEdit = !!staff;
   const [name, setName] = useState(staff?.name || '');
@@ -1027,8 +1055,8 @@ function StaffModal({ staff, onClose, onSaved }) {
         await api.updateStaff(staff.id, payload);
       } else {
         const created = await api.createStaff(payload);
-        if (created && created.tempPassword) {
-          setCreatedTemp({ name: created.name, email: created.email, tempPassword: created.tempPassword });
+        if (created && created.invite) {
+          setCreatedTemp({ name: created.name, email: created.email, invite: created.invite });
           return;
         }
       }
@@ -1047,8 +1075,8 @@ function StaffModal({ staff, onClose, onSaved }) {
           <div className="modal-header">
             <h2>Staff member added</h2>
           </div>
-          <p>{createdTemp.name} ({createdTemp.email}) can sign in with this temporary password. Share it securely — it won't be shown again. They should change it under Settings after signing in.</p>
-          <p style={{ fontFamily: 'monospace', fontSize: '1.2rem', fontWeight: 700, letterSpacing: '0.05em' }}>{createdTemp.tempPassword}</p>
+          <LinkBox name={createdTemp.name} email={createdTemp.email} url={createdTemp.invite.url} expiresAt={createdTemp.invite.expiresAt} purpose="INVITE" />
+          <p className="muted" style={{ fontSize: 13 }}>They open the link, choose their own password, then sign in and set up two-factor sign-in. If the link expires, use <strong>Invite link</strong> on the Staff page to make a new one.</p>
           <div className="modal-footer">
             <div />
             <div className="modal-footer-right">
@@ -1102,7 +1130,7 @@ function StaffModal({ staff, onClose, onSaved }) {
 
           <div className="form-field form-field-wide">
             <label>{isEdit ? 'Reset password (optional)' : 'Password (optional)'}</label>
-            <PasswordInput autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={12} placeholder={isEdit ? 'Leave blank to keep current password' : 'Leave blank to generate a temporary password'} />
+            <PasswordInput autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={12} placeholder={isEdit ? 'Leave blank to keep current password' : 'Leave blank to send an invite link (recommended)'} />
             <small className="muted">At least 12 characters; not a common password or your email name.</small>
           </div>
 
@@ -3612,6 +3640,17 @@ function Staff() {
   const [tab, setTab] = useState('current');
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null); // staff object, 'new', or null
+  const [linkShown, setLinkShown] = useState(null);
+
+  async function handleLink(e, s) {
+    e.stopPropagation();
+    try {
+      const r = await api.createStaffLink(s.id, s.mfaEnabled ? 'RESET' : 'INVITE');
+      setLinkShown(r);
+    } catch (err) {
+      alert(err.message || 'Could not create the link');
+    }
+  }
 
   function load() {
     setLoading(true);
@@ -3759,6 +3798,12 @@ function Staff() {
                       : <span className="muted">—</span>}
                   </td>
                   <td className="actions-cell">
+                    {s.active && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
+                      <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => handleLink(e, s)}
+                        title={s.mfaEnabled ? 'One-time link to set a new password (valid 24 hours)' : 'One-time link to set their password and finish setting up (valid 72 hours)'}>
+                        {s.mfaEnabled ? 'Reset link' : 'Invite link'}
+                      </button>
+                    )}
                     {s.mfaEnabled && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
                       <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => handleMfaReset(e, s)}>
                         Reset 2FA
@@ -3781,6 +3826,16 @@ function Staff() {
 
       )}
 
+      {linkShown && (
+        <div className="modal-backdrop" onMouseDown={() => setLinkShown(null)}>
+          <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+            <div className="modal-header"><h2>{linkShown.purpose === 'INVITE' ? 'Invite link' : 'Password reset link'}</h2></div>
+            <LinkBox name={linkShown.name} email={linkShown.email} url={linkShown.url} expiresAt={linkShown.expiresAt} purpose={linkShown.purpose} />
+            <p className="muted" style={{ fontSize: 13 }}>Making a new link cancels any earlier one for this person. {linkShown.purpose === 'RESET' ? 'Their current password keeps working until they use the link.' : ''}</p>
+            <div className="modal-footer"><div /><div className="modal-footer-right"><button type="button" className="btn btn-primary" onClick={() => setLinkShown(null)}>Done</button></div></div>
+          </div>
+        </div>
+      )}
       {editing && (
         <StaffModal
           staff={editing === 'new' ? null : editing}
@@ -4150,15 +4205,15 @@ function Settings() {
 
             <div className="settings-section-title">Password reset</div>
             <p className="muted" style={{ marginTop: -4, marginBottom: 12 }}>
-              Select staff members to reset their password. A new temporary password is generated
-              for each and shown below — pass it on to them so they can sign in and change it.
+              Select staff members who need a new password. Each gets a one-time reset link (valid 24 hours)
+              to send them, for example with <strong>Email via Outlook</strong>. Their current password keeps working until they use it.
             </p>
 
             {staffList.length === 0 ? (
               <div className="empty">No staff to reset.</div>
             ) : (
               <div className="checklist">
-                {staffList.map((s) => (
+                {staffList.filter((s) => s.id !== user?.id && s.active !== false && (s.role !== 'ADMIN' || user?.role === 'ADMIN')).map((s) => (
                   <div key={s.id} className="checklist-row">
                     <label className="checklist-label">
                       <input
@@ -4183,14 +4238,14 @@ function Settings() {
           {resetResults && resetResults.length > 0 && (
             <div style={{ marginTop: 16 }}>
               <div className="success-banner">
-                Password reset for {resetResults.length} staff member{resetResults.length === 1 ? '' : 's'}. Share these temporary passwords securely — they won't be shown again.
+                Reset links made for {resetResults.length} staff member{resetResults.length === 1 ? '' : 's'}. Send each person their own link. Each works once and expires in 24 hours.
               </div>
               <table className="table">
                 <thead>
                   <tr>
                     <th>Name</th>
                     <th>Email</th>
-                    <th>Temporary password</th>
+                    <th>Reset link</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -4198,7 +4253,7 @@ function Settings() {
                     <tr key={r.id}>
                       <td>{r.name}</td>
                       <td>{r.email}</td>
-                      <td><code>{r.tempPassword}</code></td>
+                      <td style={{ minWidth: 320 }}><LinkBox compact name={r.name} email={r.email} url={r.url} expiresAt={r.expiresAt} purpose="RESET" /></td>
                     </tr>
                   ))}
                 </tbody>
@@ -8958,6 +9013,65 @@ function FleetManagement() {
 }
 
 // Public, no-login vehicle daily inspection form (QR code in each vehicle).
+// Public page: set a password using a one-time invite or reset link.
+function SetPassword() {
+  const token = new URLSearchParams(window.location.search).get('token') || '';
+  const [info, setInfo] = useState(null);
+  const [error, setError] = useState('');
+  const [pw, setPw] = useState('');
+  const [pw2, setPw2] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    api.getAccountLink(token).then(setInfo).catch((e) => setError(e.message || 'This link has expired or has already been used.'));
+  }, []);
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    if (pw.length < 12) { setError('Your password must be at least 12 characters.'); return; }
+    if (pw !== pw2) { setError("The two passwords don't match."); return; }
+    setBusy(true);
+    try { await api.useAccountLink(token, pw); setDone(true); }
+    catch (err) { setError(err.message || 'Could not set your password.'); }
+    finally { setBusy(false); }
+  }
+  return (
+    <div className="login-page">
+      <form className="login-card" onSubmit={submit}>
+        <div className="login-brand">
+          <div className="brand-icon brand-icon-light"><span className="brand-icon-letter">D</span><span className="brand-icon-dot"></span></div>
+          DYNAMO
+        </div>
+        {done ? (
+          <>
+            <h1>Password set ✓</h1>
+            <p>You can now sign in with your email and new password.{info?.purpose === 'INVITE' ? ' You will then be asked to set up two-factor sign-in with an authenticator app on your phone.' : ''}</p>
+            <a className="btn btn-primary" href="/login">Go to sign in</a>
+          </>
+        ) : !info ? (
+          <>
+            <h1>Set your password</h1>
+            {error ? <div className="error-banner">{error}</div> : <p className="muted">Checking your link…</p>}
+          </>
+        ) : (
+          <>
+            <h1>{info.purpose === 'INVITE' ? 'Welcome to Dynamo' : 'Set a new password'}</h1>
+            <p className="muted" style={{ marginTop: 0 }}>{info.name} · {info.email}</p>
+            {error && <div className="error-banner">{error}</div>}
+            <input type="email" value={info.email} autoComplete="username" readOnly hidden />
+            <label>New password</label>
+            <PasswordInput value={pw} onChange={(e) => setPw(e.target.value)} autoComplete="new-password" required />
+            <label>Confirm new password</label>
+            <PasswordInput value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" required />
+            <small className="muted">At least 12 characters, not a common password, and not containing your email name.</small>
+            <button className="btn btn-primary" type="submit" disabled={busy} style={{ marginTop: 12 }}>{busy ? 'Saving…' : 'Set password'}</button>
+          </>
+        )}
+      </form>
+    </div>
+  );
+}
+
 function PublicVdi() {
   const [setup, setSetup] = useState(null);
   const [vehicleId, setVehicleId] = useState('');
@@ -9395,6 +9509,7 @@ function AppRoutes() {
       <Route path="/report" element={<PublicReport />} />
       <Route path="/vdi" element={<PublicVdi />} />
       <Route path="/drug-bag" element={<PublicDrugBag />} />
+      <Route path="/set-password" element={<SetPassword />} />
       <Route
         path="/*"
         element={

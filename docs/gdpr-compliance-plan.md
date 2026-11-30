@@ -11,6 +11,8 @@
 - **Security changes:** Show/Hide button on password boxes (sign-in, staff, settings); the controlled drugs witness password deliberately has none. Browsers are now told which box is the current vs new password. No new personal data.
 - **Test data cleared before go-live (14:02 UTC):** all incidents (13, with 147 history entries, 3 attachments and 9 photo files), vehicles (2, with checks and defects), drug bags, medication store, meetings and case notes. A snapshot was taken first (`backups/db-snapshot-2026-11-30T14-02-32-945Z.json`) and the action is in `gdpr_log` as TEST_DATA_CLEARED. Staff, settings, Datix, CD register and the data protection log were kept. The snapshots in `backups/` still contain the old test data: delete them once go-live is confirmed and newer backups exist.
 - **Section switches for managers (least-privilege access):** managers only reach the sidebar sections an admin switches on (new `users.menu_access`, default none), enforced on the server. Every change is logged in `gdpr_log` as MENU_ACCESS_CHANGED. Supports Art. 5(1)(f) and Art. 32 (access limited to need).
+- **Invite and reset links (no more temporary passwords):** new staff set their own password from a one-time link (invite 72 h, reset 24 h); only a SHA-256 hash of each link is stored (`account_links`), earlier links are cancelled when a new one is made, sessions end when a password is reset, and creation/use is logged in `gdpr_log`. Links are sent by the admin through Outlook/Teams (no new email provider). Housekeeping to add later: delete used/expired `account_links` rows after 30 days.
+- **Backups tab on `/gdpr`:** take backup now, list backups, restore test (temporary schema, live tables untouched; logged as RESTORE_TEST).
 - **Only one account (Darren) exists in Dynamo.** Add a second admin so a locked-out admin can be reset.
 - **Planned (not built):** full audit log of every view, change, export and sign-in (needs DPIA update), and "Sign in with Microsoft" via Entra ID (only name, email and Microsoft account ID would come from Microsoft). See SEED.md §9b.
 
@@ -122,6 +124,7 @@ Remaining clean-up:
 | `assets` | none (equipment details) | Module removed from the app 6 Nov; data kept |
 | `asset_issues` | name of person issued to, notes, issuing/returning manager | Module removed 6 Nov; data kept; still covered by export and anonymise |
 | `gdpr_log` | acting admin's name | Record of data protection actions |
+| `account_links` | which staff account a one-time invite/reset link belongs to, who made it, when (hash of the link only) | Added 30 Nov; deleted with the account |
 | Bucket `backups/` | full-database JSON snapshots (all tables above) | Added to the data map 30 Nov; keep only the latest few |
 
 ## 2. Organisational work still needed (can't be done in code)
