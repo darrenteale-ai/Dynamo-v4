@@ -109,7 +109,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.6) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.7) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -208,3 +208,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | **All US resources deleted** (17:53 UTC) after checks: live `dynamo-app` connects only to `postgres.railway.internal` (Amsterdam `Postgres`) and the EU bucket (network-flow and DNS logs); no code/screen references; old US app and DB had no traffic. Deleted: `Dynamo-v4` service (sfo, deployed from `main`), `Postgres-QGT-` service and volume `postgres-volume-6jb1` (5 GB), `Dynamo-Rota` volumes `dynamo-rota-volume` and `postgres-volume`. Live app confirmed healthy afterwards. Nothing deploys from `main` any more. | Claude for Darren |
 | 30 Nov 2026 | Custom domain `dynamo.medicalemergencysolutions.co.uk` added in Railway (waiting for GoDaddy DNS). Next: Entra redirect address for the new domain, then `PUBLIC_URL` and a redirect from the old address. | Claude for Darren |
 | 30 Nov 2026 | **Go-live security review.** Image library `sharp` updated 0.34.5 → 0.35.6 (3 high-severity known flaws; it processes photos from the public report form for PDFs). Removed start-up switches `SNAPSHOT_ON_BOOT` / `PURGE_SNAPSHOTS` (the latter would delete every backup) and the old frontend-from-variables fallback, so `DYNAMO_HTML_B64_*`, `FRONTEND_B64_*`, `FRONTEND_SHA256`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS` are no longer read. No secrets found in git history, project docs, logs or pages. | Claude for Darren |
+| 1 Dec 2026 | Fleet Management → Vehicles: new **Mileage** column (latest mileage from daily checks, with date). Guide v2.7. No new personal data. | Claude for Darren |

@@ -4647,6 +4647,8 @@ function serializeVehicle(row: any) {
     active: row.active,
     lastCheckAt: row.last_check_at ?? null,
     lastCheckDefects: row.last_check_defects ?? null,
+    lastMileage: row.last_mileage ?? null,
+    lastMileageAt: row.last_mileage_at ?? null,
     openDefects: row.open_defects !== undefined ? Number(row.open_defects) : 0,
   };
 }
@@ -4689,8 +4691,14 @@ async function listVehicles(includeArchived: boolean) {
     SELECT v.*,
       (SELECT MAX(c.created_at) FROM vdi_checks c WHERE c.vehicle_id = v.id) AS last_check_at,
       (SELECT c.defect_count FROM vdi_checks c WHERE c.vehicle_id = v.id ORDER BY c.created_at DESC LIMIT 1) AS last_check_defects,
-      (SELECT COUNT(*) FROM vehicle_defects d WHERE d.vehicle_id = v.id AND d.status = 'OPEN') AS open_defects
+      (SELECT COUNT(*) FROM vehicle_defects d WHERE d.vehicle_id = v.id AND d.status = 'OPEN') AS open_defects,
+      lm.mileage AS last_mileage, lm.created_at AS last_mileage_at
     FROM vehicles v
+    LEFT JOIN LATERAL (
+      SELECT c.mileage, c.created_at FROM vdi_checks c
+      WHERE c.vehicle_id = v.id AND c.mileage IS NOT NULL
+      ORDER BY c.created_at DESC LIMIT 1
+    ) lm ON TRUE
     WHERE ${includeArchived} OR v.active = TRUE
     ORDER BY v.active DESC, v.call_sign NULLS LAST, v.reg
   `;

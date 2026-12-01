@@ -9267,6 +9267,7 @@ function FleetManagement() {
                     <th>Vehicle</th>
                     <th>Status</th>
                     <th>Last daily check</th>
+                    <th>Mileage</th>
                     <th>Open defects</th>
                     {DUE_FIELDS.map((f) => <th key={f.key}>{f.label}</th>)}
                   </tr>
@@ -9283,6 +9284,14 @@ function FleetManagement() {
                       </td>
                       <td><span className={'badge ' + (VEHICLE_STATUS_BADGE[v.status] || 'badge-grey')}>{VEHICLE_STATUS_LABELS[v.status] || v.status}</span></td>
                       <td>{lastCheckLabel(v)}</td>
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {v.lastMileage != null ? (
+                          <>
+                            <div style={{ fontWeight: 600 }}>{Number(v.lastMileage).toLocaleString('en-GB')} miles</div>
+                            <div className="muted" style={{ fontSize: 12 }}>as of {new Date(v.lastMileageAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+                          </>
+                        ) : <span className="muted">Not recorded</span>}
+                      </td>
                       <td>{v.openDefects ? <span className="badge badge-red">{v.openDefects}</span> : <span className="muted">None</span>}</td>
                       {DUE_FIELDS.map((f) => <td key={f.key}><DueCell date={v[f.key]} status={v[f.status]} /></td>)}
                     </tr>
