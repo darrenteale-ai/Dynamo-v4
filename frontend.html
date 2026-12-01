@@ -663,6 +663,9 @@ const api = {
   listRemovedStaff: () => request('/staff', { params: { removed: 1 } }),
   restoreStaff: (id) => request(`/staff/${id}/restore`, { method: 'POST' }),
   resetStaffPasswords: (userIds, send) => request('/staff/reset-password', { method: 'POST', body: { userIds, send: !!send } }),
+  signinMonitor: (period) => request('/system/signins', { params: { period } }),
+  clearSecurity: () => request('/system/security/clear', { method: 'POST' }),
+  lockPassword: (id, send) => request(`/system/signins/${id}/lock-password`, { method: 'POST', body: { send: !!send } }),
   createStaffLink: (id, purpose, send) => request(`/staff/${id}/link`, { method: 'POST', body: { purpose, send: !!send } }),
   inviteAllStaff: () => request('/staff/invite-all', { method: 'POST' }),
   emailStatus: () => request('/email/status'),
@@ -4316,6 +4319,67 @@ function SystemHealth() {
           </div>
         ))}
       </div>
+      <SigninMonitor onChanged={load} />
+    </div>
+  );
+}
+
+// Failed sign-ins per person. "Right password, wrong code" means whoever tried
+// knew the password: if it wasn't the person, the password must be changed.
+function SigninMonitor({ onChanged }) {
+  const { user } = useAuth();
+  const [period, setPeriod] = useState('cleared');
+  const [d, setD] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [link, setLink] = useState(null);
+  const emailOn = useEmailEnabled();
+  function load() { api.signinMonitor(period).then(setD).catch((e) => setError(e.message || 'Could not load sign-ins')); }
+  useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); /* eslint-disable-next-line */ }, [period]);
+  async function clearDown() {
+    if (!window.confirm('Clear down failed sign-ins? The Security card will only count failures from now on. Nothing is deleted: every attempt stays in the Audit Log.')) return;
+    setBusy(true); setError('');
+    try { await api.clearSecurity(); setPeriod('cleared'); load(); onChanged && onChanged(); } catch (e) { setError(e.message || 'Failed'); } finally { setBusy(false); }
+  }
+  async function lock(p) {
+    if (!window.confirm(`Lock ${p.name}'s password?\n\nThey'll be signed out straight away and their current password will stop working. You'll get a one-time reset link to send them so they can choose a new password.${p.signedInSince ? '\n\nNote: they have signed in successfully since, so this may just have been them mistyping their code. Check with them first if unsure.' : ''}`)) return;
+    setBusy(true); setError('');
+    try { setLink(await api.lockPassword(p.userId, emailOn)); load(); onChanged && onChanged(); } catch (e) { setError(e.message || 'Failed'); } finally { setBusy(false); }
+  }
+  const rowStyle = { red: { background: '#fef2f2' }, amber: { background: '#fffbeb' }, green: {} };
+  return (
+    <div className="card" style={{ marginTop: 18, padding: 16 }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+        <div><strong>Sign-in monitor</strong><div className="muted" style={{ fontSize: 13 }}>Failed sign-ins by person{d?.clearedAt ? ` · last cleared ${new Date(d.clearedAt).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}${d.clearedBy ? ` by ${d.clearedBy}` : ''}` : ''}</div></div>
+        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <select value={period} onChange={(e) => setPeriod(e.target.value)} style={{ maxWidth: 220 }}>
+            <option value="cleared">Since last cleared (up to 7 days)</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="90">Last 90 days</option>
+          </select>
+          <button type="button" className="btn btn-ghost" onClick={clearDown} disabled={busy}>Clear failed sign-ins</button>
+        </div>
+      </div>
+      {error && <div className="error-banner" style={{ marginTop: 10 }}>{error}</div>}
+      {link && <div style={{ marginTop: 10 }}><LinkBox {...link} emailed={link.emailed} /><button type="button" className="btn btn-ghost btn-sm" style={{ marginTop: 6 }} onClick={() => setLink(null)}>Done</button></div>}
+      <div className="muted" style={{ fontSize: 13, margin: '10px 0' }}>
+        <strong>Right password, wrong code</strong> means whoever tried knew the password (Dynamo only asks for the two-factor code after the password is accepted). If it wasn't the person themselves, their password is known to someone else: click <strong>Lock password</strong> and send them the reset link. People who sign in with Microsoft have their two-factor checked by Microsoft, so those failures show under Microsoft.
+      </div>
+      {!d ? <div className="muted">Loading…</div> : d.people.length === 0 ? <div className="empty">No failed sign-ins in this period.</div> : (
+        <div style={{ overflowX: 'auto' }}><table className="table">
+          <thead><tr><th>Person</th><th>Wrong password</th><th>Right password, wrong code</th><th>Microsoft</th><th>Last failure</th><th>Signed in since?</th><th>From (IP)</th><th></th></tr></thead>
+          <tbody><Paged items={d.people} table>{(pageItems) => pageItems.map((p) => (
+            <tr key={p.key} style={rowStyle[p.level]}>
+              <td><strong>{p.name}</strong>{p.email && p.email !== p.name ? <div className="muted" style={{ fontSize: 12 }}>{p.email}</div> : null}{!p.knownAccount && <div className="muted" style={{ fontSize: 12 }}>No Dynamo account with this email</div>}</td>
+              <td>{p.wrongPassword}{p.wrongPassword > 3 && <span className="badge badge-amber" style={{ marginLeft: 6 }}>over 3</span>}{p.lockouts ? <div className="muted" style={{ fontSize: 12 }}>locked out {p.lockouts}×</div> : null}</td>
+              <td>{p.wrongCode ? <span className={'badge ' + (p.wrongCode >= 3 ? 'badge-red' : 'badge-amber')}>{p.wrongCode}× — password may be known</span> : '0'}</td>
+              <td>{p.microsoft || '0'}</td>
+              <td style={{ whiteSpace: 'nowrap' }}>{new Date(p.lastFailure).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</td>
+              <td>{p.knownAccount ? (p.signedInSince ? 'Yes' : 'No') : '—'}</td>
+              <td className="muted" style={{ fontSize: 12 }}>{p.ips.join(', ') || '—'}</td>
+              <td style={{ textAlign: 'right' }}>{p.knownAccount && p.userId !== user?.id && (p.wrongCode > 0 || p.wrongPassword > 3) && <button type="button" className="btn btn-danger btn-sm" disabled={busy} onClick={() => lock(p)}>Lock password</button>}</td>
+            </tr>
+          ))}</Paged></tbody>
+        </table></div>
+      )}
     </div>
   );
 }

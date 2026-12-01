@@ -387,6 +387,55 @@ async function backupStatus() {
   if (!reasons.length) reasons.push(`Last backup ${ago(lastOk.started_at)}; restore test passed ${ago(lastTest.started_at)}`);
   return { light, reasons, lastOk, lastTest, settings };
 }
+// ---- Sign-in monitor ----
+// Groups failed sign-ins per person. Kinds:
+//  PASSWORD  wrong password (or account locked after too many);
+//  CODE      the password was RIGHT but the two-factor code was wrong. Dynamo only
+//            asks for the code after the password is accepted, so this means
+//            whoever tried knew the password: if it wasn't the person, the
+//            password is compromised and must be changed;
+//  MICROSOFT a Microsoft sign-in that was refused.
+async function securityClearedAt(): Promise<{ at: Date | null; by: string | null }> {
+  const [r] = await sql`SELECT security_cleared_at, security_cleared_by FROM app_settings WHERE id = 1`;
+  return { at: r?.security_cleared_at ? new Date(r.security_cleared_at) : null, by: r?.security_cleared_by || null };
+}
+async function signinMonitor(since: Date) {
+  const rows = (await sql`
+    SELECT a.actor_id, a.actor_name, a.path, a.status, a.details, a.ip, a.at, u.name AS user_name, u.email AS user_email, u.role AS user_role
+    FROM audit_log a LEFT JOIN users u ON u.id = a.actor_id
+    WHERE a.action = 'SIGN_IN_FAILED' AND a.at >= ${since}
+    ORDER BY a.at DESC LIMIT 20000
+  `) as any[];
+  const people = new Map<string, any>();
+  for (const r of rows) {
+    if (r.path === "/api/auth/mfa/verify" && String(r.details || "").startsWith(MFA_EXPIRED_MSG)) continue; // timed out, not a wrong code
+    const key = r.actor_id ? `u${r.actor_id}` : `e${String(r.actor_name || "unknown").toLowerCase()}`;
+    let p = people.get(key);
+    if (!p) {
+      const attempted = String(r.actor_name || "").match(/^\(attempted: (.*)\)$/)?.[1] || null;
+      p = { key, userId: r.actor_id, name: r.user_name || attempted || r.actor_name || "Unknown", email: r.user_email || attempted, role: r.user_role || null,
+        knownAccount: !!r.actor_id, wrongPassword: 0, wrongCode: 0, microsoft: 0, lockouts: 0, lastFailure: r.at, firstFailure: r.at, ips: new Set<string>() };
+      people.set(key, p);
+    }
+    if (r.path === "/api/auth/mfa/verify" || r.path === "/api/auth/mfa/enable") p.wrongCode++;
+    else if (String(r.path || "").startsWith("/api/auth/microsoft")) p.microsoft++;
+    else p.wrongPassword++;
+    if (r.status === 429) p.lockouts++;
+    if (r.ip) p.ips.add(r.ip);
+    p.firstFailure = r.at;
+  }
+  const list = [...people.values()];
+  // Last successful sign-in for each known account (was it them after all?).
+  const ids = list.filter((p) => p.userId).map((p) => p.userId);
+  const succ = ids.length ? ((await sql`SELECT actor_id, MAX(at) AS at FROM audit_log WHERE action = 'SIGN_IN' AND actor_id = ANY(${ids}) GROUP BY actor_id`) as any[]) : [];
+  const succMap = new Map(succ.map((x) => [x.actor_id, x.at]));
+  return list.map((p) => {
+    const lastSuccess = succMap.get(p.userId) || null;
+    const level = p.wrongCode >= 3 ? "red" : p.wrongCode > 0 || p.wrongPassword > 3 ? "amber" : "green";
+    return { ...p, ips: [...p.ips].slice(0, 6), lastSuccess, signedInSince: !!(lastSuccess && new Date(lastSuccess) > new Date(p.lastFailure)), level, total: p.wrongPassword + p.wrongCode + p.microsoft };
+  }).sort((a, b) => ({ red: 0, amber: 1, green: 2 } as any)[a.level] - ({ red: 0, amber: 1, green: 2 } as any)[b.level] || b.total - a.total);
+}
+
 async function systemHealth() {
   const checks: { key: string; title: string; light: Light; summary: string; detail?: string[] }[] = [];
   const up = Math.round((Date.now() - SERVER_STARTED_AT.getTime()) / 60000);
@@ -412,15 +461,28 @@ async function systemHealth() {
   const newest = list[0];
   checks.push({ key: "backups", title: "Backups", light: b.light, summary: b.reasons[0], detail: [...b.reasons.slice(1), `${list.length} backups kept (${b.settings.keepDays} days)`, newest ? `Newest backup ${(newest.size / 1048576).toFixed(1)} MB` : "No backups"].concat(newest && newest.size > 50 * 1048576 ? ["Backups are getting large (over 50 MB): ask Claude to review"] : []) });
   // Security
-  const [{ failed }] = await sql`SELECT COUNT(*)::int AS failed FROM audit_log WHERE action = 'SIGN_IN_FAILED' AND at > now() - interval '24 hours'`;
-  const [{ refused }] = await sql`SELECT COUNT(*)::int AS refused FROM audit_log WHERE action = 'REFUSED' AND at > now() - interval '24 hours'`;
+  // Counted since the later of the last "clear down" and 7 days ago.
+  const cleared = await securityClearedAt();
+  const weekAgo = new Date(Date.now() - 7 * 86400000);
+  const secSince = cleared.at && cleared.at > weekAgo ? cleared.at : weekAgo;
+  const mon = await signinMonitor(secSince);
+  const failed = mon.reduce((n, p) => n + p.total, 0);
+  const codePeople = mon.filter((p) => p.wrongCode > 0);
+  const passwordPeople = mon.filter((p) => p.wrongPassword > 3);
+  const [{ refused }] = await sql`SELECT COUNT(*)::int AS refused FROM audit_log WHERE action = 'REFUSED' AND at >= ${secSince}`;
   const noMfa = (await sql`SELECT name FROM users WHERE active AND removed_at IS NULL AND totp_enabled_at IS NULL AND ms_oid IS NULL`) as any[];
   const admins = (await sql`SELECT COUNT(*)::int AS n FROM users WHERE role = 'ADMIN' AND active AND removed_at IS NULL`) as any[];
-  const secLights: Light[] = [failed > 50 ? "red" : failed > 10 ? "amber" : "green", noMfa.length ? "amber" : "green", admins[0].n < 2 ? "amber" : "green"];
-  checks.push({ key: "security", title: "Security", light: worst(secLights), summary: `${failed} failed sign-ins and ${refused} refused requests in 24 hours`, detail: [
+  const secLights: Light[] = [
+    codePeople.some((p) => p.wrongCode >= 3) || failed > 50 ? "red" : codePeople.length || passwordPeople.length ? "amber" : "green",
+    noMfa.length ? "amber" : "green", admins[0].n < 2 ? "amber" : "green",
+  ];
+  const sinceLabel = cleared.at && cleared.at > weekAgo ? `since cleared ${cleared.at.toLocaleString("en-GB", { timeZone: "Europe/London", dateStyle: "short", timeStyle: "short" })}` : "in the last 7 days";
+  checks.push({ key: "security", title: "Security", light: worst(secLights), summary: `${failed} failed sign-in${failed === 1 ? "" : "s"} and ${refused} refused request${refused === 1 ? "" : "s"} ${sinceLabel}`, detail: [
+    ...codePeople.map((p) => `Right password, wrong two-factor code: ${p.name} (${p.wrongCode}×)${p.signedInSince ? ", signed in successfully since" : ""}. If it wasn't them, their password is known to someone else: change it`),
+    ...passwordPeople.map((p) => `More than 3 wrong passwords: ${p.name} (${p.wrongPassword}×)`),
     noMfa.length ? `Not set up yet (no two-factor and no Microsoft sign-in): ${noMfa.map((u) => u.name).join(", ")}` : "Everyone has two-factor or Microsoft sign-in",
     admins[0].n < 2 ? "Only one admin: add a second admin as a backup" : `${admins[0].n} admins`,
-    "Amber above 10 failed sign-ins a day, red above 50: check the Audit Log",
+    "Amber: one person with more than 3 wrong passwords, or any right-password-wrong-code. Red: 3+ wrong codes for one person, or over 50 failures. See the sign-in monitor below",
   ] });
   // Sign-in
   checks.push({ key: "signin", title: "Microsoft sign-in", light: MS_ENABLED ? "green" : "amber", summary: MS_ENABLED ? "Set up (Entra ID, MFA by Conditional Access)" : "Not set up", detail: MS_ENABLED ? ["Client secret expires about Nov 2028: renew before then (date in MyGlue)"] : [] });
@@ -1658,6 +1720,10 @@ async function ensureSchema() {
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS retention_med_months INTEGER`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS retention_datix_months INTEGER`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS retention_applicant_months INTEGER`;
+  // Security card "clear down" point: failed sign-ins before this aren't counted
+  // on System Health (the audit log itself is never changed).
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS security_cleared_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS security_cleared_by TEXT`;
   await sql`ALTER TABLE drug_bag_movements ADD COLUMN IF NOT EXISTS anonymised_at TIMESTAMPTZ`;
   // Accountability record (Art. 5(2)) of every subject-access export,
   // anonymisation and retention run. Holds no personal data beyond the
@@ -3579,6 +3645,9 @@ async function auditRequest(req: Request, reqCopy: Request | null, res: Response
     if (out?.user) who = out.user;
     if (!who?.name && who?.id) { const [u] = await sql`SELECT id, name, role FROM users WHERE id = ${who.id}`; if (u) who = u; }
     const email = typeof body.email === "string" ? body.email.trim().toLowerCase().slice(0, 200) : null;
+    // A wrong password for a real account is recorded against that account,
+    // so failed sign-ins can be monitored per person.
+    if (!who?.id && email) { const [u] = await sql`SELECT id, name, role FROM users WHERE lower(email) = ${email}`; if (u) who = u; }
     const ok = status === 200 && !!out?.token;
     const stepOk = status === 200 && (out?.mfaRequired || out?.mfaSetupRequired);
     if (stepOk) return; // password right, waiting for the code: logged at the next step
@@ -8914,6 +8983,36 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (!auth) return json({ error: "Unauthorized" }, 401);
       if (!isAdmin(auth)) return json({ error: "Backups and system health are for admins only." }, 403);
       if (path === "/api/system/health" && method === "GET") return json(await systemHealth());
+      // Sign-in monitor: failed sign-ins per person for a period.
+      if (path === "/api/system/signins" && method === "GET") {
+        const cleared = await securityClearedAt();
+        const period = url.searchParams.get("period") || "cleared";
+        const days = period === "1" ? 1 : period === "30" ? 30 : period === "90" ? 90 : 7;
+        let since = new Date(Date.now() - days * 86400000);
+        if (period === "cleared") { const weekAgo = new Date(Date.now() - 7 * 86400000); since = cleared.at && cleared.at > weekAgo ? cleared.at : weekAgo; }
+        return json({ since, clearedAt: cleared.at, clearedBy: cleared.by, people: await signinMonitor(since) });
+      }
+      if (path === "/api/system/security/clear" && method === "POST") {
+        await sql`UPDATE app_settings SET security_cleared_at = now(), security_cleared_by = ${auth.name} WHERE id = 1`;
+        await logGdpr(auth, "SECURITY_CLEARED", "Failed sign-ins cleared down on System Health (the audit log keeps every attempt)");
+        return json({ ok: true });
+      }
+      // Compromised password: lock it (sign them out, old password stops working) and make a reset link.
+      const lockMatch = path.match(/^\/api\/system\/signins\/(\d+)\/lock-password$/);
+      if (lockMatch && method === "POST") {
+        const uid = Number(lockMatch[1]);
+        if (uid === auth.sub) return json({ error: "Use Settings → Change password to change your own password." }, 400);
+        const [t] = await sql`SELECT id, name, email, active, removed_at FROM users WHERE id = ${uid}`;
+        if (!t || t.removed_at) return json({ error: "Account not found" }, 404);
+        if (!t.active) return json({ error: "This account is inactive." }, 400);
+        const randomHash = await bcrypt.hash(crypto.randomUUID() + crypto.randomUUID(), 10);
+        await sql`UPDATE users SET password_hash = ${randomHash}, tokens_valid_after = now() WHERE id = ${uid}`;
+        const link = await createAccountLink(uid, "RESET", auth, publicOrigin(req));
+        const body = await req.json().catch(() => ({}));
+        const emailed = body?.send && mailProvider() ? await emailAccountLink(t, link, auth, publicOrigin(req)) : undefined;
+        await logGdpr(auth, "PASSWORD_LOCKED", `Password locked for staff account #${uid} (possible compromise seen in the sign-in monitor); signed out and reset link made`);
+        return json({ id: t.id, name: t.name, email: t.email, ...link, emailed });
+      }
       if (path === "/api/backups" && method === "GET") {
         const jobs = await sql`SELECT * FROM backup_jobs ORDER BY started_at DESC LIMIT 200`;
         const status = await backupStatus();
