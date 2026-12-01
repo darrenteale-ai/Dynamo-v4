@@ -16,7 +16,7 @@
 | **Postgres** | Database | Amsterdam (EU) | Dynamo's database. Volume `postgres-volume` (500 MB). | Online | ✅ Live |
 | **dynamo-documents-eu** | File bucket | Amsterdam (EU) | Photos and files. `datix/` = Datix documents, `incidents/` = incident photos. | Active | ✅ Live |
 
-**Custom domain** `dynamo.medicalemergencysolutions.co.uk` added to `dynamo-app` on 30 Nov 2026, waiting for the GoDaddy DNS records (CNAME `dynamo` → `v7us3i97.up.railway.app`, TXT `_railway-verify.dynamo`). Not set up in Railway: private networking, tracing, observability dashboard, monitors/alerts, volume backups (Hobby plan allows none). **Dynamo now does its own daily database backups** (Admin → Backups) and has its own System Health dashboard; see `docs/railway-api-and-backups.md`. Database volume: about 0.12 GB used of 500 MB (30 Nov 2026).
+**Custom domain** `dynamo.medicalemergencysolutions.co.uk` **live since 1 Dec 2026** (verified, certificate valid; CNAME `dynamo` → `v7us3i97.up.railway.app` in GoDaddy). Microsoft sign-in works on it (second Entra redirect address added by Total Group). The old `dynamo-app-production.up.railway.app` still works too; switch-over (`PUBLIC_URL` + forward from the old address) is on hold until Darren says go. Not set up in Railway: private networking, tracing, observability dashboard, monitors/alerts, volume backups (Hobby plan allows none). **Dynamo now does its own daily database backups** (Admin → Backups) and has its own System Health dashboard; see `docs/railway-api-and-backups.md`. Database volume: about 0.12 GB used of 500 MB (30 Nov 2026).
 
 ### Project: Dynamo-Rota (production environment)
 
