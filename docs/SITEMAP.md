@@ -111,7 +111,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v3.2; the **?** button at the top of every signed-in page and on `/gdpr` opens it at that page's section) | `/guide` | Everyone, linked from Settings |
+| User guide (v3.3; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -216,3 +216,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 1 Dec 2026 | **? help button** in the top bar of every signed-in page (and on `/gdpr`): opens `/guide#<section>` for the current page in one reusable tab (`HELP_TOPICS` in `frontend.html`; keep in step with guide section ids). Guide highlights the section it opens at. **Fixed:** `/guide` had been returning an error since the 30 Nov security change (the guide-loading lines were removed by mistake); restored. Guide v3.0. | Claude for Darren |
 | 1 Dec 2026 | Audit Log: 50 entries per page with a page selector (First / Previous / numbers / Next / Last) instead of "Load more". Uses the existing `limit`/`offset` on `/api/audit`. Guide v3.1. Privacy contact email and address set in Railway (`PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_LAST_UPDATED`); retention periods entered by Darren on `/gdpr`. | Claude for Darren |
 | 1 Dec 2026 | **50 lines per page on every long list** (21 lists: incidents, actions, safety alerts, case notes, meetings, drug bags in/out and movements, medication stock and movements, CD register entries, Datix documents, trusts and history, staff and removed staff, vehicles, checks, defects, backups and backup tasks), using shared `Paged` + `Pager` components in `frontend.html` (pages on screen; lists still load in full). Audit Log pages on the server. New lists should use `<Paged>`. Guide v3.2. | Claude for Darren |
+| 1 Dec 2026 | **? help is now a hover pop-up** (no new tab): `HelpButton` fetches `/guide` once, cuts out the section for the current page (heading to the next heading of the same level), strips scripts/handlers and turns in-guide links into text, and shows it in a scrollable pop-up (hover, focus or tap; Esc/click outside closes). Same on `/gdpr` (plain script). "Full user guide" link kept in the pop-up footer. Guide v3.3. | Claude for Darren |

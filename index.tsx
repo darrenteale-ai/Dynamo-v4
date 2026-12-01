@@ -3504,7 +3504,7 @@ function injectPrivacyLink(html: string) {
 
 const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="robots" content="noindex"/><title>Data protection tools</title><style>${PAGE_STYLE}</style></head><body><main>
-<h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px">Data protection tools <a href="/guide#sec-data-protection-admins" target="dynamo-guide" rel="noopener" title="Help: Data protection (opens the user guide)" aria-label="Help for this page: Data protection" style="width:34px;height:34px;border-radius:50%;border:1px solid #d1d5db;display:inline-flex;align-items:center;justify-content:center;font-size:17px;text-decoration:none;color:#0b1f3a;flex-shrink:0">?</a></h1>
+<h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px">Data protection tools <span id="helpWrap" style="position:relative;display:inline-flex;font-size:14px;font-weight:400;line-height:1.5"><button type="button" id="helpBtn" aria-expanded="false" aria-label="Help for this page: Data protection" style="width:34px;height:34px;border-radius:50%;border:1px solid #d1d5db;background:#fff;color:#0b1f3a;font-size:17px;font-weight:700;cursor:pointer;padding:0">?</button><div id="helpPop" role="dialog" aria-label="Help: Data protection" hidden style="position:absolute;top:42px;right:0;width:min(480px,90vw);max-height:70vh;overflow-y:auto;background:#fff;color:#1d1d1b;border:1px solid #e2e1dc;border-radius:12px;box-shadow:0 12px 32px rgba(15,23,42,.18);padding:12px 16px;z-index:50;text-align:left"></div></span></h1>
 <p class="muted">Admins only. Every action here is recorded in the data protection log. <a href="/privacy" target="_blank">View privacy notice</a> · <a href="/">Back to Dynamo</a></p>
 
 <div id="login" class="card">
@@ -3581,6 +3581,30 @@ const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="
 </div>
 </main>
 <script>
+(function () {
+  var wrap = document.getElementById("helpWrap"), btn = document.getElementById("helpBtn"), pop = document.getElementById("helpPop"), loaded = false, t;
+  function fill() {
+    if (loaded) return; loaded = true; pop.textContent = "Loading help…";
+    fetch("/guide").then(function (r) { return r.text(); }).then(function (txt) {
+      var doc = new DOMParser().parseFromString(txt, "text/html"), h = doc.getElementById("sec-data-protection-admins");
+      if (!h) { pop.textContent = "Help not found."; return; }
+      var lvl = +h.tagName.slice(1), box = doc.createElement("div"); box.appendChild(h.cloneNode(true));
+      for (var x = h.nextElementSibling; x; x = x.nextElementSibling) { var m = /^H([1-6])$/.exec(x.tagName); if (m && +m[1] <= lvl) break; if (x.tagName !== "SCRIPT" && !(x.classList && x.classList.contains("top"))) box.appendChild(x.cloneNode(true)); }
+      box.querySelectorAll("script,style,iframe,form").forEach(function (e) { e.remove(); });
+      box.querySelectorAll("a").forEach(function (a) { var s = doc.createElement("span"); s.innerHTML = a.innerHTML; a.replaceWith(s); });
+      box.querySelectorAll("*").forEach(function (e) { Array.prototype.slice.call(e.attributes).forEach(function (at) { if (/^on/i.test(at.name) || at.name === "id") e.removeAttribute(at.name); }); });
+      var h2 = box.firstElementChild; if (h2) { h2.style.fontSize = "16px"; h2.style.margin = "2px 0 8px"; h2.style.border = "0"; h2.style.padding = "0"; }
+      pop.innerHTML = '<div style="font-size:11px;font-weight:700;letter-spacing:.8px;text-transform:uppercase;color:#5f5f5a">Help · Data protection</div>' + box.innerHTML + '<div style="border-top:1px solid #e2e1dc;margin-top:8px;padding-top:6px;font-size:12px"><a href="/guide#sec-data-protection-admins" target="dynamo-guide" rel="noopener">Full user guide</a></div>';
+    }).catch(function () { loaded = false; pop.textContent = "The help couldn't be loaded."; });
+  }
+  function show() { clearTimeout(t); t = setTimeout(function () { fill(); pop.hidden = false; btn.setAttribute("aria-expanded", "true"); }, 120); }
+  function hide() { clearTimeout(t); t = setTimeout(function () { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); }, 300); }
+  wrap.addEventListener("mouseenter", show); wrap.addEventListener("mouseleave", hide); btn.addEventListener("focus", show);
+  btn.addEventListener("click", function () { clearTimeout(t); fill(); pop.hidden = !pop.hidden; btn.setAttribute("aria-expanded", String(!pop.hidden)); });
+  document.addEventListener("keydown", function (e) { if (e.key === "Escape") { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); } });
+  document.addEventListener("mousedown", function (e) { if (!wrap.contains(e.target)) { pop.hidden = true; btn.setAttribute("aria-expanded", "false"); } });
+})();
+
 let token = null;
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
