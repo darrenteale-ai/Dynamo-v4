@@ -59,17 +59,17 @@ flowchart TD
   S4 --> S4a[Datix Dashboard] & S4b[Datix Documents]
   S5 --> S5a[Fleet Management]
   S6 --> S6a[Staff] & S6b[Case Notes]
-  D --> S9[Policy Centre]
+  D --> S9[Policy Centre] & S10[Compliance Centre] & S11[Recruitment Centre]
   S7 --> S7a[Settings] --> G[/guide/]
   D --> S8[Admin, admins only]
   S8 --> S8a[System Health] & S8b[Backups] & S8c[Audit Log]
-  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/]
+  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/] & Q4[/apply/]
   P --> P1[/privacy/] & P2[/gdpr admins/]
 ```
 
 ### Signed-in screens (managers and admins, two-factor required)
 
-**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet or Medication). "Who sees it" below means admins, plus managers with that section switched on.
+**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`, `compliance`, `recruitment`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet or Medication). "Who sees it" below means admins, plus managers with that section switched on.
 
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
@@ -88,6 +88,8 @@ flowchart TD
 | FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects |
 | RESOURCES | Staff (+ Removed staff tab) | `/staff` | Managers, admins (only admins manage admin accounts) | users |
 | | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
+| COMPLIANCE CENTRE | Compliance Centre | `/compliance` (tabs: Matrix, Needs attention, Documents and training list (admins)) | Managers, admins; DBS details/files only for HR access (max 4) | compliance_types, compliance_records, compliance_exemptions, compliance_events; files in bucket `compliance/` |
+| RECRUITMENT CENTRE | Recruitment Centre | `/recruitment` (tabs: Applicants, Vacancies, Application form) | Managers, admins; CVs and DBS checks only for HR access | vacancies, candidates, candidate_checks, candidate_events; files in bucket `recruitment/` |
 | POLICY CENTRE | Policy Centre | `/policies` | Managers, admins (approve / reject / archive / review date: admins only, never their own upload) | policies, policy_versions, policy_events, incident_policies; files in bucket `policies/` |
 | ACCOUNT | Settings | `/settings` | Everyone signed in | app_settings, own two-factor and recovery codes |
 | ADMIN | System Health | `/system` | Admins only | live checks (app, database size, file store, backups, security, sign-in, jobs, settings) |
@@ -104,6 +106,7 @@ Any unknown address sends you to the Dashboard.
 | Daily vehicle check | `/vdi` (`?reg=AB12CDE` pre-selects) | Vehicle daily inspection and defects | `/fleet/qr` |
 | Drug bag | `/drug-bag` | Sign a drug bag out or in | `/medication/qr` |
 | Incident QR print page | `/report/qr` (image `/report/qr.svg`) | Printable incident-report QR: A4 poster or 9 stickers. Holds only the public form address, no sign-in needed. | Incident Reporting → Show QR code → Print QR code |
+| Job application form | `/apply` (`?job=<id>` pre-selects a vacancy; QR image `/apply/qr.svg`) | Candidates apply for open public vacancies or generally; optional CV; privacy consent; spam trap; 10 per hour per connection | Recruitment Centre → Application form tab |
 | Set password | `/set-password?token=…` | Staff set their own password from a one-time invite (72 h) or reset (24 h) link | — |
 
 ### Other pages
@@ -113,7 +116,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v3.6; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v3.7; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -128,6 +131,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/auth/config`, `/api/auth/microsoft/start`, `/callback`, `/exchange` | Sign in with Microsoft (Entra ID, MES tenant only; redirect `https://dynamo-app-production.up.railway.app/api/auth/microsoft/callback`) |
 | `/api/incidents*`, `/api/actions`, `/api/safety-alerts` | Safety & Compliance (`/api/incidents/changes`: background change marker polled every 20 s by the open incident list; not audited) |
 | `/api/meetings` | Managers' Meetings |
+| `/api/compliance/*` | Compliance Centre |
+| `/api/recruitment/*` | Recruitment Centre |
 | `/api/policies*`, `/api/policy-versions/*` | Policy Centre (`/api/policies/incident-links` also needs Safety & Compliance) |
 | `/api/medication/*`, `/api/med-store/*`, `/api/cd/*` | Medication |
 | `/api/datix/*` | Datix |
@@ -141,7 +146,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/email/status`, `/settings`, `/test`, `/digest-now` | Settings → Emails from Dynamo (status for managers; changes admins only) |
 | `/api/staff/invite-all` | Staff page: email invites to everyone not set up (admins only) |
 | `/api/backups`, `/run`, `/test`, `/restore`, `/settings`, `/purge`, `/download`, `/upload` | Backups page (admins only) |
-| `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*` | Crew QR pages (no login) |
+| `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*`, `/api/public/vacancies`, `/api/public/apply` | Crew QR pages and the job application form (no login) |
 | `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
 | `/api/cron/sweep`, `/api/digest/run` | Deadline sweep, weekly digest (need `DIGEST_SECRET`) |
 | `/api/assets*` | **Leftover code.** Company Assets was removed on 6 Nov; this code is still in `index.tsx` but not connected. Safe to delete in a future tidy-up. |
@@ -151,7 +156,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Store | Location | Contents |
 |---|---|---|
 | Postgres (Railway) | Amsterdam | All tables listed in SEED.md section 8, including unused `assets` and `asset_issues` |
-| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `policies/` (policy documents, every version kept), `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
+| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `policies/` (policy documents, every version kept), `compliance/` (staff document and certificate copies), `recruitment/` (CVs and pre-employment check copies; deleted with the applicant), `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
 | Old US stores | — | **None left.** US bucket deleted 30 Nov; old US app, US database (Postgres-QGT-) and its volume, and both Dynamo-Rota volumes deleted 30 Nov 17:53 UTC. |
 
 ## 5. Access register (who can get into what)
@@ -169,6 +174,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Microsoft 365 tenant (MES) | | Darren / directors | ? | ? | ? | |
 | Dynamo admin accounts | Everything in Dynamo, admin accounts, GDPR tools | See Staff page in Dynamo | Admin | Each person (own password + authenticator) | Yes, enforced | |
 | Dynamo Datix access (max 4) | Datix documents | Two directors, Darren, Clinical Team Manager | Datix | n/a (permission on account) | Yes, enforced | |
+| Dynamo HR access (max 4) | DBS details and copies, applicants' CVs | Darren (first holder); granted by an admin with HR access | HR | n/a (permission on account) | Yes, enforced | |
 | Domain / DNS (if a custom domain is added) | Web address | | | | | |
 | Dynamo mailbox in Microsoft 365 (`MAIL_FROM`, to be created by Total Group) | Emails sent by Dynamo; the Entra app "Dynamo" may send from this mailbox only | Total Group (mailbox admin); Dynamo app (send only) | Application Mail.Send, scoped to that mailbox | Total Group | n/a (shared mailbox, no sign-in) | |
 
@@ -223,3 +229,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 1 Dec 2026 | Incident list **updates itself**: polls new `GET /api/incidents/changes` (incident count + newest incident id + newest incident history id; no personal data; skipped by the audit log) every 20 s while the tab is visible and on returning to the tab, and reloads the list only when the marker changes. Guide v3.4. | Claude for Darren |
 | 1 Dec 2026 | Guide review (v3.5): "New in December 2026" box; Dynamo's address in Signing in; forgotten-password FAQ now says reset link (no temporary passwords); how to reach `/gdpr`; what each amber System Health card means; Teams meetings tip. | Claude for Darren |
 | 1 Dec 2026 | **Policy Centre** (new sidebar section and section switch `policies`; managers only for now, staff later). Policies with versioned PDF/Word documents (bucket `policies/`), admin approval before publishing (uploader can't approve own version), review dates (default 12 months; overdue/due-soon on the page, Dashboard, System Health card and weekly summary; "Reviewed — no changes"), links to incidents ("Related policies" on the incident page), archive/restore, full history. New tables `policies`, `policy_versions`, `policy_events`, `incident_policies` (added to backups and restore), in subject access exports, policy history anonymised with the person. **Also fixed:** a start-up clean-up left from the old rota app dropped any table called `policies` on every start; removed (it would have wiped the Policy Centre on each deploy). Privacy notice updated. Guide v3.6. | Claude for Darren |
+| 1 Dec 2026 | **Compliance Centre** (section `compliance`): documents (DBS, registration, driving licence, right to work, photo ID) and mandatory training per Dynamo user, with validity periods, expiry, due-soon/expired/missing, verify (not own), not-applicable with reason, earlier records, admin-editable list; System Health card, Dashboard panel, weekly summary. **Recruitment Centre** (section `recruitment`): vacancies, applicants with stages, notes/history, 8 pre-employment checks (can't hire until all Done/Not needed), handover of checks to Compliance for people with a Dynamo account; public **/apply** form with QR. **HR access** (`users.hr_access`, max 4, granted by an admin with HR access; logged): DBS details/files and CVs. New tables `compliance_*`, `vacancies`, `candidates`, `candidate_checks`, `candidate_events` (backups/restore, exports, anonymise: applicants by email deleted, staff compliance records deleted with the account). New retention setting "Unsuccessful job applicants" (`retention_applicant_months`). **Also fixed:** the start-up clean-up dropped a table named `compliance_records` on every start (removed); pop-up windows no longer squash tables to zero height in tall windows. Privacy notice updated. Guide v3.7. | Claude for Darren |

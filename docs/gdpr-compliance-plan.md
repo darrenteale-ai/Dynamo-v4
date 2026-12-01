@@ -4,6 +4,7 @@
 
 ## Update — 1 December 2026
 
+- **Compliance Centre and Recruitment Centre (managers/admins with the section).** New personal data: **job applicants** (name, contact details, town, right-to-work declaration, licence, registration, experience, optional CV, interview time, notes, pre-employment check results incl. **DBS = criminal offence data, UK GDPR Art. 10**) and **staff compliance records** (DBS, registration, licence, right to work, ID, training, with copies). Safeguards: DBS details/copies and CVs only for up to 4 people with **HR access** (granted by an admin with HR access, logged in `gdpr_log`); application form doesn't ask about health or convictions; consent/acknowledgement of the privacy notice recorded; spam trap and rate limit on `/apply`. Retention: new setting "Unsuccessful job applicants" (deleted with files; 6 months usual); staff compliance records deleted when the account is anonymised (leavers period). In subject access exports (`jobApplications`, `complianceRecords`; DBS/CV only for HR-access admins) and anonymise (applicant by email → deleted). Files in EU bucket (`compliance/`, `recruitment/`). Privacy notice updated (Art. 6(1)(b)/(c), Art. 10 with DPA 2018 Sch. 1). **To do (organisational):** an appropriate policy document for criminal offence data (DPA 2018 Sch. 1 Part 4), DPIA update covering recruitment and DBS, confirm DBS is only requested for eligible roles, and note that Railway's DPA excludes special-category data (DBS is criminal offence data; check with the compliance lead).
 - **Policy Centre (managers and admins only).** New tables `policies`, `policy_versions`, `policy_events`, `incident_policies`; documents in the EU bucket under `policies/`. Personal data: staff account ids of the owner, uploader, approver and whoever links a policy (names shown from the staff account, so anonymising the account covers them), plus free-text history/decision notes (anonymised with the person). Included in subject access exports (`policyRecords`) and backups. No automatic deletion: policies are governance records kept while in use and then archived. Privacy notice updated. Policy documents themselves shouldn't contain patient data.
 - **Medication Store spreadsheet import (admins only).** Reads only the stock summary (medicine, reorder level, stock, pack size, temperatures) and batch numbers/expiries. The per-drug sheets also hold staff and witness names: these are **not read or stored**. The uploaded file isn't kept. Each import is logged in `audit_log` (MED_STORE_IMPORT). Expiry confirmations record who confirmed (same as other stock movements, covered by the "Medication records" retention setting). No new personal data, no new outside service (the reader runs inside Dynamo).
 
@@ -137,6 +138,8 @@ Remaining clean-up:
 | Bucket `backups/` | full-database JSON snapshots (all tables above, incl. audit log) | Automatic daily; deleted after the backup retention period (default 30 days) |
 | `backup_jobs` | name of the admin who ran each backup/restore task | Added 30 Nov |
 | `policies`, `policy_versions`, `policy_events`, `incident_policies` (+ files in EU bucket under `policies/`) | staff account ids of policy owner, uploader, approver, archiver and who linked a policy; names in history notes | Added 1 Dec; in subject access exports; history anonymised with the person; kept as governance records |
+| `vacancies`, `candidates`, `candidate_checks`, `candidate_events` (+ files under `recruitment/`) | job applicants' details, CVs, interview notes, pre-employment checks incl. DBS (criminal offence data) | Added 1 Dec; DBS/CVs HR access only; retention "Unsuccessful job applicants"; export + delete on request |
+| `compliance_types`, `compliance_records`, `compliance_exemptions`, `compliance_events` (+ files under `compliance/`) | staff DBS (criminal offence data), registration, licence, right to work, ID, training records and copies | Added 1 Dec; DBS details HR access only; deleted when the staff account is anonymised; in exports |
 
 ## 2. Organisational work still needed (can't be done in code)
 
@@ -144,7 +147,8 @@ Remaining clean-up:
 - Record of Processing Activities (ROPA) — §1 is the data map.
 - Retention schedule — decide periods, enter on `/gdpr`.
 - DPAs with Railway and the storage provider (Resend no longer used; email goes via Microsoft 365). Railway's DPA doesn't cover special-category data (see above). Total Group's DPA covers only their engineers' access.
-- DPIA (health data + staff audit logging).
+- DPIA (health data + staff audit logging + recruitment and DBS checks).
+- Appropriate policy document for criminal offence data (DBS), DPA 2018 Schedule 1 Part 4.
 - Breach procedure (72-hour ICO notification).
 - Named data protection lead / DPO.
 - Confirm encryption at rest for Postgres and the bucket.

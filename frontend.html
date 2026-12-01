@@ -326,6 +326,9 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
   background: #fff; border-radius: 12px; padding: 24px; width: 640px; max-width: 100%; max-height: 90vh; overflow: auto;
   display: flex; flex-direction: column; gap: 16px;
 }
+/* Sections inside a window never shrink (tables with their own scrolling were
+   being squashed to zero height in tall windows); the window scrolls instead. */
+.modal > * { flex-shrink: 0; }
 .modal-header { display: flex; align-items: center; justify-content: space-between; }
 .modal-header h2 { font-size: 18px; margin: 0; }
 .modal-close { background: none; border: none; font-size: 16px; cursor: pointer; color: var(--text-muted); }
@@ -601,6 +604,35 @@ const api = {
   me: () => request('/auth/me'),
   updateMe: (data) => request('/me', { method: 'PUT', body: data }),
   listStaff: () => request('/staff'),
+  getComplianceMatrix: () => request('/compliance/matrix'),
+  getComplianceSummary: () => request('/compliance/summary'),
+  getCompliancePerson: (id) => request(`/compliance/people/${id}`),
+  addComplianceRecord: (id, fd) => uploadRequest(`/compliance/people/${id}/records`, fd),
+  setComplianceExemption: (id, typeId, reason) => request(`/compliance/people/${id}/exemptions`, { method: 'POST', body: { typeId, reason } }),
+  clearComplianceExemption: (id, typeId) => request(`/compliance/people/${id}/exemptions`, { method: 'DELETE', body: { typeId } }),
+  verifyComplianceRecord: (rid) => request(`/compliance/records/${rid}/verify`, { method: 'POST' }),
+  deleteComplianceRecord: (rid) => request(`/compliance/records/${rid}`, { method: 'DELETE' }),
+  complianceRecordDownload: (rid) => request(`/compliance/records/${rid}/download`),
+  listComplianceTypes: () => request('/compliance/types'),
+  addComplianceType: (data) => request('/compliance/types', { method: 'POST', body: data }),
+  updateComplianceType: (id, data) => request(`/compliance/types/${id}`, { method: 'PUT', body: data }),
+  getRecruitmentSummary: () => request('/recruitment/summary'),
+  listVacancies: () => request('/recruitment/vacancies'),
+  createVacancy: (data) => request('/recruitment/vacancies', { method: 'POST', body: data }),
+  updateVacancy: (id, data) => request(`/recruitment/vacancies/${id}`, { method: 'PUT', body: data }),
+  listCandidates: () => request('/recruitment/candidates'),
+  getCandidate: (id) => request(`/recruitment/candidates/${id}`),
+  createCandidate: (fd) => uploadRequest('/recruitment/candidates', fd),
+  updateCandidate: (id, data) => request(`/recruitment/candidates/${id}`, { method: 'PUT', body: data }),
+  setCandidateStage: (id, data) => request(`/recruitment/candidates/${id}/stage`, { method: 'POST', body: data }),
+  addCandidateNote: (id, note) => request(`/recruitment/candidates/${id}/notes`, { method: 'POST', body: { note } }),
+  candidateCv: (id) => request(`/recruitment/candidates/${id}/cv`),
+  uploadCandidateCv: (id, fd) => uploadRequest(`/recruitment/candidates/${id}/cv`, fd),
+  saveCandidateCheck: (id, kind, fd) => uploadRequest(`/recruitment/candidates/${id}/checks/${kind}`, fd),
+  candidateCheckDownload: (id, kind) => request(`/recruitment/candidates/${id}/checks/${kind}/download`),
+  candidateHandover: (id, userId) => request(`/recruitment/candidates/${id}/handover`, { method: 'POST', body: { userId } }),
+  listPublicVacancies: () => request('/public/vacancies'),
+  submitApplication: (fd) => uploadRequest('/public/apply', fd),
   listPolicies: (archived) => request('/policies', { params: { archived: archived ? 1 : undefined } }),
   getPolicySummary: () => request('/policies/summary'),
   getPolicy: (id) => request(`/policies/${id}`),
@@ -879,6 +911,8 @@ const HELP_TOPICS = [
   ['/backups', 'sec-backups', 'Backups'],
   ['/audit', 'sec-audit-log', 'Audit log'],
   ['/policies', 'sec-policy-centre', 'Policy Centre'],
+  ['/compliance', 'sec-compliance-centre', 'Compliance Centre'],
+  ['/recruitment', 'sec-recruitment-centre', 'Recruitment Centre'],
   ['/dashboard', 'sec-dashboard', 'Dashboard'],
 ];
 function helpTopicFor(pathname) {
@@ -1014,6 +1048,8 @@ const MENU_SECTIONS = [
   { key: 'fleet', label: 'Fleet', hint: 'Vehicles, daily checks, defects' },
   { key: 'resources', label: 'Resources', hint: 'Staff accounts and case notes' },
   { key: 'policies', label: 'Policy Centre', hint: 'Company policies, versions, approvals and review dates' },
+  { key: 'compliance', label: 'Compliance Centre', hint: 'Staff documents (DBS, registration, licence, right to work, ID) and mandatory training with expiry dates' },
+  { key: 'recruitment', label: 'Recruitment Centre', hint: 'Vacancies, applicants, pre-employment checks and the online application form' },
 ];
 function canUse(user, key) {
   if (!user) return false;
@@ -1061,6 +1097,12 @@ function buildNav(user) {
       { to: '/staff', label: 'Staff', icon: '👤' },
       { to: '/case-notes', label: 'Case Notes', icon: '📝' },
     ] });
+  }
+  if (isAdmin && canUse(user, 'compliance')) {
+    nav.push({ section: 'COMPLIANCE CENTRE', items: [{ to: '/compliance', label: 'Compliance Centre', icon: '🪪' }] });
+  }
+  if (isAdmin && canUse(user, 'recruitment')) {
+    nav.push({ section: 'RECRUITMENT CENTRE', items: [{ to: '/recruitment', label: 'Recruitment Centre', icon: '🧑‍💼' }] });
   }
   if (isAdmin && canUse(user, 'policies')) {
     nav.push({ section: 'POLICY CENTRE', items: [
@@ -1111,6 +1153,8 @@ function Layout({ children }) {
     : location.pathname.startsWith('/settings') ? 'Settings'
     : location.pathname.startsWith('/audit') ? 'Audit Log'
     : location.pathname.startsWith('/policies') ? 'Policy Centre'
+    : location.pathname.startsWith('/compliance') ? 'Compliance Centre'
+    : location.pathname.startsWith('/recruitment') ? 'Recruitment Centre'
     : location.pathname.startsWith('/system') ? 'System Health'
     : location.pathname.startsWith('/backups') ? 'Backups' : 'Incident Reporting';
 
@@ -1238,6 +1282,8 @@ function StaffModal({ staff, onClose, onSaved }) {
   // Only an admin who has Datix access can change who can open Datix documents.
   const canManageDatix = isEdit && iAmAdmin && !!me?.datixAccess;
   const [datixAccess, setDatixAccess] = useState(!!staff?.datixAccess);
+  const canManageHr = isEdit && iAmAdmin && !!me?.hrAccess;
+  const [hrAccess, setHrAccess] = useState(!!staff?.hrAccess);
   const [datixRole, setDatixRole] = useState(staff?.datixRole || '');
   // Which sidebar sections this manager can use. Only an admin can change it.
   const [menuAccess, setMenuAccess] = useState(Array.isArray(staff?.menuAccess) ? staff.menuAccess : []);
@@ -1259,6 +1305,7 @@ function StaffModal({ staff, onClose, onSaved }) {
       if (password) payload.password = password;
       if (!password && emailOn) payload.sendInvite = true;
       if (canManageDatix) { payload.datixAccess = datixAccess; payload.datixRole = datixAccess ? (datixRole || null) : null; }
+      if (canManageHr) payload.hrAccess = hrAccess;
       if (canManageMenus) payload.menuAccess = menuAccess;
       if (isEdit) {
         await api.updateStaff(staff.id, payload);
@@ -1385,6 +1432,22 @@ function StaffModal({ staff, onClose, onSaved }) {
                 <div style={{ fontSize: 14 }}>
                   {staff.datixAccess ? `Yes${staff.datixRole ? ` — ${staff.datixRole}` : ''}` : 'No'}
                   <div className="muted" style={{ fontSize: 12 }}>Only an admin who has Datix access can change this.</div>
+                </div>
+              )}
+            </div>
+          )}
+          {isEdit && (
+            <div className="form-field form-field-wide" style={{ borderTop: '1px solid var(--border)', paddingTop: 12 }}>
+              <label>HR access</label>
+              {canManageHr ? (
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 400, color: 'var(--text)', fontSize: 14 }}>
+                  <input type="checkbox" checked={hrAccess} onChange={(e) => setHrAccess(e.target.checked)} style={{ width: 'auto' }} />
+                  Can see DBS details and applicants' CVs (maximum 4 people)
+                </label>
+              ) : (
+                <div style={{ fontSize: 14 }}>
+                  {staff.hrAccess ? 'Yes' : 'No'}
+                  <div className="muted" style={{ fontSize: 12 }}>Only an admin who has HR access can change this.</div>
                 </div>
               )}
             </div>
@@ -4054,6 +4117,7 @@ function Staff() {
                     {s.datixAccess
                       ? <span className="badge badge-blue" title="Can open Datix documents">🔓 {s.datixRole || 'Access'}</span>
                       : <span className="muted">—</span>}
+                    {s.hrAccess && <span className="badge badge-blue" title="Can see DBS details and applicants' CVs" style={{ marginLeft: 4 }}>HR</span>}
                   </td>
                   <td className="actions-cell">
                     {s.active && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
@@ -4399,6 +4463,668 @@ function auditWhat(r) {
   const t = (r.recordType || '').replace('public/', 'QR form: ').replace(/-/g, ' ');
   return t ? `${t}${r.recordId ? ' #' + r.recordId : ''}` : (r.path || '');
 }
+// =====================================================================
+// Compliance Centre
+// =====================================================================
+function openViaUrl(promise) {
+  const w = window.open('', '_blank');
+  promise.then(({ url }) => { if (w) w.location = url; else window.location.href = url; })
+    .catch((err) => { if (w) w.close(); alert(err.message || 'Could not open the file'); });
+}
+const COMPLIANCE_BADGE = {
+  OK: ['badge-green', 'OK'], DUE_SOON: ['badge-amber', 'Due soon'], EXPIRED: ['badge-red', 'Expired'],
+  MISSING: ['badge-red', 'Missing'], NA: ['badge-grey', 'N/A'], NONE: ['badge-grey', '—'],
+};
+function complianceBadge(status, expiryDate) {
+  const [cls, label] = COMPLIANCE_BADGE[status] || ['badge-grey', status];
+  return <span className={'badge ' + cls} style={{ whiteSpace: 'nowrap' }} title={expiryDate ? `Expires ${fmtShort(expiryDate)}` : undefined}>{label}{(status === 'OK' || status === 'DUE_SOON' || status === 'EXPIRED') && expiryDate ? ` ${fmtShort(expiryDate)}` : ''}</span>;
+}
+
+function ComplianceCentre() {
+  const { user } = useAuth();
+  const [tab, setTab] = useState('matrix');
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [personId, setPersonId] = useState(null);
+  const [kind, setKind] = useState('ALL');
+  function load() { return api.getComplianceMatrix().then(setData).catch((e) => setError(e.message || 'Failed to load the Compliance Centre')); }
+  useEffect(() => { load(); }, []);
+  if (!data) return error ? <div className="error-banner">{error}</div> : <div className="page-loading">Loading…</div>;
+  const types = data.types.filter((t) => kind === 'ALL' || t.kind === kind);
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>Compliance Centre</h1>
+          <div className="page-sub">Documents and mandatory training for everyone with a Dynamo account, with expiry dates</div>
+        </div>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      <div className="kpi-grid">
+        <div className="kpi-card"><div className="kpi-value">{data.people.length}</div><div className="kpi-label">People</div><div className="kpi-sub">Active Dynamo accounts</div></div>
+        <div className={'kpi-card ' + (data.counts.expired ? 'kpi-card-red' : 'kpi-card-green')}><div className="kpi-value">{data.counts.expired}</div><div className="kpi-label">Expired</div><div className="kpi-sub">Renew now</div></div>
+        <div className={'kpi-card ' + (data.counts.dueSoon ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{data.counts.dueSoon}</div><div className="kpi-label">Due in 30 days</div><div className="kpi-sub">Book renewals</div></div>
+        <div className={'kpi-card ' + (data.counts.missing ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{data.counts.missing}</div><div className="kpi-label">Missing</div><div className="kpi-sub">Not recorded yet</div></div>
+      </div>
+      {!data.youHaveHrAccess && <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>You can see whether DBS checks are in date. Certificate numbers and copies are only visible to staff with HR access.</div>}
+      <div className="tabs">
+        <button className={'tab-btn' + (tab === 'matrix' ? ' active' : '')} onClick={() => setTab('matrix')}>Matrix</button>
+        <button className={'tab-btn' + (tab === 'attention' ? ' active' : '')} onClick={() => setTab('attention')}>Needs attention ({data.attention.length})</button>
+        {user?.role === 'ADMIN' && <button className={'tab-btn' + (tab === 'settings' ? ' active' : '')} onClick={() => setTab('settings')}>Documents and training list</button>}
+      </div>
+      {tab === 'matrix' && (
+        <div className="card table-card">
+          <div style={{ padding: '10px 16px', display: 'flex', gap: 10, alignItems: 'center' }}>
+            <select value={kind} onChange={(e) => setKind(e.target.value)} style={{ maxWidth: 220 }}>
+              <option value="ALL">Documents and training</option><option value="DOCUMENT">Documents only</option><option value="TRAINING">Training only</option>
+            </select>
+            <span className="muted" style={{ fontSize: 13 }}>Click a person to see and update their records.</span>
+          </div>
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead><tr><th style={{ position: 'sticky', left: 0, background: 'var(--card, #fff)' }}>Person</th>{types.map((t) => <th key={t.id} style={{ fontSize: 11, minWidth: 96 }} title={t.name}>{t.name}</th>)}</tr></thead>
+              <tbody>
+                <Paged items={data.people} table>{(pageItems) => pageItems.map((p) => (
+                  <tr key={p.id} className="row-clickable" onClick={() => setPersonId(p.id)}>
+                    <td style={{ position: 'sticky', left: 0, background: 'var(--card, #fff)', whiteSpace: 'nowrap' }}><div className="ref-link">{p.name}</div><div className="muted" style={{ fontSize: 12 }}>{p.role === 'ADMIN' ? 'Admin' : 'Manager'}</div></td>
+                    {types.map((t) => { const c = data.cells[p.id][t.id]; return <td key={t.id}>{complianceBadge(c.status, c.expiryDate)}</td>; })}
+                  </tr>
+                ))}</Paged>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {tab === 'attention' && (
+        <div className="card table-card">
+          {data.attention.length === 0 ? <div className="empty">Nothing expired or due in the next 30 days.</div> : (
+            <table className="table">
+              <thead><tr><th>Person</th><th>Document / training</th><th>Status</th></tr></thead>
+              <tbody><Paged items={data.attention} table>{(pageItems) => pageItems.map((a, i) => (
+                <tr key={i} className="row-clickable" onClick={() => setPersonId(a.userId)}><td>{a.name}</td><td>{a.type}</td><td>{complianceBadge(a.status, a.expiryDate)}</td></tr>
+              ))}</Paged></tbody>
+            </table>
+          )}
+        </div>
+      )}
+      {tab === 'settings' && <ComplianceTypesSettings onChanged={load} />}
+      {personId && <CompliancePersonModal id={personId} onClose={() => setPersonId(null)} onChanged={load} />}
+    </div>
+  );
+}
+
+function CompliancePersonModal({ id, onClose, onChanged }) {
+  const { user } = useAuth();
+  const [d, setD] = useState(null);
+  const [error, setError] = useState('');
+  const [adding, setAdding] = useState(null);
+  const [showHistory, setShowHistory] = useState({});
+  function load() { return api.getCompliancePerson(id).then(setD).catch((e) => setError(e.message || 'Failed to load')); }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [id]);
+  function changed() { setAdding(null); load(); onChanged(); }
+  async function act(fn) { setError(''); try { await fn(); changed(); } catch (e) { setError(e.message || 'Failed'); } }
+  const groups = d ? [['DOCUMENT', 'Documents'], ['TRAINING', 'Training']] : [];
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 900 }}>
+        <div className="modal-header"><h2>{d ? d.person.name : 'Compliance'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        {!d ? <div className="muted">Loading…</div> : groups.map(([k, label]) => (
+          <div key={k}>
+            <div className="settings-section-title">{label}</div>
+            <div style={{ overflowX: 'auto', marginBottom: 12 }}><table className="table">
+              <thead><tr><th>Item</th><th>Status</th><th>Current record</th><th></th></tr></thead>
+              <tbody>
+                {d.items.filter((it) => it.type.kind === k).map((it) => {
+                  const r = it.records[0];
+                  const canRestricted = !it.type.restricted || d.youHaveHrAccess;
+                  return (
+                    <React.Fragment key={it.type.id}>
+                      <tr>
+                        <td><strong>{it.type.name}</strong>{it.type.restricted && <div className="muted" style={{ fontSize: 12 }}>Details: HR access only</div>}{it.type.validityMonths ? <div className="muted" style={{ fontSize: 12 }}>Valid {it.type.validityMonths} months</div> : null}</td>
+                        <td>{complianceBadge(it.status, r?.expiryDate)}{it.exemption && <div className="muted" style={{ fontSize: 12 }}>{it.exemption.reason}</div>}</td>
+                        <td style={{ fontSize: 13 }}>
+                          {r ? <>
+                            {r.issuedDate ? `Issued/completed ${fmtShort(r.issuedDate)}` : 'Recorded'}{r.expiryDate ? ` · expires ${fmtShort(r.expiryDate)}` : ''}
+                            {r.reference && <div>Ref: {r.reference}</div>}
+                            {r.restrictedHidden && <div className="muted">Number and copy hidden (HR access only)</div>}
+                            {r.notes && <div className="muted">{r.notes}</div>}
+                            <div className="muted" style={{ fontSize: 12 }}>{r.verifiedAt ? `✓ Verified by ${r.verifiedByName || '—'} ${fmtShort(r.verifiedAt)}` : 'Not verified yet'}{r.source === 'RECRUITMENT' ? ' · from recruitment' : ''}</div>
+                          </> : <span className="muted">Nothing recorded</span>}
+                        </td>
+                        <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                          {canRestricted && !it.exemption && <button className="btn btn-primary btn-sm" onClick={() => setAdding(it.type)}>{r ? 'Add renewal' : 'Add'}</button>}{' '}
+                          {r && r.hasFile && canRestricted && <button className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.complianceRecordDownload(r.id))}>Open</button>}{' '}
+                          {r && !r.verifiedAt && canRestricted && d.person.id !== user?.id && <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.verifyComplianceRecord(r.id))} title="Confirm you've seen the original">Verify</button>}{' '}
+                          {!r && !it.exemption && <button className="btn btn-ghost btn-sm" onClick={() => { const reason = window.prompt(`Why doesn't ${it.type.name} apply to ${d.person.name}?`); if (reason) act(() => api.setComplianceExemption(id, it.type.id, reason)); }}>Not applicable</button>}
+                          {it.exemption && <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.clearComplianceExemption(id, it.type.id))}>Needed again</button>}
+                          {it.records.length > 1 && <button className="btn btn-ghost btn-sm" onClick={() => setShowHistory({ ...showHistory, [it.type.id]: !showHistory[it.type.id] })}>{showHistory[it.type.id] ? 'Hide' : 'Earlier'} ({it.records.length - 1})</button>}
+                        </td>
+                      </tr>
+                      {showHistory[it.type.id] && it.records.slice(1).map((o) => (
+                        <tr key={o.id} style={{ background: 'var(--bg, #f8fafc)', fontSize: 13 }}>
+                          <td colSpan={2} className="muted" style={{ paddingLeft: 24 }}>Earlier record</td>
+                          <td>{o.issuedDate ? fmtShort(o.issuedDate) : '—'}{o.expiryDate ? ` → ${fmtShort(o.expiryDate)}` : ''}{o.reference ? ` · ${o.reference}` : ''}</td>
+                          <td style={{ textAlign: 'right' }}>
+                            {o.hasFile && canRestricted && <button className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.complianceRecordDownload(o.id))}>Open</button>}{' '}
+                            {user?.role === 'ADMIN' && canRestricted && <button className="btn btn-ghost btn-sm" onClick={() => { if (window.confirm('Delete this record? Only do this if it was entered by mistake.')) act(() => api.deleteComplianceRecord(o.id)); }}>Delete</button>}
+                          </td>
+                        </tr>
+                      ))}
+                    </React.Fragment>
+                  );
+                })}
+              </tbody>
+            </table></div>
+          </div>
+        ))}
+        {d && d.history.length > 0 && <>
+          <div className="settings-section-title">History</div>
+          <div style={{ maxHeight: 180, overflowY: 'auto' }}>{d.history.map((h, i) => <div key={i} style={{ fontSize: 13, padding: '3px 0', borderBottom: '1px solid var(--border)' }}><span className="muted">{new Date(h.at).toLocaleString('en-GB')}</span> · {h.details}</div>)}</div>
+        </>}
+        {adding && <ComplianceRecordModal person={d.person} type={adding} onClose={() => setAdding(null)} onSaved={changed} />}
+      </div>
+    </div>
+  );
+}
+
+function ComplianceRecordModal({ person, type, onClose, onSaved }) {
+  const [issued, setIssued] = useState('');
+  const [expiry, setExpiry] = useState('');
+  const [reference, setReference] = useState('');
+  const [notes, setNotes] = useState('');
+  const [file, setFile] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const autoExpiry = issued && type.validityMonths ? (() => { const d = new Date(issued + 'T00:00:00'); d.setMonth(d.getMonth() + type.validityMonths); return d.toISOString().slice(0, 10); })() : '';
+  async function submit(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    try {
+      const fd = new FormData(); fd.append('typeId', type.id); fd.append('issuedDate', issued); fd.append('expiryDate', expiry); fd.append('reference', reference); fd.append('notes', notes);
+      if (file) fd.append('file', file);
+      await api.addComplianceRecord(person.id, fd); onSaved();
+    } catch (err) { setError(err.message || 'Failed to save'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose} style={{ zIndex: 1100 }}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 520 }}>
+        <div className="modal-header"><h2>{type.name} — {person.name}</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>{type.kind === 'TRAINING' ? 'Date completed' : 'Date issued'}</label><input type="date" value={issued} onChange={(e) => setIssued(e.target.value)} /></div>
+          <div className="form-field"><label>Expiry date{type.needsExpiry && <span style={{ color: 'var(--red)' }}> *</span>}</label><input type="date" value={expiry} onChange={(e) => setExpiry(e.target.value)} />
+            {!expiry && autoExpiry && <div className="muted" style={{ fontSize: 12 }}>Leave blank to use {fmtShort(autoExpiry)} ({type.validityMonths} months)</div>}</div>
+          <div className="form-field"><label>{type.kind === 'TRAINING' ? 'Certificate number / provider' : 'Number / reference'}</label><input value={reference} onChange={(e) => setReference(e.target.value)} /></div>
+          <div className="form-field"><label>Copy (optional)</label><input type="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.heic" onChange={(e) => setFile(e.target.files[0] || null)} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Notes</label><input value={notes} onChange={(e) => setNotes(e.target.value)} placeholder={type.code === 'LICENCE' ? 'e.g. categories B, C1; no points' : ''} /></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? <><Spinner /> Saving…</> : 'Save'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function ComplianceTypesSettings({ onChanged }) {
+  const [types, setTypes] = useState(null);
+  const [error, setError] = useState('');
+  const [nw, setNw] = useState({ name: '', kind: 'TRAINING', validityMonths: '12', needsExpiry: true, required: true });
+  function load() { api.listComplianceTypes().then(setTypes).catch((e) => setError(e.message || 'Failed')); }
+  useEffect(() => { load(); }, []);
+  async function save(t, patch) { setError(''); try { await api.updateComplianceType(t.id, patch); load(); onChanged(); } catch (e) { setError(e.message || 'Failed'); } }
+  async function add(e) { e.preventDefault(); setError(''); try { await api.addComplianceType(nw); setNw({ ...nw, name: '' }); load(); onChanged(); } catch (err) { setError(err.message || 'Failed'); } }
+  if (!types) return <div className="muted">Loading…</div>;
+  return (
+    <div className="card" style={{ padding: 16 }}>
+      {error && <div className="error-banner">{error}</div>}
+      <p className="muted" style={{ marginTop: 0, fontSize: 13 }}>What Dynamo tracks for each person. "Valid for" works out the expiry from the date completed. Untick "Everyone needs it" for optional items. Switching an item off hides it everywhere (records are kept).</p>
+      <table className="table">
+        <thead><tr><th>Name</th><th>Type</th><th>Valid for (months)</th><th>Has expiry</th><th>Everyone needs it</th><th>In use</th></tr></thead>
+        <tbody>
+          {types.map((t) => (
+            <tr key={t.id} style={t.active ? undefined : { opacity: 0.55 }}>
+              <td>{t.name}{t.restricted && <span className="muted" style={{ fontSize: 12 }}> · HR access only</span>}</td>
+              <td>{t.kind === 'DOCUMENT' ? 'Document' : 'Training'}</td>
+              <td><input type="number" min="1" max="120" defaultValue={t.validityMonths ?? ''} style={{ width: 80 }} onBlur={(e) => { if (String(e.target.value) !== String(t.validityMonths ?? '')) save(t, { validityMonths: e.target.value }); }} /></td>
+              <td><input type="checkbox" checked={t.needsExpiry} onChange={(e) => save(t, { needsExpiry: e.target.checked })} /></td>
+              <td><input type="checkbox" checked={t.required} onChange={(e) => save(t, { required: e.target.checked })} /></td>
+              <td><input type="checkbox" checked={t.active} onChange={(e) => save(t, { active: e.target.checked })} /></td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <form onSubmit={add} style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginTop: 12 }}>
+        <div className="form-field"><label>Add an item</label><input value={nw.name} onChange={(e) => setNw({ ...nw, name: e.target.value })} placeholder="e.g. Oxygen therapy" required /></div>
+        <div className="form-field"><label>Type</label><select value={nw.kind} onChange={(e) => setNw({ ...nw, kind: e.target.value })}><option value="TRAINING">Training</option><option value="DOCUMENT">Document</option></select></div>
+        <div className="form-field"><label>Valid for (months)</label><input type="number" min="1" max="120" value={nw.validityMonths} onChange={(e) => setNw({ ...nw, validityMonths: e.target.value })} style={{ width: 100 }} /></div>
+        <button type="submit" className="btn btn-primary">Add</button>
+      </form>
+    </div>
+  );
+}
+
+// =====================================================================
+// Recruitment Centre
+// =====================================================================
+const STAGE_ORDER = ['APPLIED', 'SHORTLISTED', 'INTERVIEW', 'OFFER', 'HIRED', 'REJECTED', 'WITHDRAWN'];
+const STAGE_LABEL = { APPLIED: 'Applied', SHORTLISTED: 'Shortlisted', INTERVIEW: 'Interview', OFFER: 'Offer', HIRED: 'Hired', REJECTED: 'Unsuccessful', WITHDRAWN: 'Withdrawn' };
+const STAGE_BADGE = { APPLIED: 'badge-blue', SHORTLISTED: 'badge-blue', INTERVIEW: 'badge-amber', OFFER: 'badge-amber', HIRED: 'badge-green', REJECTED: 'badge-grey', WITHDRAWN: 'badge-grey' };
+const CHECK_STATUS_LABEL = { TO_DO: 'To do', REQUESTED: 'Requested', DONE: 'Done', CONCERN: 'Concern', NA: 'Not needed' };
+const CHECK_STATUS_BADGE = { TO_DO: 'badge-grey', REQUESTED: 'badge-amber', DONE: 'badge-green', CONCERN: 'badge-red', NA: 'badge-grey' };
+
+function RecruitmentCentre() {
+  const [tab, setTab] = useState('applicants');
+  const [summary, setSummary] = useState(null);
+  const [candidates, setCandidates] = useState([]);
+  const [vacancies, setVacancies] = useState([]);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [stage, setStage] = useState('ACTIVE');
+  const [vacancyFilter, setVacancyFilter] = useState('');
+  const [q, setQ] = useState('');
+  const [viewing, setViewing] = useState(null);
+  const [addingCandidate, setAddingCandidate] = useState(false);
+  const [editingVacancy, setEditingVacancy] = useState(null);
+  const [loading, setLoading] = useState(true);
+  function load() {
+    return Promise.all([api.getRecruitmentSummary().then(setSummary), api.listCandidates().then(setCandidates), api.listVacancies().then(setVacancies)])
+      .catch((e) => setError(e.message || 'Failed to load the Recruitment Centre')).finally(() => setLoading(false));
+  }
+  useEffect(() => { load(); }, []);
+  if (loading) return <div className="page-loading">Loading…</div>;
+  const needle = q.trim().toLowerCase();
+  const shown = candidates.filter((c) => {
+    if (stage === 'ACTIVE' && ['HIRED', 'REJECTED', 'WITHDRAWN'].includes(c.stage)) return false;
+    if (stage !== 'ACTIVE' && stage !== 'ALL' && c.stage !== stage) return false;
+    if (vacancyFilter && String(c.vacancyId || '') !== vacancyFilter) return false;
+    if (needle && !(`${c.fullName} ${c.email || ''} ${c.town || ''}`).toLowerCase().includes(needle)) return false;
+    return true;
+  });
+  const applyUrl = `${window.location.origin}/apply`;
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>Recruitment Centre</h1><div className="page-sub">Vacancies, applicants, interviews and pre-employment checks</div></div>
+        <div className="page-header-actions">
+          <button className="btn btn-ghost" onClick={() => setEditingVacancy('new')}>+ Add vacancy</button>
+          <button className="btn btn-primary" onClick={() => setAddingCandidate(true)}>+ Add applicant</button>
+        </div>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      {notice && <div className="success-banner" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between' }}><span>{notice}</span><button className="btn btn-ghost btn-sm" onClick={() => setNotice('')}>Dismiss</button></div>}
+      {summary && (
+        <div className="kpi-grid">
+          <div className="kpi-card"><div className="kpi-value">{summary.openVacancies}</div><div className="kpi-label">Open vacancies</div><div className="kpi-sub">Shown on the application form</div></div>
+          <div className={'kpi-card ' + (summary.newApplicants ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{summary.newApplicants}</div><div className="kpi-label">New applicants</div><div className="kpi-sub">Not reviewed yet</div></div>
+          <div className="kpi-card"><div className="kpi-value">{summary.inProgress}</div><div className="kpi-label">In progress</div><div className="kpi-sub">Shortlisted, interview or offer</div></div>
+          <div className="kpi-card"><div className="kpi-value">{summary.interviewsThisWeek}</div><div className="kpi-label">Interviews in 7 days</div><div className="kpi-sub">Booked</div></div>
+        </div>
+      )}
+      <div className="tabs">
+        <button className={'tab-btn' + (tab === 'applicants' ? ' active' : '')} onClick={() => setTab('applicants')}>Applicants</button>
+        <button className={'tab-btn' + (tab === 'vacancies' ? ' active' : '')} onClick={() => setTab('vacancies')}>Vacancies</button>
+        <button className={'tab-btn' + (tab === 'form' ? ' active' : '')} onClick={() => setTab('form')}>Application form</button>
+      </div>
+      {tab === 'applicants' && (
+        <div className="card table-card">
+          <div style={{ padding: '10px 16px', display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name, email or town…" style={{ maxWidth: 240 }} />
+            <select value={stage} onChange={(e) => setStage(e.target.value)} style={{ maxWidth: 200 }}>
+              <option value="ACTIVE">In progress (not decided)</option><option value="ALL">All applicants</option>
+              {STAGE_ORDER.map((s) => <option key={s} value={s}>{STAGE_LABEL[s]}</option>)}
+            </select>
+            <select value={vacancyFilter} onChange={(e) => setVacancyFilter(e.target.value)} style={{ maxWidth: 240 }}>
+              <option value="">All vacancies</option>{vacancies.map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}
+            </select>
+          </div>
+          {shown.length === 0 ? <div className="empty">{candidates.length ? 'No applicants match.' : 'No applicants yet. Share the application form, or use “+ Add applicant”.'}</div> : (
+            <div style={{ overflowX: 'auto' }}><table className="table">
+              <thead><tr><th>Applicant</th><th>Vacancy</th><th>Stage</th><th>Checks</th><th>Applied</th><th>Source</th></tr></thead>
+              <tbody><Paged items={shown} table>{(pageItems) => pageItems.map((c) => (
+                <tr key={c.id} className="row-clickable" onClick={() => setViewing(c.id)}>
+                  <td><div className="ref-link">{c.fullName}</div><div className="muted" style={{ fontSize: 12 }}>{[c.town, c.email].filter(Boolean).join(' · ')}</div></td>
+                  <td>{c.vacancyTitle || <span className="muted">General</span>}</td>
+                  <td><span className={'badge ' + (STAGE_BADGE[c.stage] || 'badge-grey')}>{c.stageLabel}</span>{c.stage === 'INTERVIEW' && c.interviewAt && <div className="muted" style={{ fontSize: 12 }}>{new Date(c.interviewAt).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</div>}</td>
+                  <td>{c.checksDone}/{c.checksTotal}</td>
+                  <td style={{ whiteSpace: 'nowrap' }}>{fmtShort(c.createdAt)}</td>
+                  <td className="muted">{c.source === 'ONLINE' ? 'Online form' : 'Added by staff'}</td>
+                </tr>
+              ))}</Paged></tbody>
+            </table></div>
+          )}
+        </div>
+      )}
+      {tab === 'vacancies' && (
+        <div className="card table-card">
+          {vacancies.length === 0 ? <div className="empty">No vacancies yet. Use “+ Add vacancy”.</div> : (
+            <table className="table">
+              <thead><tr><th>Vacancy</th><th>Status</th><th>On the form</th><th>Closing</th><th>Applicants</th></tr></thead>
+              <tbody><Paged items={vacancies} table>{(pageItems) => pageItems.map((v) => (
+                <tr key={v.id} className="row-clickable" onClick={() => setEditingVacancy(v)}>
+                  <td><div className="ref-link">{v.title}</div><div className="muted" style={{ fontSize: 12 }}>{[v.location, v.employmentType, v.salary].filter(Boolean).join(' · ')}</div></td>
+                  <td><span className={'badge ' + (v.status === 'OPEN' ? 'badge-green' : 'badge-grey')}>{v.status === 'OPEN' ? 'Open' : v.status === 'FILLED' ? 'Filled' : 'Closed'}</span></td>
+                  <td>{v.public && v.status === 'OPEN' ? 'Yes' : 'No'}</td>
+                  <td>{v.closingDate ? fmtShort(v.closingDate) : <span className="muted">—</span>}</td>
+                  <td>{v.activeApplicants} active / {v.applicants} total</td>
+                </tr>
+              ))}</Paged></tbody>
+            </table>
+          )}
+        </div>
+      )}
+      {tab === 'form' && (
+        <div className="card" style={{ padding: 16, display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-start' }}>
+          <div style={{ flex: '1 1 320px' }}>
+            <p style={{ marginTop: 0 }}>Candidates can apply online, without a login, at:</p>
+            <p><a href={applyUrl} target="_blank" rel="noopener"><strong>{applyUrl}</strong></a> <button className="btn btn-ghost btn-sm" onClick={() => { navigator.clipboard?.writeText(applyUrl); setNotice('Link copied.'); }}>Copy link</button></p>
+            <p className="muted" style={{ fontSize: 13 }}>The form shows your open vacancies that are marked "show on the application form", plus a general application. Applications arrive here as <strong>Applied</strong>. Put the link in job adverts, on your website or social media, or print the QR code for posters.</p>
+          </div>
+          <div style={{ textAlign: 'center' }}>
+            <img src="/apply/qr.svg" alt="QR code for the application form" style={{ width: 180, height: 180, border: '1px solid var(--border)', borderRadius: 8, padding: 6, background: '#fff' }} />
+            <div><a className="btn btn-ghost btn-sm" href="/apply/qr.svg" download="apply-qr.svg">Download QR code</a></div>
+          </div>
+        </div>
+      )}
+      {viewing && <CandidateModal id={viewing} vacancies={vacancies} onClose={() => setViewing(null)} onChanged={(m) => { if (m) setNotice(m); load(); }} />}
+      {addingCandidate && <AddCandidateModal vacancies={vacancies} onClose={() => setAddingCandidate(false)} onSaved={() => { setAddingCandidate(false); setNotice('Applicant added.'); load(); }} />}
+      {editingVacancy && <VacancyModal vacancy={editingVacancy === 'new' ? null : editingVacancy} onClose={() => setEditingVacancy(null)} onSaved={(m) => { setEditingVacancy(null); setNotice(m); load(); }} />}
+    </div>
+  );
+}
+
+function VacancyModal({ vacancy, onClose, onSaved }) {
+  const [f, setF] = useState({ title: vacancy?.title || '', location: vacancy?.location || '', employmentType: vacancy?.employmentType || '', salary: vacancy?.salary || '', closingDate: vacancy?.closingDate || '', description: vacancy?.description || '', public: vacancy ? vacancy.public : true, status: vacancy?.status || 'OPEN' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.type === 'checkbox' ? e.target.checked : e.target.value });
+  async function submit(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    try { vacancy ? await api.updateVacancy(vacancy.id, f) : await api.createVacancy(f); onSaved(vacancy ? `${f.title} updated.` : `${f.title} added.`); }
+    catch (err) { setError(err.message || 'Failed to save'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 620 }}>
+        <div className="modal-header"><h2>{vacancy ? 'Edit vacancy' : 'Add a vacancy'}</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Job title <span style={{ color: 'var(--red)' }}>*</span></label><input value={f.title} onChange={set('title')} required autoFocus placeholder="e.g. Emergency Care Assistant" /></div>
+          <div className="form-field"><label>Location</label><input value={f.location} onChange={set('location')} placeholder="e.g. Luton" /></div>
+          <div className="form-field"><label>Hours / contract</label><input value={f.employmentType} onChange={set('employmentType')} placeholder="e.g. Full time, bank" /></div>
+          <div className="form-field"><label>Pay</label><input value={f.salary} onChange={set('salary')} placeholder="e.g. £13.50 an hour" /></div>
+          <div className="form-field"><label>Closing date</label><input type="date" value={f.closingDate || ''} onChange={set('closingDate')} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Description (shown to applicants)</label><textarea rows={4} value={f.description} onChange={set('description')} /></div>
+          <div className="form-field"><label>Status</label><select value={f.status} onChange={set('status')}><option value="OPEN">Open</option><option value="CLOSED">Closed</option><option value="FILLED">Filled</option></select></div>
+          <div className="form-field"><label style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 24 }}><input type="checkbox" checked={f.public} onChange={set('public')} style={{ width: 'auto' }} /> Show on the application form</label></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function AddCandidateModal({ vacancies, onClose, onSaved }) {
+  const { user } = useAuth();
+  const [f, setF] = useState({ fullName: '', email: '', phone: '', town: '', vacancyId: '', rightToWork: '', drivingLicence: '', registration: '', experience: '' });
+  const [cv, setCv] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function submit(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    try { const fd = new FormData(); Object.entries(f).forEach(([k, v]) => fd.append(k, v)); if (cv) fd.append('cv', cv); await api.createCandidate(fd); onSaved(); }
+    catch (err) { setError(err.message || 'Failed to save'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 620 }}>
+        <div className="modal-header"><h2>Add an applicant</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Full name <span style={{ color: 'var(--red)' }}>*</span></label><input value={f.fullName} onChange={set('fullName')} required autoFocus /></div>
+          <div className="form-field"><label>Vacancy</label><select value={f.vacancyId} onChange={set('vacancyId')}><option value="">General application</option>{vacancies.filter((v) => v.status === 'OPEN').map((v) => <option key={v.id} value={v.id}>{v.title}</option>)}</select></div>
+          <div className="form-field"><label>Email</label><input type="email" value={f.email} onChange={set('email')} /></div>
+          <div className="form-field"><label>Phone</label><input value={f.phone} onChange={set('phone')} /></div>
+          <div className="form-field"><label>Town</label><input value={f.town} onChange={set('town')} /></div>
+          <div className="form-field"><label>Right to work in the UK</label><select value={f.rightToWork} onChange={set('rightToWork')}><option value="">Not known</option><option value="yes">Yes</option><option value="no">No</option></select></div>
+          <div className="form-field"><label>Driving licence</label><input value={f.drivingLicence} onChange={set('drivingLicence')} placeholder="e.g. B, C1" /></div>
+          <div className="form-field"><label>Professional registration</label><input value={f.registration} onChange={set('registration')} placeholder="e.g. HCPC PA12345" /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Experience / notes</label><textarea rows={3} value={f.experience} onChange={set('experience')} /></div>
+          {user?.hrAccess ? <div className="form-field"><label>CV (HR access)</label><input type="file" accept=".pdf,.doc,.docx" onChange={(e) => setCv(e.target.files[0] || null)} /></div>
+            : <div className="muted" style={{ fontSize: 12, gridColumn: '1 / -1' }}>CVs can only be added by staff with HR access.</div>}
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? <><Spinner /> Saving…</> : 'Add applicant'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function CandidateModal({ id, vacancies, onClose, onChanged }) {
+  const [c, setC] = useState(null);
+  const [error, setError] = useState('');
+  const [stage, setStage] = useState('');
+  const [interviewAt, setInterviewAt] = useState('');
+  const [stageNote, setStageNote] = useState('');
+  const [note, setNote] = useState('');
+  const [editingCheck, setEditingCheck] = useState(null);
+  const [handoverUser, setHandoverUser] = useState('');
+  const [busy, setBusy] = useState(false);
+  const staff = useStaffOptions();
+  function load() { return api.getCandidate(id).then((d) => { setC(d); setStage(d.stage); setInterviewAt(d.interviewAt ? new Date(d.interviewAt).toISOString().slice(0, 16) : ''); }).catch((e) => setError(e.message || 'Failed to load')); }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [id]);
+  async function act(fn, msg) { setError(''); setBusy(true); try { await fn(); await load(); onChanged(msg); } catch (e) { setError(e.message || 'Failed'); } finally { setBusy(false); } }
+  async function uploadCv(file) { if (!file) return; const fd = new FormData(); fd.append('cv', file); await act(() => api.uploadCandidateCv(id, fd), 'CV uploaded.'); }
+  if (!c) return <div className="modal-backdrop" onMouseDown={onClose}><div className="modal" onMouseDown={(e) => e.stopPropagation()}>{error ? <div className="error-banner">{error}</div> : <div className="muted">Loading…</div>}</div></div>;
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 920 }}>
+        <div className="modal-header"><h2>{c.fullName} <span className={'badge ' + (STAGE_BADGE[c.stage] || 'badge-grey')} style={{ verticalAlign: 'middle', marginLeft: 6 }}>{c.stageLabel}</span></h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid" style={{ marginBottom: 8 }}>
+          <div><div className="muted" style={{ fontSize: 12 }}>Vacancy</div>{c.vacancyTitle || 'General application'}</div>
+          <div><div className="muted" style={{ fontSize: 12 }}>Contact</div>{c.email || '—'}{c.phone ? ` · ${c.phone}` : ''}</div>
+          <div><div className="muted" style={{ fontSize: 12 }}>Town</div>{c.town || '—'}</div>
+          <div><div className="muted" style={{ fontSize: 12 }}>Right to work in the UK</div>{c.rightToWork === true ? 'Yes (declared)' : c.rightToWork === false ? 'No' : '—'}</div>
+          <div><div className="muted" style={{ fontSize: 12 }}>Driving licence</div>{c.drivingLicence || '—'}</div>
+          <div><div className="muted" style={{ fontSize: 12 }}>Registration</div>{c.registration || '—'}</div>
+          <div><div className="muted" style={{ fontSize: 12 }}>Applied</div>{fmtShort(c.createdAt)} · {c.source === 'ONLINE' ? 'online form' : 'added by staff'}</div>
+          <div><div className="muted" style={{ fontSize: 12 }}>CV</div>
+            {c.youHaveHrAccess ? <span style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>{c.hasCv ? <button className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.candidateCv(id))}>Open CV</button> : <span className="muted">None</span>}<label className="btn btn-ghost btn-sm" style={{ cursor: 'pointer' }}>{c.hasCv ? 'Replace' : 'Upload'}<input type="file" accept=".pdf,.doc,.docx" style={{ display: 'none' }} onChange={(e) => uploadCv(e.target.files[0])} /></label></span>
+              : c.hasCv ? <span className="muted">CV held (HR access only)</span> : <span className="muted">None</span>}</div>
+        </div>
+        {c.experience && <div style={{ whiteSpace: 'pre-wrap', fontSize: 14, background: 'var(--bg, #f8fafc)', padding: 10, borderRadius: 8, marginBottom: 10 }}>{c.experience}</div>}
+
+        <div className="settings-section-title">Stage</div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: 12 }}>
+          <div className="form-field"><label>Move to</label><select value={stage} onChange={(e) => setStage(e.target.value)}>{STAGE_ORDER.map((s) => <option key={s} value={s}>{STAGE_LABEL[s]}</option>)}</select></div>
+          {stage === 'INTERVIEW' && <div className="form-field"><label>Interview date and time</label><input type="datetime-local" value={interviewAt} onChange={(e) => setInterviewAt(e.target.value)} /></div>}
+          <div className="form-field" style={{ flex: '1 1 200px' }}><label>Note (optional)</label><input value={stageNote} onChange={(e) => setStageNote(e.target.value)} /></div>
+          <button className="btn btn-primary" disabled={busy || (stage === c.stage && stage !== 'INTERVIEW')} onClick={() => act(() => api.setCandidateStage(id, { stage, interviewAt: stage === 'INTERVIEW' ? interviewAt : undefined, note: stageNote }), `${c.fullName} moved to ${STAGE_LABEL[stage]}.`).then(() => setStageNote(''))}>Save stage</button>
+        </div>
+        {stage === 'HIRED' && c.stage !== 'HIRED' && <div className="muted" style={{ fontSize: 13, marginTop: -6, marginBottom: 10 }}>Every pre-employment check must be Done or Not needed before you can mark someone as hired.</div>}
+
+        <div className="settings-section-title">Pre-employment checks ({c.checks.filter((k) => k.status === 'DONE' || k.status === 'NA').length}/{c.checks.length})</div>
+        <div style={{ overflowX: 'auto', marginBottom: 12 }}><table className="table">
+          <thead><tr><th>Check</th><th>Status</th><th>Details</th><th></th></tr></thead>
+          <tbody>{c.checks.map((k) => (
+            <tr key={k.kind}>
+              <td><strong>{k.label}</strong>{k.restricted && <div className="muted" style={{ fontSize: 12 }}>HR access only</div>}</td>
+              <td><span className={'badge ' + CHECK_STATUS_BADGE[k.status]}>{CHECK_STATUS_LABEL[k.status]}</span></td>
+              <td style={{ fontSize: 13 }}>{[k.checkDate && `Checked ${fmtShort(k.checkDate)}`, k.expiryDate && `expires ${fmtShort(k.expiryDate)}`, k.reference && `ref ${k.reference}`].filter(Boolean).join(' · ') || <span className="muted">—</span>}{k.notes && <div className="muted">{k.notes}</div>}{k.restrictedHidden && k.status !== 'TO_DO' && <div className="muted">Details hidden (HR access only)</div>}{k.updatedByName && <div className="muted" style={{ fontSize: 12 }}>{k.updatedByName}, {fmtShort(k.updatedAt)}</div>}</td>
+              <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                {k.hasFile && !k.restrictedHidden && <button className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.candidateCheckDownload(id, k.kind))}>Open</button>}{' '}
+                {(!k.restricted || c.youHaveHrAccess) && <button className="btn btn-ghost btn-sm" onClick={() => setEditingCheck(k)}>Update</button>}
+              </td>
+            </tr>
+          ))}</tbody>
+        </table></div>
+
+        {c.stage === 'HIRED' && (
+          <div className="card" style={{ padding: 12, marginBottom: 12, background: 'var(--bg, #f8fafc)' }}>
+            <strong>Hired</strong>{c.linkedUserName ? <span> — checks moved into the Compliance Centre for <strong>{c.linkedUserName}</strong>.</span> : null}
+            {!c.linkedUserName && (c.youHaveHrAccess ? (
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 }}>
+                <span className="muted" style={{ fontSize: 13 }}>If they have a Dynamo account, move their checks into the Compliance Centre:</span>
+                <select value={handoverUser} onChange={(e) => setHandoverUser(e.target.value)} style={{ maxWidth: 240 }}><option value="">Choose their staff account…</option>{staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select>
+                <button className="btn btn-primary btn-sm" disabled={!handoverUser || busy} onClick={() => act(() => api.candidateHandover(id, Number(handoverUser)), 'Checks moved into the Compliance Centre.')}>Move checks</button>
+              </div>
+            ) : <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>Their checks stay here for now. Someone with HR access can move them into the Compliance Centre if they have a Dynamo account.</div>)}
+          </div>
+        )}
+
+        <div className="settings-section-title">Notes and history</div>
+        <div style={{ display: 'flex', gap: 8, marginBottom: 8 }}>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Add a note (e.g. interview feedback)…" />
+          <button className="btn btn-ghost" disabled={!note.trim() || busy} onClick={() => act(() => api.addCandidateNote(id, note), null).then(() => setNote(''))}>Add note</button>
+        </div>
+        <div style={{ maxHeight: 220, overflowY: 'auto' }}>{c.history.map((h, i) => <div key={i} style={{ fontSize: 13, padding: '4px 0', borderBottom: '1px solid var(--border)' }}><span className="muted">{new Date(h.at).toLocaleString('en-GB')}</span> · {h.details}</div>)}</div>
+        {editingCheck && <CandidateCheckModal candidate={c} check={editingCheck} onClose={() => setEditingCheck(null)} onSaved={() => { setEditingCheck(null); load(); onChanged(null); }} />}
+      </div>
+    </div>
+  );
+}
+
+function CandidateCheckModal({ candidate, check, onClose, onSaved }) {
+  const [status, setStatus] = useState(check.status);
+  const [checkDate, setCheckDate] = useState(check.checkDate || '');
+  const [expiryDate, setExpiryDate] = useState(check.expiryDate || '');
+  const [reference, setReference] = useState(check.reference || '');
+  const [notes, setNotes] = useState(check.notes || '');
+  const [file, setFile] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    try {
+      const fd = new FormData(); fd.append('status', status); fd.append('checkDate', checkDate); fd.append('expiryDate', expiryDate); fd.append('reference', reference); fd.append('notes', notes);
+      if (file) fd.append('file', file);
+      await api.saveCandidateCheck(candidate.id, check.kind, fd); onSaved();
+    } catch (err) { setError(err.message || 'Failed to save'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose} style={{ zIndex: 1100 }}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 520 }}>
+        <div className="modal-header"><h2>{check.label} — {candidate.fullName}</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Status</label><select value={status} onChange={(e) => setStatus(e.target.value)}>{Object.entries(CHECK_STATUS_LABEL).map(([k, v]) => <option key={k} value={k}>{v}</option>)}</select></div>
+          <div className="form-field"><label>Date checked</label><input type="date" value={checkDate} onChange={(e) => setCheckDate(e.target.value)} /></div>
+          <div className="form-field"><label>Expiry (if any)</label><input type="date" value={expiryDate} onChange={(e) => setExpiryDate(e.target.value)} /></div>
+          <div className="form-field"><label>{check.kind.startsWith('REFERENCE') ? 'Referee' : 'Number / reference'}</label><input value={reference} onChange={(e) => setReference(e.target.value)} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Notes</label><input value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Copy (optional){check.hasFile ? ' — replaces the current copy' : ''}</label><input type="file" accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.heic" onChange={(e) => setFile(e.target.files[0] || null)} /></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? <><Spinner /> Saving…</> : 'Save'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+// Dashboard card for Compliance and Recruitment (only shown to those sections).
+function PeoplePanel() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [c, setC] = useState(null);
+  const [r, setR] = useState(null);
+  useEffect(() => {
+    if (canUse(user, 'compliance')) api.getComplianceSummary().then(setC).catch(() => {});
+    if (canUse(user, 'recruitment')) api.getRecruitmentSummary().then(setR).catch(() => {});
+    // eslint-disable-next-line
+  }, []);
+  if (!c && !r) return null;
+  return (
+    <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', margin: '16px 0' }}>
+      {c && <div className="card" style={{ padding: '12px 16px', flex: '1 1 320px', cursor: 'pointer' }} onClick={() => navigate('/compliance')}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 6 }}><strong>🪪 Compliance Centre</strong><span className="muted" style={{ fontSize: 13 }}>{c.expired} expired · {c.dueSoon} due · {c.missing} missing</span></div>
+        {c.attention.slice(0, 5).map((a, i) => <div key={i} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '3px 0', borderTop: '1px solid var(--border)', fontSize: 14 }}><span>{a.name}: {a.type}</span>{complianceBadge(a.status, a.expiryDate)}</div>)}
+        {!c.attention.length && <div className="muted" style={{ fontSize: 13 }}>Nothing expired or due in the next 30 days.</div>}
+      </div>}
+      {r && <div className="card" style={{ padding: '12px 16px', flex: '1 1 320px', cursor: 'pointer' }} onClick={() => navigate('/recruitment')}>
+        <div style={{ marginBottom: 6 }}><strong>🧑‍💼 Recruitment Centre</strong></div>
+        <div style={{ fontSize: 14 }}>{r.newApplicants} new applicant{r.newApplicants === 1 ? '' : 's'} · {r.inProgress} in progress · {r.interviewsThisWeek} interview{r.interviewsThisWeek === 1 ? '' : 's'} in the next 7 days · {r.openVacancies} open vacanc{r.openVacancies === 1 ? 'y' : 'ies'}</div>
+      </div>}
+    </div>
+  );
+}
+
+// Public job application form (no login).
+function PublicApply() {
+  const [vacancies, setVacancies] = useState([]);
+  const [f, setF] = useState({ vacancyId: '', fullName: '', email: '', phone: '', town: '', rightToWork: '', drivingLicence: '', registration: '', experience: '', website: '' });
+  const [cv, setCv] = useState(null);
+  const [consent, setConsent] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(false);
+  useEffect(() => {
+    api.listPublicVacancies().then((v) => {
+      setVacancies(v);
+      const want = new URLSearchParams(window.location.search).get('job');
+      if (want && v.some((x) => String(x.id) === want)) setF((p) => ({ ...p, vacancyId: want }));
+    }).catch(() => {});
+  }, []);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const chosen = vacancies.find((v) => String(v.id) === f.vacancyId);
+  async function submit(e) {
+    e.preventDefault(); setError('');
+    if (!consent) { setError("Please confirm you've read how we use your information."); return; }
+    setBusy(true);
+    try { const fd = new FormData(); Object.entries(f).forEach(([k, v]) => fd.append(k, v)); fd.append('consent', 'yes'); if (cv) fd.append('cv', cv); await api.submitApplication(fd); setDone(true); }
+    catch (err) { setError(err.message || 'Something went wrong. Please try again.'); } finally { setBusy(false); }
+  }
+  const brand = (
+    <div className="public-report-brand">
+      <div className="brand-icon brand-icon-light"><span className="brand-icon-letter">D</span><span className="brand-icon-dot"></span></div>
+      MEDICAL EMERGENCY SOLUTIONS
+    </div>
+  );
+  if (done) return (
+    <div className="public-report-page"><div className="public-report-card">{brand}<h1>Thank you for applying</h1><p>We've received your application and will be in touch.</p><p className="muted">You can close this page.</p></div></div>
+  );
+  return (
+    <div className="public-report-page">
+      <form className="public-report-card" onSubmit={submit}>
+        {brand}
+        <h1>Apply to work with us</h1>
+        <div className="page-sub">It takes about five minutes. Fields marked * are required.</div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Job</label>
+            <select value={f.vacancyId} onChange={set('vacancyId')}><option value="">General application (any suitable role)</option>{vacancies.map((v) => <option key={v.id} value={v.id}>{v.title}{v.location ? ` — ${v.location}` : ''}</option>)}</select></div>
+          {chosen && <div className="form-field" style={{ gridColumn: '1 / -1', fontSize: 14, background: '#f8fafc', borderRadius: 8, padding: 10 }}>
+            <strong>{chosen.title}</strong><div className="muted">{[chosen.location, chosen.employmentType, chosen.salary, chosen.closingDate && `closes ${fmtShort(chosen.closingDate)}`].filter(Boolean).join(' · ')}</div>
+            {chosen.description && <div style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}>{chosen.description}</div>}</div>}
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Full name *</label><input value={f.fullName} onChange={set('fullName')} required autoComplete="name" /></div>
+          <div className="form-field"><label>Email *</label><input type="email" value={f.email} onChange={set('email')} required autoComplete="email" /></div>
+          <div className="form-field"><label>Phone *</label><input type="tel" value={f.phone} onChange={set('phone')} required autoComplete="tel" /></div>
+          <div className="form-field"><label>Town</label><input value={f.town} onChange={set('town')} autoComplete="address-level2" /></div>
+          <div className="form-field"><label>Do you have the right to work in the UK? *</label><select value={f.rightToWork} onChange={set('rightToWork')} required><option value="">Choose…</option><option value="yes">Yes</option><option value="no">No</option></select></div>
+          <div className="form-field"><label>Driving licence categories</label><input value={f.drivingLicence} onChange={set('drivingLicence')} placeholder="e.g. B, C1 (or none)" /></div>
+          <div className="form-field"><label>Professional registration (if any)</label><input value={f.registration} onChange={set('registration')} placeholder="e.g. HCPC paramedic, PA12345" /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Your experience and why you'd like to join us *</label><textarea rows={5} value={f.experience} onChange={set('experience')} required /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>CV (optional, PDF or Word, up to 15 MB)</label><input type="file" accept=".pdf,.doc,.docx" onChange={(e) => setCv(e.target.files[0] || null)} /></div>
+          <div style={{ position: 'absolute', left: '-9999px' }} aria-hidden="true"><label>Website<input tabIndex={-1} autoComplete="off" value={f.website} onChange={set('website')} /></label></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontWeight: 400 }}>
+            <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} style={{ width: 'auto', marginTop: 3 }} />
+            <span>I've read <a href="/privacy" target="_blank" rel="noopener">how Medical Emergency Solutions uses my information</a>. If I'm not successful, my application is deleted after a set period. *</span></label></div>
+        </div>
+        <button type="submit" className="btn btn-primary" disabled={busy} style={{ marginTop: 12 }}>{busy ? <><Spinner /> Sending…</> : 'Send application'}</button>
+      </form>
+    </div>
+  );
+}
+
 // =====================================================================
 // Policy Centre
 // =====================================================================
@@ -6426,6 +7152,7 @@ function Dashboard() {
           )}
         </div>
         <div style={{ maxWidth: 620 }}><PolicyReviewPanel /></div>
+        <div style={{ maxWidth: 900 }}><PeoplePanel /></div>
       </div>
     );
   }
@@ -6503,6 +7230,7 @@ function Dashboard() {
       </div>
       {user?.role === 'ADMIN' && <AdminHealthStrip />}
       <PolicyReviewPanel />
+      <PeoplePanel />
 
       <div className="kpi-grid">
         <div className="kpi-card">
@@ -10818,6 +11546,7 @@ function AppRoutes() {
     <Routes>
       <Route path="/login" element={<Login />} />
       <Route path="/report" element={<PublicReport />} />
+      <Route path="/apply" element={<PublicApply />} />
       <Route path="/vdi" element={<PublicVdi />} />
       <Route path="/drug-bag" element={<PublicDrugBag />} />
       <Route path="/set-password" element={<SetPassword />} />
@@ -10843,6 +11572,8 @@ function AppRoutes() {
                 <Route path="/staff" element={<AdminRoute section="resources"><Staff /></AdminRoute>} />
                 <Route path="/case-notes" element={<AdminRoute section="resources"><CaseNotes /></AdminRoute>} />
                 <Route path="/policies" element={<AdminRoute section="policies"><PolicyCentre /></AdminRoute>} />
+                <Route path="/compliance" element={<AdminRoute section="compliance"><ComplianceCentre /></AdminRoute>} />
+                <Route path="/recruitment" element={<AdminRoute section="recruitment"><RecruitmentCentre /></AdminRoute>} />
                 <Route path="/datix" element={<AdminRoute section="datix"><DatixDocuments /></AdminRoute>} />
                 <Route path="/datix-dashboard" element={<AdminRoute section="datix"><DatixDashboard /></AdminRoute>} />
                 <Route path="/settings" element={<Settings />} />

@@ -129,6 +129,8 @@ async function snapshotDatabase() {
     "datix_documents", "datix_events", "datix_trusts",
     "incident_deadline_alerts", "audit_log",
     "policies", "policy_versions", "policy_events", "incident_policies",
+    "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
+    "vacancies", "candidates", "candidate_checks", "candidate_events",
   ];
   const out: Record<string, any[]> = {};
   for (const t of tables) out[t] = (await sql.unsafe(`SELECT * FROM ${t}`)) as any[];
@@ -283,6 +285,8 @@ const RESTORE_REPLACE = [
   "case_note_entries", "vdi_checks", "vehicle_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies",
+  "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
+  "vacancies", "candidates", "candidate_checks", "candidate_events",
 ];
 async function restoreFromBackup(key: string, auth: any) {
   if (!/^backups\/[\w.-]+\.json$/.test(key)) throw new Error("Not a backup file.");
@@ -424,13 +428,19 @@ async function systemHealth() {
   checks.push({ key: "jobs", title: "Background jobs", light: !lastSweepAt ? (up > 20 ? "red" : "grey") : Date.now() - lastSweepAt.getTime() > 40 * 60000 ? "red" : "green", summary: lastSweepAt ? `Deadline checks, retention and backups last ran ${ago(lastSweepAt)}` : "Not run yet since start-up (runs every 15 minutes)" });
   // Settings
   const r = await getRetentionSettings();
-  const retentionSet = !!(r.incidentMonths || r.caseNoteMonths || r.inactiveStaffMonths || r.vdiMonths || r.medMonths || r.datixMonths);
+  const retentionSet = !!(r.incidentMonths || r.caseNoteMonths || r.inactiveStaffMonths || r.vdiMonths || r.medMonths || r.datixMonths || r.applicantMonths);
   const contactSet = !!(PRIVACY.contactEmail);
   try {
     const ps = await policySummary();
     checks.push({ key: "policies", title: "Policy Centre", light: !ps.total ? "grey" : ps.overdue.length ? "amber" : "green",
       summary: !ps.total ? "No policies yet" : `${ps.published} of ${ps.total} published · ${ps.overdue.length} review${ps.overdue.length === 1 ? "" : "s"} overdue · ${ps.pending.length} awaiting approval`,
       detail: [...ps.overdue.slice(0, 5).map((p) => `Review overdue: ${p.title}`), ...(ps.dueSoon.length ? [`${ps.dueSoon.length} due for review in the next 30 days`] : [])] });
+  } catch {}
+  try {
+    const cs = await complianceSummary();
+    checks.push({ key: "compliance", title: "Compliance Centre", light: !cs.people ? "grey" : cs.expired ? "red" : (cs.dueSoon || cs.missing) ? "amber" : "green",
+      summary: `${cs.expired} expired · ${cs.dueSoon} due in 30 days · ${cs.missing} missing`,
+      detail: [...cs.attention.slice(0, 5).map((a: any) => `${a.name}: ${a.type} ${a.status === "EXPIRED" ? "expired" : "due"} ${a.expiryDate ? a.expiryDate.split("-").reverse().join("/") : ""}`), "Red if anything has expired; amber if due within 30 days or missing"] });
   } catch {}
   checks.push({ key: "settings", title: "Data protection settings", light: retentionSet && contactSet ? "green" : "amber", summary: `${retentionSet ? "Retention periods set" : "Retention periods not set"} · ${contactSet ? "privacy contact set" : "privacy contact details missing"}`, detail: ["Set retention on the data protection page (/gdpr) and privacy contact details in Railway"] });
   return { overall: worst(checks.map((c) => c.light)), checkedAt: new Date().toISOString(), checks };
@@ -726,6 +736,16 @@ async function runDigest(): Promise<{ recipientCount: number; emailSent: boolean
         ];
       } catch { return []; }
     })()),
+    ...(await (async () => {
+      try {
+        const cs = await complianceSummary();
+        const rs = await recruitmentSummary();
+        return [
+          `Compliance: ${cs.expired} expired, ${cs.dueSoon} due in 30 days, ${cs.missing} missing`,
+          `Recruitment: ${rs.openVacancies} open vacancies, ${rs.newApplicants} new applicants, ${rs.interviewsThisWeek} interviews in the next 7 days`,
+        ];
+      } catch { return []; }
+    })()),
   ];
   const listBlock = (label: string, rows: any[]) =>
     rows.length ? `\n${label}:\n` + rows.map((r: any) => `  - ${r.ref}${r.category ? " (" + (CATEGORY_LABEL_MAP[r.category] || r.category) + ")" : ""}`).join("\n") : "";
@@ -823,7 +843,8 @@ async function ensureSchema() {
   await sql`DROP TABLE IF EXISTS event_resource_crew CASCADE`;
   await sql`DROP TABLE IF EXISTS event_resources CASCADE`;
   await sql`DROP TABLE IF EXISTS events CASCADE`;
-  await sql`DROP TABLE IF EXISTS compliance_records CASCADE`;
+  // (the old rota "compliance_records" table was dropped here too; that name is
+  // now used by the Compliance Centre (Dec 2026), so it must never be dropped.)
   await sql`DROP TABLE IF EXISTS onboarding_checks CASCADE`;
 
   await sql`
@@ -851,6 +872,8 @@ async function ensureSchema() {
   // Datix access: only these staff (at most DATIX_MAX_AUTHORISED) can open
   // Datix documents. datix_role is shown on the Staff page (e.g. Director).
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS datix_access BOOLEAN NOT NULL DEFAULT FALSE`;
+  // HR access (1 Dec 2026): can see DBS details and applicants' CVs. Max HR_MAX_AUTHORISED.
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS hr_access BOOLEAN NOT NULL DEFAULT FALSE`;
   // Sidebar sections a manager may use (admins always have every section). Empty = none.
   await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS menu_access TEXT[] NOT NULL DEFAULT '{}'`;
   // Microsoft (Entra ID) account linked on first "Sign in with Microsoft".
@@ -1405,6 +1428,165 @@ async function ensureSchema() {
     )
   `;
 
+  // ---- Compliance Centre (1 Dec 2026): documents and training per person ----
+  await sql`
+    CREATE TABLE IF NOT EXISTS compliance_types (
+      id SERIAL PRIMARY KEY,
+      code TEXT UNIQUE,
+      name TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'TRAINING',
+      validity_months INTEGER,
+      needs_expiry BOOLEAN NOT NULL DEFAULT TRUE,
+      restricted BOOLEAN NOT NULL DEFAULT FALSE,
+      required BOOLEAN NOT NULL DEFAULT TRUE,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      sort INTEGER NOT NULL DEFAULT 100,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS compliance_records (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type_id INTEGER NOT NULL REFERENCES compliance_types(id) ON DELETE CASCADE,
+      reference TEXT,
+      issued_date DATE,
+      expiry_date DATE,
+      notes TEXT,
+      file_key TEXT,
+      file_name TEXT,
+      content_type TEXT,
+      file_size INTEGER,
+      source TEXT NOT NULL DEFAULT 'MANUAL',
+      recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      recorded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      verified_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      verified_at TIMESTAMPTZ
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS compliance_records_user ON compliance_records (user_id, type_id)`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS compliance_exemptions (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      type_id INTEGER NOT NULL REFERENCES compliance_types(id) ON DELETE CASCADE,
+      reason TEXT,
+      set_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      set_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (user_id, type_id)
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS compliance_events (
+      id SERIAL PRIMARY KEY,
+      user_id INTEGER,
+      type_id INTEGER,
+      record_id INTEGER,
+      action TEXT NOT NULL,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      details TEXT,
+      at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  {
+    const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM compliance_types`;
+    if (n === 0) {
+      const seed: [string | null, string, string, number | null, boolean, boolean, number][] = [
+        ["DBS", "DBS check (enhanced)", "DOCUMENT", 36, true, true, 10],
+        ["REGISTRATION", "Professional registration (HCPC / NMC)", "DOCUMENT", null, true, false, 20],
+        ["LICENCE", "Driving licence", "DOCUMENT", null, true, false, 30],
+        ["RTW", "Right to work in the UK", "DOCUMENT", null, false, false, 40],
+        ["ID", "Photo ID", "DOCUMENT", null, false, false, 50],
+        [null, "Basic life support", "TRAINING", 12, true, false, 110],
+        [null, "Manual handling", "TRAINING", 36, true, false, 120],
+        [null, "Safeguarding adults", "TRAINING", 36, true, false, 130],
+        [null, "Safeguarding children", "TRAINING", 36, true, false, 140],
+        [null, "Infection prevention and control", "TRAINING", 12, true, false, 150],
+        [null, "Information governance and data security", "TRAINING", 12, true, false, 160],
+        [null, "Fire safety", "TRAINING", 12, true, false, 170],
+        [null, "Conflict resolution", "TRAINING", 36, true, false, 180],
+        [null, "Emergency response (blue light) driving", "TRAINING", 36, true, false, 190],
+      ];
+      for (const [code, name, kind, validity, needsExpiry, restricted, sort] of seed) {
+        await sql`INSERT INTO compliance_types (code, name, kind, validity_months, needs_expiry, restricted, sort) VALUES (${code}, ${name}, ${kind}, ${validity}, ${needsExpiry}, ${restricted}, ${sort})`;
+      }
+    }
+  }
+
+  // ---- Recruitment Centre (1 Dec 2026) ----
+  await sql`
+    CREATE TABLE IF NOT EXISTS vacancies (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      location TEXT,
+      employment_type TEXT,
+      salary TEXT,
+      description TEXT,
+      closing_date DATE,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      public BOOLEAN NOT NULL DEFAULT TRUE,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS candidates (
+      id SERIAL PRIMARY KEY,
+      vacancy_id INTEGER REFERENCES vacancies(id) ON DELETE SET NULL,
+      full_name TEXT NOT NULL,
+      email TEXT,
+      phone TEXT,
+      town TEXT,
+      right_to_work BOOLEAN,
+      driving_licence TEXT,
+      registration TEXT,
+      experience TEXT,
+      source TEXT NOT NULL DEFAULT 'MANUAL',
+      stage TEXT NOT NULL DEFAULT 'APPLIED',
+      interview_at TIMESTAMPTZ,
+      cv_key TEXT,
+      cv_name TEXT,
+      cv_type TEXT,
+      cv_size INTEGER,
+      consent_at TIMESTAMPTZ,
+      linked_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      decided_at TIMESTAMPTZ
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS candidate_checks (
+      id SERIAL PRIMARY KEY,
+      candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'TO_DO',
+      check_date DATE,
+      expiry_date DATE,
+      reference TEXT,
+      notes TEXT,
+      file_key TEXT,
+      file_name TEXT,
+      content_type TEXT,
+      file_size INTEGER,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (candidate_id, kind)
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS candidate_events (
+      id SERIAL PRIMARY KEY,
+      candidate_id INTEGER NOT NULL REFERENCES candidates(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      details TEXT,
+      at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
   await sql`
     CREATE TABLE IF NOT EXISTS meeting_actions (
       id SERIAL PRIMARY KEY,
@@ -1475,6 +1657,7 @@ async function ensureSchema() {
   // removed after this many months; quantities, dates and bag numbers stay.
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS retention_med_months INTEGER`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS retention_datix_months INTEGER`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS retention_applicant_months INTEGER`;
   await sql`ALTER TABLE drug_bag_movements ADD COLUMN IF NOT EXISTS anonymised_at TIMESTAMPTZ`;
   // Accountability record (Art. 5(2)) of every subject-access export,
   // anonymisation and retention run. Holds no personal data beyond the
@@ -1560,6 +1743,11 @@ async function seed() {
   if (datixHolders === 0) {
     await sql`UPDATE users SET datix_access = TRUE WHERE lower(email) = lower(${SEED_ADMIN_EMAIL}) AND active = TRUE`;
   }
+  // Same for HR access: the main admin gets it first and grants it to others.
+  const [{ n: hrHolders }] = await sql`SELECT COUNT(*)::int AS n FROM users WHERE hr_access = TRUE`;
+  if (hrHolders === 0) {
+    await sql`UPDATE users SET hr_access = TRUE WHERE lower(email) = lower(${SEED_ADMIN_EMAIL}) AND active = TRUE`;
+  }
   if (resetEmail) {
     const rows = await sql`
       UPDATE users SET totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL,
@@ -1591,10 +1779,11 @@ function signToken(user: any, via?: string) {
 // Admins can use every section. Managers can only use the sidebar sections an
 // admin has switched on for them (Dashboard and Settings are always available).
 // Enforced here on the server for every request, not just by hiding menus.
-const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies"] as const;
+const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment"] as const;
 const MENU_SECTION_LABELS: Record<string, string> = {
   safety: "Safety & Compliance", meetings: "Managers' Meetings", medication: "Medication",
   datix: "Datix", fleet: "Fleet", resources: "Resources", policies: "Policy Centre",
+  compliance: "Compliance Centre", recruitment: "Recruitment Centre",
 };
 function cleanMenuAccess(v: any): string[] {
   const arr = Array.isArray(v) ? v : [];
@@ -1613,6 +1802,8 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
   if (path.startsWith("/api/meetings")) return ["meetings"];
   if (path.startsWith("/api/policies") || path.startsWith("/api/policy-versions")) return ["policies"];
+  if (path.startsWith("/api/compliance")) return ["compliance"];
+  if (path.startsWith("/api/recruitment")) return ["recruitment"];
   // Drug bag sign-out picks a vehicle.
   if (path === "/api/fleet/vehicles" && method === "GET") return ["fleet", "medication"];
   if (path.startsWith("/api/fleet")) return ["fleet"];
@@ -1633,7 +1824,7 @@ async function getAuth(req: Request): Promise<any> {
   // A half-way sign-in token (password checked, code not yet) is never a session.
   if (payload.purpose) return null;
   const [user] = await sql`
-    SELECT id, name, email, role, active, tokens_valid_after, totp_enabled_at, datix_access, menu_access FROM users WHERE id = ${payload.sub}
+    SELECT id, name, email, role, active, tokens_valid_after, totp_enabled_at, datix_access, hr_access, menu_access FROM users WHERE id = ${payload.sub}
   `;
   if (!user || !user.active) return null;
   // While two-factor sign-in is required, sessions for accounts that haven't
@@ -1644,7 +1835,7 @@ async function getAuth(req: Request): Promise<any> {
     return null;
   }
   // Use current DB values, not the (possibly stale) values baked into the token.
-  return { ...payload, sub: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, menuAccess: cleanMenuAccess(user.menu_access) };
+  return { ...payload, sub: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, hrAccess: !!user.hr_access, menuAccess: cleanMenuAccess(user.menu_access) };
 }
 
 // =====================================================================
@@ -1871,7 +2062,7 @@ async function readMfaToken(token: any, stage: "verify" | "setup"): Promise<any>
   return user;
 }
 function sessionResponse(user: any, extra: Record<string, any> = {}, via?: string) {
-  return json({ token: signToken(user, via), user: { id: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(user.menu_access) }, ...extra });
+  return json({ token: signToken(user, via), user: { id: user.id, name: user.name, email: user.email, role: user.role, datixAccess: !!user.datix_access, hrAccess: !!user.hr_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(user.menu_access) }, ...extra });
 }
 function mfaLocked(userId: number) {
   return recentAttempts(`mfa:${userId}`, MFA_WINDOW_MS).length >= MFA_MAX_FAILS;
@@ -3458,6 +3649,7 @@ function serializeStaff(row: any) {
     msLinked: row.ms_oid !== undefined ? !!row.ms_oid : undefined,
     datixAccess: row.datix_access !== undefined ? !!row.datix_access : undefined,
     datixRole: row.datix_role ?? null,
+    hrAccess: row.hr_access !== undefined ? !!row.hr_access : undefined,
     menuAccess: row.menu_access !== undefined ? cleanMenuAccess(row.menu_access) : undefined,
   };
 }
@@ -3541,6 +3733,8 @@ async function renderPrivacyPage() {
 <li><strong>If a drug bag is signed out to you or returned by you:</strong> your name, the bag number, the seal colour, whether it was for an event (and which event) or frontline work, the vehicle and call sign, when it was signed out and returned, and whether any items were used.</li>
 <li><strong>If company equipment is issued to you:</strong> your name, the item, when it was issued and returned, and its condition on return.</li>
 <li><strong>Managers and administrators who use Dynamo:</strong> name, work email, phone number, role, sign-in credentials (stored only as a secure hash), and a record of actions taken on each incident.</li>
+<li><strong>If you apply for a job with us:</strong> your name, email address, phone number, town, whether you have the right to work in the UK, driving licence categories, any professional registration, what you tell us about your experience, your CV if you upload one, interview arrangements, notes from our recruitment team, and the results of pre-employment checks (references, right to work, ID, qualifications, driving licence, professional registration and, if offered a role that needs one, a DBS check). We don't ask about health or criminal records on the application form.</li>
+<li><strong>If you work for us and use Dynamo:</strong> your compliance records: DBS check, professional registration, driving licence, right to work and ID (with expiry dates, reference numbers and copies where provided) and mandatory training with completion and expiry dates. DBS details and CVs can only be seen by up to four named people with HR access.</li>
 <li><strong>If you own, upload, approve or review a company policy in the Policy Centre:</strong> your name (taken from your staff account), what you did and when, and any notes you add (for example the reason a version was rejected).</li>
 </ul>
 
@@ -3548,6 +3742,8 @@ async function renderPrivacyPage() {
 <ul>
 <li>To record, investigate and learn from incidents and keep patients, staff and the public safe — <em>legal obligation</em> (including health and safety law, RIDDOR reporting and Care Quality Commission requirements) and <em>legitimate interests</em> in running a safe service.</li>
 <li>Health information is processed for the provision and management of health care and for public health (UK GDPR Article 9(2)(h) and (i), with the conditions in Schedule 1 of the Data Protection Act 2018), and where needed to establish or defend legal claims (Article 9(2)(f)).</li>
+<li>Job applications are processed to decide whether to offer you a job (steps before entering a contract, Article 6(1)(b)) and to meet our legal duties as an employer, such as checking the right to work (Article 6(1)(c)). DBS checks are carried out only for roles that require one, under the employment and safeguarding conditions in Schedule 1 of the Data Protection Act 2018 (UK GDPR Article 10).</li>
+<li>Staff compliance and training records are kept to meet our legal and regulatory duties (for example CQC, health and safety, and driving) (Article 6(1)(c)) and our employment contract with you (Article 6(1)(b)).</li>
 <li>Staff account information is processed to provide secure access to the system — <em>contract</em> (employment) and <em>legitimate interests</em>.</li>
 </ul>
 
@@ -3565,6 +3761,8 @@ async function renderPrivacyPage() {
 <li>Drug bag and medication stock records: ${monthsLabel(r.medMonths, "in line with our records retention schedule (at least 2 years)")} after the bag is returned or the stock movement is made, after which names and notes are removed. Bag numbers, dates and quantities are kept for medicines accountability.</li>
 <li>Documents received from NHS trusts' Datix systems: ${monthsLabel(r.datixMonths, "in line with our records retention schedule (at least 3 years)")} after they are uploaded, then deleted.</li>
 <li>Equipment issue records: for as long as the item is held by the company, so that we can account for it; you can ask for your name to be removed once the item is returned.</li>
+<li>Job applications: if you aren't offered a job, or withdraw, your application, CV and any checks are deleted ${monthsLabel(r.applicantMonths, "after a reasonable period (usually 6 months)")} after the decision. If you're hired, they're kept with your staff records.</li>
+<li>Staff compliance records (DBS, registration, licence, right to work, ID and training): kept while you work for us, and deleted when your staff account is anonymised under the leavers period.</li>
 <li>Policy Centre records (policies, their versions and who approved them): kept as part of our governance records while the policy is in use and afterwards as an archived record. Names come from staff accounts and are anonymised when the account is.</li>
 </ul>
 
@@ -3646,6 +3844,7 @@ const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="
         <div><label>Vehicle checks (months, min 12)</label><input id="rVdi" type="number" min="12"/></div>
         <div><label>Medication records — names removed (months, min 24)</label><input id="rMed" type="number" min="24"/></div>
         <div><label>Datix documents — deleted (months after upload, min 36)</label><input id="rDatix" type="number" min="36"/></div>
+        <div><label>Unsuccessful job applicants — deleted (months, 6 is usual)</label><input id="rApplicant" type="number" min="1"/></div>
       </div>
       <button id="rSave">Save</button> <button id="rPreview" class="ghost">Preview what would be removed</button>
       <p class="muted" id="rLast"></p>
@@ -3822,12 +4021,12 @@ $("anonBtn").onclick = async () => {
 };
 async function loadRetention() {
   const r = await api("/api/gdpr/retention");
-  $("rInc").value = r.incidentMonths ?? ""; $("rCase").value = r.caseNoteMonths ?? ""; $("rStaff").value = r.inactiveStaffMonths ?? ""; $("rVdi").value = r.vdiMonths ?? ""; $("rMed").value = r.medMonths ?? ""; $("rDatix").value = r.datixMonths ?? "";
+  $("rInc").value = r.incidentMonths ?? ""; $("rCase").value = r.caseNoteMonths ?? ""; $("rStaff").value = r.inactiveStaffMonths ?? ""; $("rVdi").value = r.vdiMonths ?? ""; $("rMed").value = r.medMonths ?? ""; $("rDatix").value = r.datixMonths ?? ""; $("rApplicant").value = r.applicantMonths ?? "";
   $("rLast").textContent = r.lastRunAt ? "Last run: " + new Date(r.lastRunAt).toLocaleString("en-GB") : "Not run yet.";
 }
 $("rSave").onclick = async () => {
   try {
-    await api("/api/gdpr/retention", { method: "PUT", body: JSON.stringify({ incidentMonths: $("rInc").value, caseNoteMonths: $("rCase").value, inactiveStaffMonths: $("rStaff").value, vdiMonths: $("rVdi").value, medMonths: $("rMed").value, datixMonths: $("rDatix").value }) });
+    await api("/api/gdpr/retention", { method: "PUT", body: JSON.stringify({ incidentMonths: $("rInc").value, caseNoteMonths: $("rCase").value, inactiveStaffMonths: $("rStaff").value, vdiMonths: $("rVdi").value, medMonths: $("rMed").value, datixMonths: $("rDatix").value, applicantMonths: $("rApplicant").value }) });
     await loadRetention(); $("rOut").innerHTML = '<p>Saved.</p>';
   } catch (e) { $("rOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
 };
@@ -3842,9 +4041,10 @@ $("rPreview").onclick = async () => {
       list("Vehicle checks", p.vdiChecks, (r) => esc(r.vehicleReg) + " — " + esc(new Date(r.createdAt).toLocaleDateString("en-GB"))) +
       list("Drug bag sign-outs (names removed)", p.drugBagMovements, (r) => esc(r.bagNumber) + " — " + esc(new Date(r.signedOutAt).toLocaleDateString("en-GB"))) +
       "<p>Drug bag history entries: " + p.drugBagEventCount + " · Stock movements: " + p.medMovementCount + " (names removed)</p>" +
-      list("Datix documents (deleted)", p.datixDocuments, (r) => esc(r.fileName) + " — " + esc(new Date(r.uploadedAt).toLocaleDateString("en-GB")));
+      list("Datix documents (deleted)", p.datixDocuments, (r) => esc(r.fileName) + " — " + esc(new Date(r.uploadedAt).toLocaleDateString("en-GB"))) +
+      list("Job applicants (deleted)", p.applicants || [], (r) => esc(r.name) + " — " + esc(r.stage));
     $("rRunBox").hidden = !(p.incidents.length || p.caseNotes.length || p.staff.length || p.vdiChecks.length ||
-      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.datixDocuments.length);
+      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.datixDocuments.length || (p.applicants || []).length);
   } catch (e) { $("rOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
 };
 $("rRun").onclick = async () => {
@@ -4076,6 +4276,26 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
         incidentPolicyLinks: await sql`SELECT ip.linked_at, i.ref, p.title FROM incident_policies ip JOIN incidents i ON i.id = ip.incident_id JOIN policies p ON p.id = ip.policy_id WHERE ip.linked_by = ${userId}`,
       }
     : null;
+  // Recruitment: applications matched by email or name; compliance records for a staff account.
+  // DBS details and CVs are only included for admins with HR access.
+  const hrOk = !!auth?.hrAccess;
+  const candRows = (subjEmail || subject.name)
+    ? ((await sql`SELECT c.*, v.title AS vacancy_title FROM candidates c LEFT JOIN vacancies v ON v.id = c.vacancy_id
+        WHERE (${subjEmail}::text IS NOT NULL AND lower(c.email) = lower(${subjEmail})) OR (${like}::text IS NOT NULL AND c.full_name ILIKE ${like})`) as any[])
+    : [];
+  const jobApplications = [];
+  for (const c of candRows) {
+    const checks = (await sql`SELECT kind, status, check_date, expiry_date, reference, notes, file_name FROM candidate_checks WHERE candidate_id = ${c.id}`) as any[];
+    const history = await sql`SELECT at, action, details FROM candidate_events WHERE candidate_id = ${c.id} ORDER BY at`;
+    const { cv_key, cv_type, ...rest } = c;
+    jobApplications.push({ ...rest, cv_name: hrOk ? c.cv_name : (c.cv_key ? "(CV held — only admins with HR access can see it)" : null),
+      checks: checks.map((k) => k.kind === "DBS" && !hrOk ? { kind: k.kind, status: k.status, note: "DBS details only shown to admins with HR access" } : k), history,
+      cvFileNote: c.cv_key ? "The CV file itself must be downloaded from the Recruitment Centre and checked before sending." : null });
+  }
+  const complianceRecords = subject.user?.id
+    ? ((await sql`SELECT t.name AS type, t.restricted, r.reference, r.issued_date, r.expiry_date, r.notes, r.file_name, r.recorded_at, r.verified_at FROM compliance_records r JOIN compliance_types t ON t.id = r.type_id WHERE r.user_id = ${userId}`) as any[])
+        .map((r) => r.restricted && !hrOk ? { type: r.type, issued_date: r.issued_date, expiry_date: r.expiry_date, note: "Details only shown to admins with HR access" } : r)
+    : [];
   const caseNoteIds = (caseNotes as any[]).map((n) => n.id);
   const caseNoteEntries = caseNoteIds.length
     ? await sql`SELECT id, case_note_id, body, author_id, created_at FROM case_note_entries WHERE case_note_id IN ${sql(caseNoteIds)}`
@@ -4100,6 +4320,8 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     emailsSent,
     // Policy Centre: policies this person owns, created, uploaded or approved (names come from the staff account).
     policyRecords,
+    jobApplications,
+    complianceRecords,
     safetyAlertsAcknowledged: safetyAlertAcks,
     safetyAlertsCreated,
     caseNotes,
@@ -4219,6 +4441,11 @@ async function anonymiseSubject(
       WHERE details ~* ${rx} RETURNING id
     `;
     summary.policyHistoryAnonymised = pe.length;
+    const ce = await sql`
+      UPDATE compliance_events SET details = regexp_replace(details, ${rx}, ${label}, 'gi')
+      WHERE details ~* ${rx} RETURNING id
+    `;
+    summary.complianceHistoryAnonymised = ce.length;
     for (const r of rows as any[]) {
       await logIncidentAudit(r.id, auth, "ANONYMISED", `Named individual anonymised following a data protection request`);
     }
@@ -4235,13 +4462,28 @@ async function anonymiseSubject(
 
   // 3. Staff account itself: strip identity and credentials, keep the row so
   //    foreign keys (who did what) still resolve to a placeholder.
+  // Job applications from this person (matched by email) are deleted outright,
+  // with their CV and check files: an applicant's erasure request is a deletion.
+  if (subject.email) {
+    const apps = (await sql`SELECT id FROM candidates WHERE lower(email) = lower(${subject.email})`) as any[];
+    for (const a of apps) await deleteCandidate(a.id);
+    summary.jobApplicationsDeleted = apps.length;
+  }
+  // A staff member's compliance records (DBS, licence, training...) and files are deleted.
+  if (userId) {
+    const recs = (await sql`SELECT id, file_key FROM compliance_records WHERE user_id = ${userId}`) as any[];
+    for (const r of recs) if (r.file_key) await storageDelete(r.file_key).catch(() => {});
+    await sql`DELETE FROM compliance_records WHERE user_id = ${userId}`;
+    await sql`DELETE FROM compliance_exemptions WHERE user_id = ${userId}`;
+    summary.complianceRecordsDeleted = recs.length;
+  }
   if (userId) {
     const randomHash = await bcrypt.hash(crypto.randomUUID() + crypto.randomUUID(), 10);
     await sql`
       UPDATE users SET name = ${label}, email = ${`anonymised-${userId}@invalid.local`}, phone = NULL,
         password_hash = ${randomHash}, active = FALSE, anonymised_at = now(), tokens_valid_after = now(),
         totp_secret = NULL, totp_pending_secret = NULL, totp_enabled_at = NULL, totp_last_step = NULL, mfa_recovery_hashes = NULL,
-        datix_access = FALSE, datix_role = NULL,
+        datix_access = FALSE, datix_role = NULL, hr_access = FALSE,
         deactivated_at = COALESCE(deactivated_at, now())
       WHERE id = ${userId}
     `;
@@ -4297,7 +4539,7 @@ async function anonymiseSubject(
 async function getRetentionSettings() {
   const [row] = await sql`
     SELECT retention_incident_months, retention_case_note_months, retention_inactive_staff_months, retention_last_run_at,
-      retention_vdi_months, retention_med_months, retention_datix_months
+      retention_vdi_months, retention_med_months, retention_datix_months, retention_applicant_months
     FROM app_settings WHERE id = 1
   `;
   return {
@@ -4307,6 +4549,7 @@ async function getRetentionSettings() {
     vdiMonths: row?.retention_vdi_months ?? null,
     medMonths: row?.retention_med_months ?? null,
     datixMonths: row?.retention_datix_months ?? null,
+    applicantMonths: row?.retention_applicant_months ?? null,
     lastRunAt: row?.retention_last_run_at ?? null,
   };
 }
@@ -4379,11 +4622,24 @@ async function retentionCandidates() {
         ORDER BY uploaded_at ASC
       `
     : [];
-  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, datixDocs };
+  // Job applicants who weren't hired: unsuccessful/withdrawn (from the decision
+  // date), or still undecided on a vacancy closed/filled that long ago. Deleted.
+  const applicants = s.applicantMonths
+    ? await sql`
+        SELECT c.id, c.full_name, c.stage, COALESCE(c.decided_at, v.updated_at, c.created_at) AS since FROM candidates c
+        LEFT JOIN vacancies v ON v.id = c.vacancy_id
+        WHERE c.stage <> 'HIRED' AND (
+          (c.stage IN ('REJECTED','WITHDRAWN') AND c.decided_at < now() - make_interval(months => ${s.applicantMonths}))
+          OR (c.stage NOT IN ('REJECTED','WITHDRAWN') AND v.status IN ('CLOSED','FILLED') AND v.updated_at < now() - make_interval(months => ${s.applicantMonths}))
+          OR (c.stage NOT IN ('REJECTED','WITHDRAWN') AND c.vacancy_id IS NULL AND c.updated_at < now() - make_interval(months => ${s.applicantMonths} + 6))
+        ) ORDER BY since
+      `
+    : [];
+  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, datixDocs, applicants };
 }
 
 async function runRetention(auth: any) {
-  const { settings, incidents, caseNotes, staff, vdiChecks, drugBagMovements, datixDocs } = await retentionCandidates();
+  const { settings, incidents, caseNotes, staff, vdiChecks, drugBagMovements, datixDocs, applicants } = await retentionCandidates();
   let filesDeleted = 0;
   let fileErrors = 0;
   // Files are deleted from storage for incidents being anonymised now, and
@@ -4480,8 +4736,13 @@ async function runRetention(auth: any) {
       console.log(`Retention: failed to delete Datix document ${d.id}: ${err}`);
     }
   }
+  let applicantsDeleted = 0;
+  for (const a of applicants as any[]) {
+    try { await deleteCandidate(a.id); applicantsDeleted++; } catch (err) { console.log(`Retention: failed to delete applicant ${a.id}: ${err}`); }
+  }
   await sql`UPDATE app_settings SET retention_last_run_at = now() WHERE id = 1`;
   const result = {
+    applicantsDeleted,
     incidentsAnonymised: incidents.length,
     attachmentsDeleted: filesDeleted,
     attachmentDeleteErrors: fileErrors,
@@ -4499,7 +4760,7 @@ async function runRetention(auth: any) {
     "RETENTION_RUN",
     `Retention run (months — incidents ${settings.incidentMonths ?? "off"}, case notes ${settings.caseNoteMonths ?? "off"}, ` +
       `leavers ${settings.inactiveStaffMonths ?? "off"}, vehicle checks ${settings.vdiMonths ?? "off"}, ` +
-      `medication ${settings.medMonths ?? "off"}, Datix ${settings.datixMonths ?? "off"}): ` +
+      `medication ${settings.medMonths ?? "off"}, Datix ${settings.datixMonths ?? "off"}, applicants ${settings.applicantMonths ?? "off"}): ` +
       Object.entries(result).map(([k, v]) => `${k} ${v}`).join(", ")
   );
   return result;
@@ -4513,7 +4774,7 @@ let retentionRunning = false;
 async function maybeRunRetention() {
   if (retentionRunning) return;
   const s = await getRetentionSettings();
-  if (!s.incidentMonths && !s.caseNoteMonths && !s.inactiveStaffMonths && !s.vdiMonths && !s.medMonths && !s.datixMonths) return;
+  if (!s.incidentMonths && !s.caseNoteMonths && !s.inactiveStaffMonths && !s.vdiMonths && !s.medMonths && !s.datixMonths && !s.applicantMonths) return;
   if (s.lastRunAt && Date.now() - new Date(s.lastRunAt).getTime() < 24 * 3600 * 1000) return;
   retentionRunning = true;
   try {
@@ -4628,7 +4889,7 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
       if (!Number.isFinite(n) || n < min || n > 600) throw new Error(`Retention periods must be between ${min} and 600 months`);
       return n;
     };
-    let incident, caseNote, staff, vdi, med, datix;
+    let incident, caseNote, staff, vdi, med, datix, applicant;
     try {
       // Floors stop an accidental "1" from wiping recent records:
       // incidents at least 3 years (RIDDOR records must be kept 3 years).
@@ -4640,16 +4901,18 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
       med = clean(body.medMonths, 24);
       // Datix documents are incident records: same 3-year floor as incidents.
       datix = clean(body.datixMonths, 36);
+      // Unsuccessful job applicants: at least 1 month (6 is usual).
+      applicant = clean(body.applicantMonths, 1);
     } catch (err: any) {
       return json({ error: err.message }, 400);
     }
     await sql`
       UPDATE app_settings SET retention_incident_months = ${incident}, retention_case_note_months = ${caseNote},
         retention_inactive_staff_months = ${staff}, retention_vdi_months = ${vdi}, retention_med_months = ${med},
-        retention_datix_months = ${datix}, updated_at = now()
+        retention_datix_months = ${datix}, retention_applicant_months = ${applicant}, updated_at = now()
       WHERE id = 1
     `;
-    await logGdpr(auth, "RETENTION_SETTINGS", `Retention set: incidents ${incident ?? "off"}, case notes ${caseNote ?? "off"}, leavers ${staff ?? "off"}, vehicle checks ${vdi ?? "off"}, medication ${med ?? "off"}, Datix ${datix ?? "off"} (months)`);
+    await logGdpr(auth, "RETENTION_SETTINGS", `Retention set: incidents ${incident ?? "off"}, case notes ${caseNote ?? "off"}, leavers ${staff ?? "off"}, vehicle checks ${vdi ?? "off"}, medication ${med ?? "off"}, Datix ${datix ?? "off"}, unsuccessful applicants ${applicant ?? "off"} (months)`);
     return json(await getRetentionSettings());
   }
 
@@ -4665,6 +4928,7 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
       drugBagEventCount: c.drugBagEventCount,
       medMovementCount: c.medMovementCount,
       datixDocuments: (c.datixDocs as any[]).map((r) => ({ id: r.id, fileName: r.file_name, uploadedAt: r.uploaded_at })),
+      applicants: (c.applicants as any[]).map((r) => ({ id: r.id, name: r.full_name, stage: r.stage, since: r.since })),
     });
   }
 
@@ -5029,6 +5293,7 @@ async function nextAssetTag(): Promise<string> {
 // and deletion is recorded in datix_events.
 // =====================================================================
 const DATIX_MAX_BYTES = 25 * 1024 * 1024;
+const HR_MAX_AUTHORISED = 4;
 // Opening, editing and deleting Datix documents is limited to authorised
 // staff (company policy: the two directors, Darren Teale and the Clinical
 // Team Manager): at most this many accounts at a time.
@@ -5440,6 +5705,570 @@ async function handlePolicyRequest(req: Request, url: URL, path: string, method:
   }
 
   return json({ error: "Not found" }, 404);
+}
+
+// =====================================================================
+// Compliance Centre: documents (DBS, registration, licence, right to work,
+// ID) and mandatory training per person, with expiry dates and reminders.
+// People = active Dynamo accounts (crew will be added later).
+// Restricted types (DBS): status and dates are visible to the section;
+// reference numbers, notes and files only to staff with HR access.
+// =====================================================================
+const HR_NOT_AUTHORISED = "Only staff with HR access can see DBS details and CVs. Ask an admin with HR access.";
+const UPLOAD_EXTENSIONS = ["pdf", "doc", "docx", "odt", "rtf", "jpg", "jpeg", "png", "heic"];
+const UPLOAD_MAX_BYTES = 15 * 1024 * 1024;
+
+async function storeUpload(form: FormData, field: string, prefix: string) {
+  const file = form.get(field);
+  if (!file || typeof file === "string" || file.size === 0) return null;
+  if (file.size > UPLOAD_MAX_BYTES) return { error: `"${file.name}" is too large (15 MB max).` };
+  const ext = (String(file.name).match(/\.([A-Za-z0-9]+)$/)?.[1] || "").toLowerCase();
+  if (!UPLOAD_EXTENSIONS.includes(ext)) return { error: `"${file.name}" isn't a supported type. Use PDF, Word or a photo (JPG/PNG).` };
+  const fileName = String(file.name).slice(0, 180);
+  const key = `${prefix}/${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${sanitizeFileName(fileName)}`;
+  await s3.file(key).write(await file.arrayBuffer(), { type: file.type || "application/octet-stream" });
+  return { key, fileName, type: file.type || null, size: file.size };
+}
+function addMonthsDate(dateStr: string, months: number) {
+  const d = new Date(dateStr + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+async function logCompliance(auth: any, userId: number | null, typeId: number | null, recordId: number | null, action: string, details: string) {
+  await sql`INSERT INTO compliance_events (user_id, type_id, record_id, action, actor_id, details) VALUES (${userId}, ${typeId}, ${recordId}, ${action}, ${auth?.sub ?? null}, ${details})`;
+}
+async function complianceTypes(includeInactive = false) {
+  return (await sql`SELECT * FROM compliance_types WHERE ${includeInactive} OR active ORDER BY sort, lower(name)`) as any[];
+}
+function serializeComplianceType(t: any) {
+  return { id: t.id, code: t.code, name: t.name, kind: t.kind, validityMonths: t.validity_months, needsExpiry: t.needs_expiry, restricted: t.restricted, required: t.required, active: t.active, sort: t.sort };
+}
+function complianceStatus(type: any, rec: any, exempt: boolean): string {
+  if (exempt) return "NA";
+  if (!rec) return type.required ? "MISSING" : "NONE";
+  if (type.needs_expiry && rec.expiry_date) {
+    const st = dueStatus(rec.expiry_date);
+    if (st === "OVERDUE") return "EXPIRED";
+    if (st === "DUE_SOON") return "DUE_SOON";
+  }
+  return "OK";
+}
+// Latest record per person and type.
+async function complianceGrid() {
+  const types = await complianceTypes();
+  const people = (await sql`SELECT id, name, role FROM users WHERE active AND removed_at IS NULL AND anonymised_at IS NULL ORDER BY lower(name)`) as any[];
+  const recs = (await sql`
+    SELECT DISTINCT ON (user_id, type_id) * FROM compliance_records
+    ORDER BY user_id, type_id, COALESCE(issued_date, recorded_at::date) DESC, id DESC
+  `) as any[];
+  const ex = (await sql`SELECT user_id, type_id FROM compliance_exemptions`) as any[];
+  const exSet = new Set(ex.map((e) => `${e.user_id}:${e.type_id}`));
+  const recMap = new Map(recs.map((r) => [`${r.user_id}:${r.type_id}`, r]));
+  const cells: Record<string, Record<string, any>> = {};
+  const counts = { expired: 0, dueSoon: 0, missing: 0 };
+  const attention: any[] = [];
+  for (const p of people) {
+    cells[p.id] = {};
+    for (const t of types) {
+      const r = recMap.get(`${p.id}:${t.id}`);
+      const st = complianceStatus(t, r, exSet.has(`${p.id}:${t.id}`));
+      cells[p.id][t.id] = { status: st, expiryDate: toDateStr(r?.expiry_date), recordId: r?.id ?? null };
+      if (st === "EXPIRED") counts.expired++;
+      if (st === "DUE_SOON") counts.dueSoon++;
+      if (st === "MISSING") counts.missing++;
+      if (st === "EXPIRED" || st === "DUE_SOON") attention.push({ userId: p.id, name: p.name, type: t.name, status: st, expiryDate: toDateStr(r?.expiry_date) });
+    }
+  }
+  attention.sort((a, b) => String(a.expiryDate).localeCompare(String(b.expiryDate)));
+  return { types, people, cells, counts, attention };
+}
+async function complianceSummary() {
+  const g = await complianceGrid();
+  return { people: g.people.length, ...g.counts, attention: g.attention.slice(0, 50) };
+}
+function serializeComplianceRecord(r: any, type: any, canSeeRestricted: boolean) {
+  const hide = type?.restricted && !canSeeRestricted;
+  return {
+    id: r.id, typeId: r.type_id, issuedDate: toDateStr(r.issued_date), expiryDate: toDateStr(r.expiry_date),
+    reference: hide ? null : r.reference, notes: hide ? null : r.notes,
+    hasFile: !!r.file_key, fileName: hide ? null : r.file_name, restrictedHidden: !!hide,
+    source: r.source, recordedByName: r.recorded_by_name || null, recordedAt: r.recorded_at,
+    verifiedByName: r.verified_by_name || null, verifiedAt: r.verified_at,
+  };
+}
+
+async function handleComplianceRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/compliance")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+  const hr = !!auth.hrAccess;
+
+  if (path === "/api/compliance/matrix" && method === "GET") {
+    const g = await complianceGrid();
+    return json({ types: g.types.map(serializeComplianceType), people: g.people.map((p) => ({ id: p.id, name: p.name, role: p.role })), cells: g.cells, counts: g.counts, attention: g.attention, youHaveHrAccess: hr });
+  }
+  if (path === "/api/compliance/summary" && method === "GET") return json(await complianceSummary());
+
+  if (path === "/api/compliance/types" && method === "GET") return json((await complianceTypes(true)).map(serializeComplianceType));
+  if (path === "/api/compliance/types" && method === "POST") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can change the list of documents and training." }, 403);
+    const b = await req.json().catch(() => ({}));
+    const name = cleanText(b.name, 120);
+    if (!name) return json({ error: "Enter a name." }, 400);
+    const validity = b.validityMonths === "" || b.validityMonths == null ? null : Math.round(Number(b.validityMonths));
+    if (validity !== null && (!Number.isFinite(validity) || validity < 1 || validity > 120)) return json({ error: "Valid for must be 1–120 months, or blank." }, 400);
+    const [dup] = await sql`SELECT id FROM compliance_types WHERE lower(name) = lower(${name})`;
+    if (dup) return json({ error: "That's already on the list." }, 400);
+    const [t] = await sql`
+      INSERT INTO compliance_types (name, kind, validity_months, needs_expiry, required, sort)
+      VALUES (${name}, ${b.kind === "DOCUMENT" ? "DOCUMENT" : "TRAINING"}, ${validity}, ${b.needsExpiry !== false}, ${b.required !== false}, ${b.kind === "DOCUMENT" ? 60 : 200}) RETURNING *
+    `;
+    await logCompliance(auth, null, t.id, null, "TYPE_ADDED", `${name} added to the compliance list by ${auth.name}`);
+    return json(serializeComplianceType(t), 201);
+  }
+  const tm = path.match(/^\/api\/compliance\/types\/(\d+)$/);
+  if (tm && method === "PUT") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can change the list of documents and training." }, 403);
+    const [t] = await sql`SELECT * FROM compliance_types WHERE id = ${Number(tm[1])}`;
+    if (!t) return json({ error: "Not found" }, 404);
+    const b = await req.json().catch(() => ({}));
+    const name = cleanText(b.name, 120) || t.name;
+    const validity = b.validityMonths === undefined ? t.validity_months : (b.validityMonths === "" || b.validityMonths == null ? null : Math.round(Number(b.validityMonths)));
+    if (validity !== null && (!Number.isFinite(validity) || validity < 1 || validity > 120)) return json({ error: "Valid for must be 1–120 months, or blank." }, 400);
+    const [u] = await sql`
+      UPDATE compliance_types SET name = ${name}, validity_months = ${validity},
+        needs_expiry = ${b.needsExpiry === undefined ? t.needs_expiry : !!b.needsExpiry},
+        required = ${b.required === undefined ? t.required : !!b.required}, active = ${b.active === undefined ? t.active : !!b.active}
+      WHERE id = ${t.id} RETURNING *
+    `;
+    await logCompliance(auth, null, t.id, null, "TYPE_EDITED", `${name} edited by ${auth.name}`);
+    return json(serializeComplianceType(u));
+  }
+
+  const pm = path.match(/^\/api\/compliance\/people\/(\d+)(\/(records|exemptions))?$/);
+  if (pm) {
+    const uid = Number(pm[1]);
+    const [person] = await sql`SELECT id, name, role, active FROM users WHERE id = ${uid} AND removed_at IS NULL AND anonymised_at IS NULL`;
+    if (!person) return json({ error: "Person not found" }, 404);
+    const types = await complianceTypes(true);
+    const typeById = new Map(types.map((t) => [t.id, t]));
+    if (!pm[3] && method === "GET") {
+      const recs = (await sql`
+        SELECT r.*, a.name AS recorded_by_name, v.name AS verified_by_name FROM compliance_records r
+        LEFT JOIN users a ON a.id = r.recorded_by LEFT JOIN users v ON v.id = r.verified_by
+        WHERE r.user_id = ${uid} ORDER BY COALESCE(r.issued_date, r.recorded_at::date) DESC, r.id DESC
+      `) as any[];
+      const ex = (await sql`SELECT e.*, u.name AS set_by_name FROM compliance_exemptions e LEFT JOIN users u ON u.id = e.set_by WHERE e.user_id = ${uid}`) as any[];
+      const events = (await sql`SELECT e.*, u.name AS actor_name FROM compliance_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.user_id = ${uid} ORDER BY e.at DESC LIMIT 300`) as any[];
+      const items = types.filter((t) => t.active).map((t) => {
+        const mine = recs.filter((r) => r.type_id === t.id);
+        const exm = ex.find((e) => e.type_id === t.id);
+        return {
+          type: serializeComplianceType(t), status: complianceStatus(t, mine[0], !!exm),
+          exemption: exm ? { reason: exm.reason, setByName: exm.set_by_name, setAt: exm.set_at } : null,
+          records: mine.map((r) => serializeComplianceRecord(r, t, hr)),
+        };
+      });
+      return json({ person: { id: person.id, name: person.name, role: person.role }, items, youHaveHrAccess: hr,
+        history: events.map((e) => ({ at: e.at, actorName: e.actor_name, details: (typeById.get(e.type_id)?.restricted && !hr) ? String(e.details || "").replace(/ref(erence)? [^;,.]+/gi, "") : e.details })) });
+    }
+    if (pm[3] === "records" && method === "POST") {
+      const form = await req.formData().catch(() => null);
+      if (!form) return json({ error: "Send the record as a form." }, 400);
+      const t = typeById.get(Number(form.get("typeId")));
+      if (!t || !t.active) return json({ error: "Choose what you're recording." }, 400);
+      if (t.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
+      const issued = cleanDate(form.get("issuedDate"));
+      let expiry = cleanDate(form.get("expiryDate"));
+      if (!expiry && issued && t.validity_months) expiry = addMonthsDate(issued, t.validity_months);
+      if (t.needs_expiry && !expiry) return json({ error: "Enter the expiry date (or the date completed, so Dynamo can work it out)." }, 400);
+      if (issued && issued > new Date().toISOString().slice(0, 10)) return json({ error: "The issue / completion date can't be in the future." }, 400);
+      const f = await storeUpload(form, "file", "compliance");
+      if (f && "error" in f) return json({ error: f.error }, 400);
+      const [r] = await sql`
+        INSERT INTO compliance_records (user_id, type_id, reference, issued_date, expiry_date, notes, file_key, file_name, content_type, file_size, recorded_by)
+        VALUES (${uid}, ${t.id}, ${cleanText(form.get("reference"), 80)}, ${issued}, ${expiry}, ${cleanText(form.get("notes"), 1000)},
+          ${f?.key ?? null}, ${f?.fileName ?? null}, ${f?.type ?? null}, ${f?.size ?? null}, ${auth.sub}) RETURNING id
+      `;
+      await logCompliance(auth, uid, t.id, r.id, "RECORDED", `${t.name} recorded for ${person.name} by ${auth.name}${expiry ? `; expires ${expiry.split("-").reverse().join("/")}` : ""}`);
+      return json({ ok: true, id: r.id }, 201);
+    }
+    if (pm[3] === "exemptions" && (method === "POST" || method === "DELETE")) {
+      const b = await req.json().catch(() => ({}));
+      const t = typeById.get(Number(b.typeId));
+      if (!t) return json({ error: "Not found" }, 404);
+      if (method === "POST") {
+        const reason = cleanText(b.reason, 300);
+        if (!reason) return json({ error: "Say why this doesn't apply (for example: doesn't drive for work)." }, 400);
+        await sql`INSERT INTO compliance_exemptions (user_id, type_id, reason, set_by) VALUES (${uid}, ${t.id}, ${reason}, ${auth.sub}) ON CONFLICT (user_id, type_id) DO UPDATE SET reason = EXCLUDED.reason, set_by = EXCLUDED.set_by, set_at = now()`;
+        await logCompliance(auth, uid, t.id, null, "NOT_APPLICABLE", `${t.name} marked not applicable for ${person.name} by ${auth.name}: ${reason}`);
+      } else {
+        await sql`DELETE FROM compliance_exemptions WHERE user_id = ${uid} AND type_id = ${t.id}`;
+        await logCompliance(auth, uid, t.id, null, "APPLICABLE", `${t.name} marked as needed again for ${person.name} by ${auth.name}`);
+      }
+      return json({ ok: true });
+    }
+  }
+
+  const rm = path.match(/^\/api\/compliance\/records\/(\d+)(\/(download|verify))?$/);
+  if (rm) {
+    const [r] = await sql`SELECT r.*, t.name AS type_name, t.restricted, u.name AS person_name FROM compliance_records r JOIN compliance_types t ON t.id = r.type_id JOIN users u ON u.id = r.user_id WHERE r.id = ${Number(rm[1])}`;
+    if (!r) return json({ error: "Record not found" }, 404);
+    if (rm[3] === "download" && method === "GET") {
+      if (r.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
+      if (!r.file_key) return json({ error: "No file attached." }, 404);
+      return json({ url: await storagePresign(r.file_key), fileName: r.file_name });
+    }
+    if (rm[3] === "verify" && method === "POST") {
+      if (r.user_id === auth.sub) return json({ error: "Someone else needs to verify your own records." }, 403);
+      if (r.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
+      await sql`UPDATE compliance_records SET verified_by = ${auth.sub}, verified_at = now() WHERE id = ${r.id}`;
+      await logCompliance(auth, r.user_id, r.type_id, r.id, "VERIFIED", `${r.type_name} for ${r.person_name} verified (original seen) by ${auth.name}`);
+      return json({ ok: true });
+    }
+    if (!rm[3] && method === "DELETE") {
+      if (!isAdmin(auth)) return json({ error: "Only an admin can delete a record entered by mistake." }, 403);
+      if (r.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
+      if (r.file_key) await storageDelete(r.file_key).catch(() => {});
+      await sql`DELETE FROM compliance_records WHERE id = ${r.id}`;
+      await logCompliance(auth, r.user_id, r.type_id, null, "DELETED", `${r.type_name} record for ${r.person_name} deleted (entered by mistake) by ${auth.name}`);
+      return json({ ok: true });
+    }
+  }
+  return json({ error: "Not found" }, 404);
+}
+
+// =====================================================================
+// Recruitment Centre: vacancies, applicants (stages), CVs (HR access only),
+// notes, pre-employment checks, and moving a hire's checks into Compliance
+// (only for people with a Dynamo account for now).
+// =====================================================================
+const CANDIDATE_STAGES = ["APPLIED", "SHORTLISTED", "INTERVIEW", "OFFER", "HIRED", "REJECTED", "WITHDRAWN"];
+const CANDIDATE_STAGE_LABEL: Record<string, string> = { APPLIED: "Applied", SHORTLISTED: "Shortlisted", INTERVIEW: "Interview", OFFER: "Offer", HIRED: "Hired", REJECTED: "Unsuccessful", WITHDRAWN: "Withdrawn" };
+const CHECK_KINDS: { kind: string; label: string; restricted?: boolean; compliance?: string }[] = [
+  { kind: "REFERENCE_1", label: "First reference" },
+  { kind: "REFERENCE_2", label: "Second reference" },
+  { kind: "RIGHT_TO_WORK", label: "Right to work", compliance: "RTW" },
+  { kind: "ID", label: "Photo ID", compliance: "ID" },
+  { kind: "DBS", label: "DBS check (enhanced)", restricted: true, compliance: "DBS" },
+  { kind: "DRIVING_LICENCE", label: "Driving licence", compliance: "LICENCE" },
+  { kind: "REGISTRATION", label: "Professional registration", compliance: "REGISTRATION" },
+  { kind: "QUALIFICATIONS", label: "Qualifications / certificates" },
+];
+const CHECK_STATUS = ["TO_DO", "REQUESTED", "DONE", "CONCERN", "NA"];
+// Delete an applicant completely (record, checks, history and files).
+async function deleteCandidate(id: number) {
+  const [c] = await sql`SELECT cv_key FROM candidates WHERE id = ${id}`;
+  const files = (await sql`SELECT file_key FROM candidate_checks WHERE candidate_id = ${id} AND file_key IS NOT NULL`) as any[];
+  for (const k of [c?.cv_key, ...files.map((f) => f.file_key)].filter(Boolean)) await storageDelete(k);
+  await sql`DELETE FROM candidates WHERE id = ${id}`;
+}
+async function logCandidate(candidateId: number, auth: any, action: string, details: string) {
+  await sql`INSERT INTO candidate_events (candidate_id, action, actor_id, details) VALUES (${candidateId}, ${action}, ${auth?.sub ?? null}, ${details})`;
+}
+function serializeVacancy(v: any) {
+  return { id: v.id, title: v.title, location: v.location, employmentType: v.employment_type, salary: v.salary, description: v.description,
+    closingDate: toDateStr(v.closing_date), status: v.status, public: v.public, createdAt: v.created_at, updatedAt: v.updated_at,
+    applicants: v.applicants ?? undefined, activeApplicants: v.active_applicants ?? undefined };
+}
+function serializeCandidate(c: any, hr: boolean) {
+  return { id: c.id, vacancyId: c.vacancy_id, vacancyTitle: c.vacancy_title || null, fullName: c.full_name, email: c.email, phone: c.phone, town: c.town,
+    rightToWork: c.right_to_work, drivingLicence: c.driving_licence, registration: c.registration, experience: c.experience,
+    source: c.source, stage: c.stage, stageLabel: CANDIDATE_STAGE_LABEL[c.stage] || c.stage, interviewAt: c.interview_at,
+    hasCv: !!c.cv_key, cvName: hr ? c.cv_name : null, consentAt: c.consent_at, linkedUserId: c.linked_user_id, linkedUserName: c.linked_user_name || null,
+    createdAt: c.created_at, updatedAt: c.updated_at, decidedAt: c.decided_at,
+    checksDone: c.checks_done ?? undefined, checksTotal: CHECK_KINDS.length };
+}
+async function candidateChecks(candidateId: number, hr: boolean) {
+  const rows = (await sql`SELECT k.*, u.name AS updated_by_name FROM candidate_checks k LEFT JOIN users u ON u.id = k.updated_by WHERE candidate_id = ${candidateId}`) as any[];
+  return CHECK_KINDS.map((k) => {
+    const r = rows.find((x) => x.kind === k.kind);
+    const hide = k.restricted && !hr;
+    return { kind: k.kind, label: k.label, restricted: !!k.restricted, status: r?.status || "TO_DO", checkDate: toDateStr(r?.check_date), expiryDate: toDateStr(r?.expiry_date),
+      reference: hide ? null : r?.reference ?? null, notes: hide ? null : r?.notes ?? null, hasFile: !!r?.file_key, fileName: hide ? null : r?.file_name ?? null,
+      restrictedHidden: !!hide, updatedByName: r?.updated_by_name || null, updatedAt: r?.updated_at || null };
+  });
+}
+async function recruitmentSummary() {
+  const [r] = await sql`
+    SELECT (SELECT COUNT(*) FROM vacancies WHERE status = 'OPEN')::int AS open_vacancies,
+      (SELECT COUNT(*) FROM candidates WHERE stage = 'APPLIED')::int AS new_applicants,
+      (SELECT COUNT(*) FROM candidates WHERE stage IN ('SHORTLISTED','INTERVIEW','OFFER'))::int AS in_progress,
+      (SELECT COUNT(*) FROM candidates WHERE stage = 'INTERVIEW' AND interview_at >= now() AND interview_at < now() + interval '7 days')::int AS interviews_this_week
+  `;
+  return { openVacancies: r.open_vacancies, newApplicants: r.new_applicants, inProgress: r.in_progress, interviewsThisWeek: r.interviews_this_week };
+}
+
+async function handleRecruitmentRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/recruitment")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+  const hr = !!auth.hrAccess;
+
+  if (path === "/api/recruitment/summary" && method === "GET") return json(await recruitmentSummary());
+
+  if (path === "/api/recruitment/vacancies" && method === "GET") {
+    const rows = await sql`
+      SELECT v.*, (SELECT COUNT(*) FROM candidates c WHERE c.vacancy_id = v.id)::int AS applicants,
+        (SELECT COUNT(*) FROM candidates c WHERE c.vacancy_id = v.id AND c.stage NOT IN ('HIRED','REJECTED','WITHDRAWN'))::int AS active_applicants
+      FROM vacancies v ORDER BY (v.status = 'OPEN') DESC, v.created_at DESC
+    `;
+    return json((rows as any[]).map(serializeVacancy));
+  }
+  if (path === "/api/recruitment/vacancies" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const title = cleanText(b.title, 150);
+    if (!title) return json({ error: "Enter the job title." }, 400);
+    const [v] = await sql`
+      INSERT INTO vacancies (title, location, employment_type, salary, description, closing_date, public, created_by)
+      VALUES (${title}, ${cleanText(b.location, 100)}, ${cleanText(b.employmentType, 60)}, ${cleanText(b.salary, 80)}, ${cleanText(b.description, 4000)},
+        ${cleanDate(b.closingDate)}, ${b.public !== false}, ${auth.sub}) RETURNING *
+    `;
+    return json(serializeVacancy(v), 201);
+  }
+  const vm = path.match(/^\/api\/recruitment\/vacancies\/(\d+)$/);
+  if (vm && method === "PUT") {
+    const [v0] = await sql`SELECT * FROM vacancies WHERE id = ${Number(vm[1])}`;
+    if (!v0) return json({ error: "Not found" }, 404);
+    const b = await req.json().catch(() => ({}));
+    const status = ["OPEN", "CLOSED", "FILLED"].includes(b.status) ? b.status : v0.status;
+    const [v] = await sql`
+      UPDATE vacancies SET title = ${cleanText(b.title, 150) || v0.title}, location = ${b.location === undefined ? v0.location : cleanText(b.location, 100)},
+        employment_type = ${b.employmentType === undefined ? v0.employment_type : cleanText(b.employmentType, 60)},
+        salary = ${b.salary === undefined ? v0.salary : cleanText(b.salary, 80)}, description = ${b.description === undefined ? v0.description : cleanText(b.description, 4000)},
+        closing_date = ${b.closingDate === undefined ? v0.closing_date : cleanDate(b.closingDate)}, public = ${b.public === undefined ? v0.public : !!b.public},
+        status = ${status}, updated_at = now() WHERE id = ${v0.id} RETURNING *
+    `;
+    return json(serializeVacancy(v));
+  }
+
+  if (path === "/api/recruitment/candidates" && method === "GET") {
+    const vacancyId = url.searchParams.get("vacancyId");
+    const rows = await sql`
+      SELECT c.*, v.title AS vacancy_title, u.name AS linked_user_name,
+        (SELECT COUNT(*) FROM candidate_checks k WHERE k.candidate_id = c.id AND k.status IN ('DONE','NA'))::int AS checks_done
+      FROM candidates c LEFT JOIN vacancies v ON v.id = c.vacancy_id LEFT JOIN users u ON u.id = c.linked_user_id
+      WHERE (${vacancyId}::int IS NULL OR c.vacancy_id = ${vacancyId}::int)
+      ORDER BY c.created_at DESC LIMIT 2000
+    `;
+    return json((rows as any[]).map((c) => serializeCandidate(c, hr)));
+  }
+  if (path === "/api/recruitment/candidates" && method === "POST") {
+    const form = await req.formData().catch(() => null);
+    if (!form) return json({ error: "Send the applicant as a form." }, 400);
+    const name = cleanText(form.get("fullName"), 120);
+    if (!name) return json({ error: "Enter the applicant's name." }, 400);
+    const vacancyId = form.get("vacancyId") ? Number(form.get("vacancyId")) : null;
+    if (vacancyId) { const [v] = await sql`SELECT id FROM vacancies WHERE id = ${vacancyId}`; if (!v) return json({ error: "Choose a vacancy from the list." }, 400); }
+    const f = await storeUpload(form, "cv", "recruitment");
+    if (f && "error" in f) return json({ error: f.error }, 400);
+    if (f && !hr) { await storageDelete(f.key).catch(() => {}); return json({ error: "Only staff with HR access can upload CVs. Add the applicant without the CV, and ask someone with HR access to add it." }, 403); }
+    const rtw = form.get("rightToWork");
+    const [c] = await sql`
+      INSERT INTO candidates (vacancy_id, full_name, email, phone, town, right_to_work, driving_licence, registration, experience, source, cv_key, cv_name, cv_type, cv_size, created_by)
+      VALUES (${vacancyId}, ${name}, ${cleanText(form.get("email"), 160)}, ${cleanText(form.get("phone"), 40)}, ${cleanText(form.get("town"), 80)},
+        ${rtw === "yes" ? true : rtw === "no" ? false : null}, ${cleanText(form.get("drivingLicence"), 60)}, ${cleanText(form.get("registration"), 100)},
+        ${cleanText(form.get("experience"), 4000)}, 'MANUAL', ${f?.key ?? null}, ${f?.fileName ?? null}, ${f?.type ?? null}, ${f?.size ?? null}, ${auth.sub}) RETURNING id
+    `;
+    await logCandidate(c.id, auth, "ADDED", `Applicant added by ${auth.name}`);
+    return json({ ok: true, id: c.id }, 201);
+  }
+
+  const cm = path.match(/^\/api\/recruitment\/candidates\/(\d+)(\/(stage|notes|cv|checks|handover))?(\/([A-Z_0-9]+)(\/download)?)?$/);
+  if (!cm) return json({ error: "Not found" }, 404);
+  const cid = Number(cm[1]);
+  const action = cm[3] || null;
+  const [c] = await sql`SELECT c.*, v.title AS vacancy_title, u.name AS linked_user_name FROM candidates c LEFT JOIN vacancies v ON v.id = c.vacancy_id LEFT JOIN users u ON u.id = c.linked_user_id WHERE c.id = ${cid}`;
+  if (!c) return json({ error: "Applicant not found" }, 404);
+
+  if (!action && method === "GET") {
+    const events = await sql`SELECT e.*, u.name AS actor_name FROM candidate_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.candidate_id = ${cid} ORDER BY e.at DESC, e.id DESC LIMIT 500`;
+    return json({ ...serializeCandidate(c, hr), checks: await candidateChecks(cid, hr), youHaveHrAccess: hr,
+      history: (events as any[]).map((e) => ({ at: e.at, action: e.action, actorName: e.actor_name, details: e.details })) });
+  }
+  if (!action && method === "PUT") {
+    const b = await req.json().catch(() => ({}));
+    const rtw = b.rightToWork === undefined ? c.right_to_work : b.rightToWork === true ? true : b.rightToWork === false ? false : null;
+    let vacancyId = b.vacancyId === undefined ? c.vacancy_id : (b.vacancyId ? Number(b.vacancyId) : null);
+    await sql`
+      UPDATE candidates SET full_name = ${cleanText(b.fullName, 120) || c.full_name}, email = ${b.email === undefined ? c.email : cleanText(b.email, 160)},
+        phone = ${b.phone === undefined ? c.phone : cleanText(b.phone, 40)}, town = ${b.town === undefined ? c.town : cleanText(b.town, 80)}, right_to_work = ${rtw},
+        driving_licence = ${b.drivingLicence === undefined ? c.driving_licence : cleanText(b.drivingLicence, 60)},
+        registration = ${b.registration === undefined ? c.registration : cleanText(b.registration, 100)},
+        experience = ${b.experience === undefined ? c.experience : cleanText(b.experience, 4000)}, vacancy_id = ${vacancyId}, updated_at = now()
+      WHERE id = ${cid}
+    `;
+    await logCandidate(cid, auth, "EDITED", `Details edited by ${auth.name}`);
+    return json({ ok: true });
+  }
+  if (action === "stage" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const stage = String(b.stage || "");
+    if (!CANDIDATE_STAGES.includes(stage)) return json({ error: "Choose a stage." }, 400);
+    let interviewAt = c.interview_at;
+    if (stage === "INTERVIEW") {
+      if (b.interviewAt) { const d = new Date(b.interviewAt); if (isNaN(d.getTime())) return json({ error: "Enter a valid interview date and time." }, 400); interviewAt = d; }
+    }
+    if (stage === "HIRED") {
+      const checks = await candidateChecks(cid, true);
+      const outstanding = checks.filter((k) => k.status !== "DONE" && k.status !== "NA");
+      if (outstanding.length) return json({ error: `Finish the pre-employment checks first (mark each as Done or Not needed): ${outstanding.map((k) => k.label).join(", ")}.` }, 400);
+    }
+    const decided = ["HIRED", "REJECTED", "WITHDRAWN"].includes(stage);
+    await sql`UPDATE candidates SET stage = ${stage}, interview_at = ${interviewAt}, decided_at = ${decided ? sql`now()` : null}, updated_at = now() WHERE id = ${cid}`;
+    await logCandidate(cid, auth, "STAGE", `Moved to ${CANDIDATE_STAGE_LABEL[stage]}${stage === "INTERVIEW" && interviewAt ? ` (interview ${new Date(interviewAt).toLocaleString("en-GB", { timeZone: "Europe/London" })})` : ""} by ${auth.name}${cleanText(b.note, 500) ? `: ${cleanText(b.note, 500)}` : ""}`);
+    return json({ ok: true });
+  }
+  if (action === "notes" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const note = cleanText(b.note, 2000);
+    if (!note) return json({ error: "Write the note." }, 400);
+    await logCandidate(cid, auth, "NOTE", `${auth.name}: ${note}`);
+    return json({ ok: true }, 201);
+  }
+  if (action === "cv") {
+    if (!hr) return json({ error: HR_NOT_AUTHORISED }, 403);
+    if (method === "GET" && cm[6]) return json({ error: "Not found" }, 404);
+    if (method === "GET") {
+      if (!c.cv_key) return json({ error: "No CV uploaded." }, 404);
+      return json({ url: await storagePresign(c.cv_key), fileName: c.cv_name });
+    }
+    if (method === "POST") {
+      const form = await req.formData().catch(() => null);
+      const f = form ? await storeUpload(form, "cv", "recruitment") : null;
+      if (!f) return json({ error: "Choose the CV file." }, 400);
+      if ("error" in f) return json({ error: f.error }, 400);
+      if (c.cv_key) await storageDelete(c.cv_key).catch(() => {});
+      await sql`UPDATE candidates SET cv_key = ${f.key}, cv_name = ${f.fileName}, cv_type = ${f.type}, cv_size = ${f.size}, updated_at = now() WHERE id = ${cid}`;
+      await logCandidate(cid, auth, "CV", `CV uploaded by ${auth.name}`);
+      return json({ ok: true });
+    }
+  }
+  if (action === "checks" && cm[5]) {
+    const k = CHECK_KINDS.find((x) => x.kind === cm[5]);
+    if (!k) return json({ error: "Not found" }, 404);
+    if (k.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
+    if (cm[6] && method === "GET") {
+      const [r] = await sql`SELECT file_key, file_name FROM candidate_checks WHERE candidate_id = ${cid} AND kind = ${k.kind}`;
+      if (!r?.file_key) return json({ error: "No file attached." }, 404);
+      return json({ url: await storagePresign(r.file_key), fileName: r.file_name });
+    }
+    if (method === "POST") {
+      const form = await req.formData().catch(() => null);
+      if (!form) return json({ error: "Send the check as a form." }, 400);
+      const status = String(form.get("status") || "TO_DO");
+      if (!CHECK_STATUS.includes(status)) return json({ error: "Choose a status." }, 400);
+      const f = await storeUpload(form, "file", "recruitment");
+      if (f && "error" in f) return json({ error: f.error }, 400);
+      const [old] = await sql`SELECT file_key FROM candidate_checks WHERE candidate_id = ${cid} AND kind = ${k.kind}`;
+      if (f && old?.file_key) await storageDelete(old.file_key).catch(() => {});
+      await sql`
+        INSERT INTO candidate_checks (candidate_id, kind, status, check_date, expiry_date, reference, notes, file_key, file_name, content_type, file_size, updated_by)
+        VALUES (${cid}, ${k.kind}, ${status}, ${cleanDate(form.get("checkDate"))}, ${cleanDate(form.get("expiryDate"))}, ${cleanText(form.get("reference"), 80)},
+          ${cleanText(form.get("notes"), 1000)}, ${f?.key ?? null}, ${f?.fileName ?? null}, ${f?.type ?? null}, ${f?.size ?? null}, ${auth.sub})
+        ON CONFLICT (candidate_id, kind) DO UPDATE SET status = EXCLUDED.status, check_date = EXCLUDED.check_date, expiry_date = EXCLUDED.expiry_date,
+          reference = EXCLUDED.reference, notes = EXCLUDED.notes,
+          file_key = COALESCE(EXCLUDED.file_key, candidate_checks.file_key), file_name = COALESCE(EXCLUDED.file_name, candidate_checks.file_name),
+          content_type = COALESCE(EXCLUDED.content_type, candidate_checks.content_type), file_size = COALESCE(EXCLUDED.file_size, candidate_checks.file_size),
+          updated_by = EXCLUDED.updated_by, updated_at = now()
+      `;
+      const statusLabel: Record<string, string> = { TO_DO: "To do", REQUESTED: "Requested", DONE: "Done", CONCERN: "Concern", NA: "Not needed" };
+      await logCandidate(cid, auth, "CHECK", `${k.label}: ${statusLabel[status]} (by ${auth.name})`);
+      return json({ ok: true });
+    }
+  }
+  if (action === "handover" && method === "POST") {
+    if (!hr) return json({ error: "Moving checks into the Compliance Centre needs HR access (it includes DBS details)." }, 403);
+    if (c.stage !== "HIRED") return json({ error: "Mark the applicant as Hired first." }, 400);
+    const b = await req.json().catch(() => ({}));
+    const uid = Number(b.userId);
+    const [u] = await sql`SELECT id, name FROM users WHERE id = ${uid} AND active AND removed_at IS NULL AND anonymised_at IS NULL`;
+    if (!u) return json({ error: "Choose their Dynamo staff account. (Crew without a Dynamo account will be added later; their checks stay here for now.)" }, 400);
+    const checks = (await sql`SELECT * FROM candidate_checks WHERE candidate_id = ${cid} AND status = 'DONE'`) as any[];
+    const types = await complianceTypes(true);
+    let moved = 0;
+    for (const k of CHECK_KINDS) {
+      if (!k.compliance) continue;
+      const r = checks.find((x) => x.kind === k.kind);
+      const t = types.find((x) => x.code === k.compliance);
+      if (!r || !t) continue;
+      let fileKey: string | null = null;
+      if (r.file_key) {
+        // Copy the file so Compliance keeps it even after the applicant record is deleted under retention.
+        fileKey = `compliance/${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${sanitizeFileName(r.file_name || "file")}`;
+        await s3.file(fileKey).write(await storageRead(r.file_key), { type: r.content_type || "application/octet-stream" });
+      }
+      let expiry = toDateStr(r.expiry_date);
+      const issued = toDateStr(r.check_date);
+      if (!expiry && issued && t.validity_months) expiry = addMonthsDate(issued, t.validity_months);
+      const [rec] = await sql`
+        INSERT INTO compliance_records (user_id, type_id, reference, issued_date, expiry_date, notes, file_key, file_name, content_type, file_size, source, recorded_by, verified_by, verified_at)
+        VALUES (${u.id}, ${t.id}, ${r.reference}, ${issued}, ${expiry}, ${r.notes}, ${fileKey}, ${r.file_name}, ${r.content_type}, ${r.file_size}, 'RECRUITMENT', ${auth.sub}, ${r.updated_by}, ${r.updated_at})
+        RETURNING id
+      `;
+      await logCompliance(auth, u.id, t.id, rec.id, "RECORDED", `${t.name} for ${u.name} brought across from recruitment by ${auth.name}`);
+      moved++;
+    }
+    await sql`UPDATE candidates SET linked_user_id = ${u.id}, updated_at = now() WHERE id = ${cid}`;
+    await logCandidate(cid, auth, "HANDOVER", `${moved} check(s) moved into the Compliance Centre for ${u.name} by ${auth.name}`);
+    return json({ ok: true, moved });
+  }
+  return json({ error: "Not found" }, 404);
+}
+
+// Public job application form (no login). Open, public vacancies only.
+const APPLY_WINDOW_MS = 60 * 60 * 1000;
+const APPLY_MAX_PER_IP = 10;
+async function handlePublicApplyRequest(req: Request, path: string, method: string, ip: string): Promise<Response | null> {
+  if (path === "/api/public/vacancies" && method === "GET") {
+    const rows = await sql`SELECT * FROM vacancies WHERE status = 'OPEN' AND public AND (closing_date IS NULL OR closing_date >= CURRENT_DATE) ORDER BY created_at DESC`;
+    return json((rows as any[]).map((v) => ({ id: v.id, title: v.title, location: v.location, employmentType: v.employment_type, salary: v.salary, description: v.description, closingDate: toDateStr(v.closing_date) })));
+  }
+  if (path === "/api/public/apply" && method === "POST") {
+    const key = `public-apply:${ip}`;
+    if (recentAttempts(key, APPLY_WINDOW_MS).length >= APPLY_MAX_PER_IP) return json({ error: "Too many applications from this connection. Please try again later." }, 429);
+    const form = await req.formData().catch(() => null);
+    if (!form) return json({ error: "Please fill in the form." }, 400);
+    if (String(form.get("website") || "").trim()) return json({ ok: true }); // spam trap: humans never fill this hidden field
+    recordAttempt(key);
+    const name = cleanText(form.get("fullName"), 120);
+    const email = cleanText(form.get("email"), 160);
+    const phone = cleanText(form.get("phone"), 40);
+    const experience = cleanText(form.get("experience"), 4000);
+    if (!name || !email || !phone) return json({ error: "Please enter your name, email address and phone number." }, 400);
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ error: "Please check your email address." }, 400);
+    if (!experience) return json({ error: "Please tell us a little about your experience." }, 400);
+    if (form.get("consent") !== "yes") return json({ error: "Please confirm you've read how we use your information." }, 400);
+    const rtw = form.get("rightToWork");
+    if (rtw !== "yes" && rtw !== "no") return json({ error: "Please say whether you have the right to work in the UK." }, 400);
+    let vacancyId: number | null = form.get("vacancyId") ? Number(form.get("vacancyId")) : null;
+    if (vacancyId) {
+      const [v] = await sql`SELECT id FROM vacancies WHERE id = ${vacancyId} AND status = 'OPEN' AND public AND (closing_date IS NULL OR closing_date >= CURRENT_DATE)`;
+      if (!v) return json({ error: "That job is no longer open. Please choose another or apply generally." }, 400);
+    }
+    const f = await storeUpload(form, "cv", "recruitment");
+    if (f && "error" in f) return json({ error: f.error }, 400);
+    const [c] = await sql`
+      INSERT INTO candidates (vacancy_id, full_name, email, phone, town, right_to_work, driving_licence, registration, experience, source, cv_key, cv_name, cv_type, cv_size, consent_at)
+      VALUES (${vacancyId}, ${name}, ${email}, ${phone}, ${cleanText(form.get("town"), 80)}, ${rtw === "yes"}, ${cleanText(form.get("drivingLicence"), 60)},
+        ${cleanText(form.get("registration"), 100)}, ${experience}, 'ONLINE', ${f?.key ?? null}, ${f?.fileName ?? null}, ${f?.type ?? null}, ${f?.size ?? null}, now())
+      RETURNING id
+    `;
+    await logCandidate(c.id, null, "APPLIED", "Applied online");
+    if (mailProvider()) {
+      sendMail({ to: [email], subject: "We've received your application — Medical Emergency Solutions",
+        text: `Dear ${name},\n\nThank you for applying to Medical Emergency Solutions. We've received your application and will be in touch.\n\nYou can read how we use your information here: ${publicOrigin(req)}/privacy\n`,
+        html: emailShell(`<h2>Thank you for your application</h2><p>Dear ${escapeHtml(name)},</p><p>Thank you for applying to Medical Emergency Solutions. We've received your application and will be in touch.</p><p><a href="${publicOrigin(req)}/privacy">How we use your information</a></p>`),
+        kind: "Application received", actor: null }).catch(() => {});
+    }
+    return json({ ok: true }, 201);
+  }
+  if ((path === "/apply/qr.svg") && method === "GET") {
+    const svg = await QRCode.toString(`${publicOrigin(req)}/apply`, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+    return new Response(svg, { headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store" } });
+  }
+  return null;
 }
 
 async function handleDatixRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
@@ -7990,6 +8819,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (meetingsResponse) return meetingsResponse;
     const publicBagResponse = await handlePublicDrugBagRequest(req, path, method, ip);
     if (publicBagResponse) return publicBagResponse;
+    const publicApplyResponse = await handlePublicApplyRequest(req, path, method, ip);
+    if (publicApplyResponse) return publicApplyResponse;
     const medStoreResponse = await handleMedStoreRequest(req, url, path, method);
     if (medStoreResponse) return medStoreResponse;
     const medicationResponse = await handleMedicationRequest(req, url, path, method);
@@ -8000,6 +8831,10 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (datixResponse) return datixResponse;
     const policyResponse = await handlePolicyRequest(req, url, path, method);
     if (policyResponse) return policyResponse;
+    const complianceResponse = await handleComplianceRequest(req, url, path, method);
+    if (complianceResponse) return complianceResponse;
+    const recruitmentResponse = await handleRecruitmentRequest(req, url, path, method);
+    if (recruitmentResponse) return recruitmentResponse;
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.
@@ -8187,10 +9022,10 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
     if (path === "/api/auth/me" && method === "GET") {
       const auth = await getAuth(req);
       if (!auth) return json({ error: "Unauthorized" }, 401);
-      const [user] = await sql`SELECT id, name, email, phone, role, datix_access, menu_access FROM users WHERE id = ${auth.sub}`;
+      const [user] = await sql`SELECT id, name, email, phone, role, datix_access, hr_access, menu_access FROM users WHERE id = ${auth.sub}`;
       if (!user) return json({ error: "Unauthorized" }, 401);
-      const { datix_access, menu_access, ...rest } = user;
-      return json({ ...rest, datixAccess: !!datix_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(menu_access) });
+      const { datix_access, hr_access, menu_access, ...rest } = user;
+      return json({ ...rest, datixAccess: !!datix_access, hrAccess: !!hr_access, menuAccess: user.role === "ADMIN" ? [...MENU_SECTIONS] : cleanMenuAccess(menu_access) });
     }
 
     if (path === "/api/me" && method === "PUT") {
@@ -8240,7 +9075,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         })));
       }
       const rows = await sql`
-        SELECT id, name, email, phone, role, active, totp_enabled_at, ms_oid, datix_access, datix_role, menu_access FROM users
+        SELECT id, name, email, phone, role, active, totp_enabled_at, ms_oid, datix_access, datix_role, hr_access, menu_access FROM users
         WHERE removed_at IS NULL AND anonymised_at IS NULL ORDER BY name
       `;
       return json(rows.map(serializeStaff));
@@ -8438,6 +9273,22 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
           if (n === 0) return json({ error: "You're the only admin with Datix access. Give another admin access before removing your own." }, 400);
         }
       }
+      // HR access (DBS details, applicants' CVs): same rules as Datix access.
+      const [hrBefore] = await sql`SELECT hr_access FROM users WHERE id = ${id}`;
+      const wantHr = body.hrAccess === undefined ? !!hrBefore.hr_access : body.hrAccess === true;
+      const hrChanged = wantHr !== !!hrBefore.hr_access;
+      if (hrChanged) {
+        if (!isAdmin(auth) || !auth.hrAccess) return json({ error: "Only an admin who has HR access can change who can see DBS details and CVs." }, 403);
+        if (wantHr) {
+          const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM users WHERE hr_access = TRUE AND active = TRUE AND id <> ${id}`;
+          if (n >= HR_MAX_AUTHORISED) return json({ error: `Only ${HR_MAX_AUTHORISED} people can have HR access. Remove someone's access first.` }, 400);
+          if (newActive === false) return json({ error: "An inactive account can't have HR access." }, 400);
+        }
+        if (!wantHr && id === auth.sub) {
+          const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM users WHERE hr_access = TRUE AND active = TRUE AND role = 'ADMIN' AND id <> ${id}`;
+          if (n === 0) return json({ error: "You're the only admin with HR access. Give another admin access before removing your own." }, 400);
+        }
+      }
       if (body.password) {
         const problem = passwordProblem(body.password, target.email);
         if (problem) return json({ error: problem }, 400);
@@ -8473,6 +9324,14 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         await logGdpr(auth, wantDatix ? "DATIX_ACCESS_GRANTED" : "DATIX_ACCESS_REMOVED",
           `Staff account #${id} ${wantDatix ? `given Datix access${wantDatixRole ? ` (${wantDatixRole})` : ""}` : "removed from Datix access"}`);
       }
+      if (hrChanged) {
+        await sql`UPDATE users SET hr_access = ${wantHr} WHERE id = ${id}`;
+        await logGdpr(auth, wantHr ? "HR_ACCESS_GRANTED" : "HR_ACCESS_REMOVED", `Staff account #${id} ${wantHr ? "given" : "removed from"} HR access (DBS details and CVs)`);
+      }
+      if (newActive === false && (hrBefore.hr_access || (hrChanged && wantHr))) {
+        await sql`UPDATE users SET hr_access = FALSE WHERE id = ${id}`;
+        await logGdpr(auth, "HR_ACCESS_REMOVED", `Staff account #${id} removed from HR access (account deactivated)`);
+      }
       // Deactivating an account removes its Datix access.
       if (newActive === false && (datixBefore.datix_access || (datixChanged && wantDatix))) {
         await sql`UPDATE users SET datix_access = FALSE, datix_role = NULL WHERE id = ${id}`;
@@ -8484,7 +9343,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         await logGdpr(auth, newRole === "ADMIN" ? "ADMIN_GRANTED" : "ADMIN_REMOVED",
           `Staff account #${id} ${newRole === "ADMIN" ? "given" : "removed from"} admin access`);
       }
-      const [fresh] = await sql`SELECT id, name, email, phone, role, active, totp_enabled_at, datix_access, datix_role FROM users WHERE id = ${id}`;
+      const [fresh] = await sql`SELECT id, name, email, phone, role, active, totp_enabled_at, datix_access, datix_role, hr_access FROM users WHERE id = ${id}`;
       return json(serializeStaff(fresh));
     }
 
@@ -8494,7 +9353,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
       const id = Number(staffIdMatch[1]);
       if (id === auth.sub) return json({ error: "You can't remove your own account." }, 400);
-      const [target] = await sql`SELECT id, role, active, datix_access, removed_at FROM users WHERE id = ${id}`;
+      const [target] = await sql`SELECT id, role, active, datix_access, hr_access, removed_at FROM users WHERE id = ${id}`;
       if (!target) return new Response(null, { status: 204 });
       if (target.role === "ADMIN" && !isAdmin(auth)) return json({ error: "Only an admin can remove an admin account." }, 403);
       if (target.removed_at) return new Response(null, { status: 204 });
@@ -8502,12 +9361,16 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM users WHERE datix_access = TRUE AND active = TRUE AND role = 'ADMIN' AND id <> ${id}`;
         if (n === 0) return json({ error: "This is the only admin with Datix access. Give another admin Datix access first." }, 400);
       }
+      if (target.hr_access) {
+        const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM users WHERE hr_access = TRUE AND active = TRUE AND role = 'ADMIN' AND id <> ${id}`;
+        if (n === 0) return json({ error: "This is the only admin with HR access. Give another admin HR access first." }, 400);
+      }
       // Keep the account (records still show who did what) but end access:
       // signed out, can't sign in, Datix access removed. The leaver retention
       // period on /gdpr anonymises it later.
       await sql`
         UPDATE users SET active = FALSE, removed_at = now(), removed_by = ${auth.sub}, tokens_valid_after = now(),
-          deactivated_at = COALESCE(deactivated_at, now()), datix_access = FALSE, datix_role = NULL
+          deactivated_at = COALESCE(deactivated_at, now()), datix_access = FALSE, datix_role = NULL, hr_access = FALSE
         WHERE id = ${id}
       `;
       await logGdpr(auth, "STAFF_REMOVED", `Staff account #${id} removed${target.datix_access ? " (Datix access removed)" : ""}`);
