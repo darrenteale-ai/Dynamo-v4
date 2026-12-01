@@ -772,6 +772,8 @@ async function escalateBreachedIncidents() {
 const FRONTEND_FILE = `${import.meta.dir}/frontend.html`;
 if (!(await Bun.file(FRONTEND_FILE).exists())) throw new Error("frontend.html is missing from the deployment");
 const INDEX_HTML_RAW = await Bun.file(FRONTEND_FILE).text();
+const GUIDE_FILE = `${import.meta.dir}/guide.html`;
+const GUIDE_HTML: string | null = (await Bun.file(GUIDE_FILE).exists()) ? await Bun.file(GUIDE_FILE).text() : null;
 console.log(`Frontend: using frontend.html from the repo (${INDEX_HTML_RAW.length} chars)`);
 
 async function ensureSchema() {
@@ -3502,7 +3504,7 @@ function injectPrivacyLink(html: string) {
 
 const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="robots" content="noindex"/><title>Data protection tools</title><style>${PAGE_STYLE}</style></head><body><main>
-<h1>Data protection tools</h1>
+<h1 style="display:flex;align-items:center;justify-content:space-between;gap:12px">Data protection tools <a href="/guide#sec-data-protection-admins" target="dynamo-guide" rel="noopener" title="Help: Data protection (opens the user guide)" aria-label="Help for this page: Data protection" style="width:34px;height:34px;border-radius:50%;border:1px solid #d1d5db;display:inline-flex;align-items:center;justify-content:center;font-size:17px;text-decoration:none;color:#0b1f3a;flex-shrink:0">?</a></h1>
 <p class="muted">Admins only. Every action here is recorded in the data protection log. <a href="/privacy" target="_blank">View privacy notice</a> · <a href="/">Back to Dynamo</a></p>
 
 <div id="login" class="card">

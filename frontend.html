@@ -82,6 +82,12 @@ body {
 }
 .topbar-title { font-size: 18px; font-weight: 700; }
 .topbar-user { display: flex; align-items: center; gap: 10px; }
+.help-btn {
+  width: 34px; height: 34px; border-radius: 50%; border: 1px solid var(--border); background: #fff;
+  color: var(--navy); font-weight: 700; font-size: 17px; display: inline-flex; align-items: center; justify-content: center;
+  text-decoration: none; flex-shrink: 0; margin-right: 6px;
+}
+.help-btn:hover, .help-btn:focus-visible { background: var(--navy); color: #fff; border-color: var(--navy); }
 .avatar {
   width: 34px; height: 34px; border-radius: 50%; background: var(--navy); color: #fff;
   display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 700;
@@ -821,6 +827,42 @@ function AuthProvider({ children }) {
   );
 }
 
+// Which user guide section explains each page (the ? button in the top bar).
+// Keep in step with the section ids in guide.html.
+const HELP_TOPICS = [
+  ['/incidents', 'sec-4-managing-incidents', 'Managing incidents'],
+  ['/actions', 'sec-corrective-actions', 'Corrective actions'],
+  ['/safety-alerts', 'sec-safety-alerts', 'Safety alerts'],
+  ['/meetings', 'sec-managers-meetings', "Managers' meetings"],
+  ['/medication-dashboard', 'sec-medication-dashboard', 'Medication dashboard'],
+  ['/medication-store', 'sec-medication-store', 'Medication store'],
+  ['/medication', 'sec-medication-drug-bags', 'Drug bags'],
+  ['/controlled-drugs', 'sec-controlled-medication', 'Controlled medication'],
+  ['/datix', 'sec-datix-documents', 'Datix documents'],
+  ['/fleet', 'sec-fleet-management', 'Fleet management'],
+  ['/staff', 'sec-staff-accounts', 'Staff accounts'],
+  ['/case-notes', 'sec-case-notes', 'Case notes'],
+  ['/settings', 'sec-settings', 'Settings'],
+  ['/system', 'sec-system-health', 'System health'],
+  ['/backups', 'sec-backups', 'Backups'],
+  ['/audit', 'sec-audit-log', 'Audit log'],
+  ['/dashboard', 'sec-dashboard', 'Dashboard'],
+];
+function helpTopicFor(pathname) {
+  const hit = HELP_TOPICS.find(([prefix]) => pathname === prefix || pathname.startsWith(prefix + '/') || (prefix === '/datix' && pathname.startsWith('/datix-')));
+  if (hit) return { anchor: hit[1], label: hit[2] };
+  if (pathname === '/' || pathname === '') return { anchor: 'sec-dashboard', label: 'Dashboard' };
+  return { anchor: 'sec-finding-your-way-around', label: 'Finding your way around' };
+}
+function HelpButton() {
+  const location = useLocation();
+  const topic = helpTopicFor(location.pathname);
+  return (
+    <a className="help-btn no-print" href={`/guide#${topic.anchor}`} target="dynamo-guide" rel="noopener"
+      title={`Help: ${topic.label} (opens the user guide)`} aria-label={`Help for this page: ${topic.label}`}>?</a>
+  );
+}
+
 function useAuth() {
   return useContext(AuthContext);
 }
@@ -1000,6 +1042,7 @@ function Layout({ children }) {
         <header className="topbar">
           <div className="topbar-title">{pageTitle}</div>
           <div className="topbar-user">
+            <HelpButton />
             <div className="avatar">{user?.name?.slice(0, 2)?.toUpperCase() || 'U'}</div>
             <div className="user-info">
               <div className="user-name">{user?.name}</div>
