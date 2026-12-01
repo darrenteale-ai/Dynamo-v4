@@ -51,12 +51,13 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 3.4, 1 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 3.5, 1 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
 <main>
 <h2 id="sec-1-introduction">1. Introduction</h2>
+<blockquote><p><strong>New in December 2026:</strong> Dynamo's own address (dynamo.medicalemergencysolutions.co.uk); hover over the <strong>?</strong> at the top of any page for help on that page; long lists show 50 lines per page; the incident list updates itself; vehicle mileage on the Fleet page; printable incident QR posters and stickers; and importing the medication store from a spreadsheet, with "Expiry to confirm" for stock whose expiry hasn't been checked yet.</p></blockquote>
 <p>Dynamo is where we record, investigate and learn from incidents, near misses, complaints and safety concerns. It also keeps track of our legal reporting duties (duty of candour, RIDDOR and CQC notifications), runs vehicle daily checks, tracks drug bags and medication stock, and stores documents we receive from NHS trusts' Datix systems.</p>
 <p>There are two ways people use Dynamo:</p>
 <div class="tbl"><table>
@@ -82,6 +83,7 @@ hr { display:none; }
 </table></div>
 <p>Only manager and admin accounts can sign in. Crew never need an account.</p>
 <h3 id="sec-signing-in">Signing in</h3>
+<p>Dynamo's address is <strong>dynamo.medicalemergencysolutions.co.uk</strong>. The old address (dynamo-app-production.up.railway.app) still works, so QR codes printed before December 2026 keep working.</p>
 <ol>
 <li><strong>Sign in with Microsoft (recommended):</strong> click <strong>Sign in with Microsoft</strong> and use your normal Medical Event Solutions Microsoft 365 account. Microsoft asks for your password and your Microsoft Authenticator (MFA); you don't need Dynamo's own authenticator code. To use it you must be on Dynamo's Staff page <em>and</em> in the <strong>Dynamo Users</strong> group in Microsoft 365 (ask an admin). The first time, Dynamo links your Microsoft account to your Dynamo account by your work email; after that it recognises your Microsoft account even if your email changes.</li>
 <li><strong>Or with a Dynamo password:</strong> go to the Dynamo web address and enter your work email and password. Click <strong>Show</strong> in the password box to check what you've typed, and <strong>Hide</strong> to cover it again. Check nobody can see your screen first.</li>
@@ -437,6 +439,7 @@ hr { display:none; }
 <li>Notes <strong>save automatically</strong> as you type.</li>
 <li>Add <strong>actions</strong> with an owner and due date. Open actions appear at the top of the next meeting of the same type under <strong>Actions from previous meetings</strong> — tick them off when they're done.</li>
 <li>When the minutes are agreed, click <strong>Finalise minutes</strong>. Finalised minutes are locked (they can't be edited or deleted), but their open actions still carry forward.</li>
+<li><strong>Holding the meeting on Teams?</strong> Put the Dynamo link in the Outlook invite (<strong>Edit series</strong>, paste <strong>dynamo.medicalemergencysolutions.co.uk/meetings/daily</strong> or <strong>/meetings/weekly</strong> in the message, then <strong>Send update</strong>). The chair opens Dynamo, fills it in during the call and shares their screen.</li>
 </ul>
 <h3 id="sec-medication-dashboard">Medication dashboard</h3>
 <p>The <strong>Medication Dashboard</strong> (under Medication in the sidebar) brings drug bags and the medication store together:</p>
@@ -639,7 +642,7 @@ hr { display:none; }
 </table></div>
 <p>Alert emails never include the incident description, because it may contain patient information. Open the incident in Dynamo to read it. Emails come from the company Dynamo mailbox in Microsoft 365 and appear in its Sent Items. Every email (who it went to, the subject and whether it was sent, never the message itself) is recorded in the Audit Log. If emails aren't arriving, an admin can check <strong>Settings → Emails from Dynamo</strong> and send a test email.</p>
 <h3 id="sec-data-protection-admins">Data protection (admins)</h3>
-<p>The <strong>Data protection tools</strong> page (<code>/gdpr</code>) is for admins only. Sign in with your password and then your two-factor code (or a recovery code). It lets admins:</p>
+<p>The <strong>Data protection tools</strong> page (<code>/gdpr</code>) is for admins only. It isn't in the sidebar: type <strong>dynamo.medicalemergencysolutions.co.uk/gdpr</strong> into the address bar. It has four tabs: <strong>Person request</strong>, <strong>Retention</strong>, <strong>Backups</strong> and <strong>Log</strong>. Sign in with your password and then your two-factor code (or a recovery code). It lets admins:</p>
 <ul>
 <li>find everything held about a person and download a subject access export (check and redact it before sending). Datix documents are matched on their details in Dynamo only, so open each listed file and check it by hand. <strong>Only admins with Datix access see Datix documents in the export</strong> (and in the anonymise review list); other admins are told how many matched and who to ask;</li>
 <li>anonymise a person following an erasure request;</li>
@@ -649,7 +652,15 @@ hr { display:none; }
 </ul>
 <p>Retention is <strong>off until an admin enters the periods</strong>. Once set, it runs about once a day; use <strong>Preview</strong> first to see what would be removed.</p>
 <h3 id="sec-system-health">System Health (admins only)</h3>
-<p><strong>Admin → System Health</strong> is a dashboard of traffic lights: <strong>green</strong> all good, <strong>amber</strong> needs attention soon, <strong>red</strong> a problem to fix now, <strong>grey</strong> not in use. It checks the Dynamo app, the database (and how full it is), the file store, backups, security (failed sign-ins, people without two-factor, number of admins), Microsoft sign-in, the background jobs and data protection settings. It refreshes every minute. Admins also see a one-line health strip at the top of the Dashboard; click it for details.</p>
+<p><strong>Admin → System Health</strong> is a dashboard of traffic lights: <strong>green</strong> all good, <strong>amber</strong> needs attention soon, <strong>red</strong> a problem to fix now, <strong>grey</strong> not in use. It checks the Dynamo app, the database (and how full it is), the file store, backups, security (failed sign-ins, people without two-factor, number of admins), Microsoft sign-in, the background jobs and data protection settings. It refreshes every minute; <strong>Check now</strong> refreshes it straight away. Admins also see a one-line health strip at the top of the Dashboard; click it for details.</p>
+<p>Common reasons for amber, and what to do:</p>
+<ul>
+<li><strong>Security:</strong> more than 10 failed sign-ins in 24 hours (often just mistyped passwords; check <strong>Admin → Audit Log</strong> for failed sign-ins and make sure you recognise the accounts; it clears by itself after 24 hours), or someone who hasn't finished setting up (send them an invite link or add them to the Dynamo Users group for Microsoft sign-in, or remove them), or fewer than 2 admins.</li>
+<li><strong>Data protection settings:</strong> retention periods not entered (Data protection tools → Retention tab) or privacy contact details missing (ask Claude to set them).</li>
+<li><strong>Backups:</strong> no backup in the last day or no restore test in the last month (Admin → Backups → Take backup now / Test).</li>
+<li><strong>Database:</strong> over 70% full; ask Claude to grow the storage before it fills.</li>
+</ul>
+<p></p>
 <h3 id="sec-backups">Backups (admins only)</h3>
 <p><strong>Admin → Backups</strong> lets you manage and monitor backups yourself. The traffic light is green when there's a good backup from the last day and a passed restore test from the last month.</p>
 <ul>
@@ -726,7 +737,7 @@ Set the status to Closed and read the checklist that appears. Everything listed 
 <p><strong>Can I reopen a closed incident?</strong>
 No. Log a new incident and link it with <em>Related / duplicate incident</em>.</p>
 <p><strong>I've forgotten my password.</strong>
-Ask an admin or manager to issue a temporary password from Settings → Password reset (only an admin can reset an admin's). You'll still need your two-factor code after the new password.</p>
+If you use <strong>Sign in with Microsoft</strong>, reset your Microsoft password the usual way. For a Dynamo password, ask an admin or manager for a <strong>reset link</strong> (Staff page, or Settings → Password reset; only an admin can reset an admin's). The link works for 24 hours and lets you choose a new password yourself. You'll still need your two-factor code afterwards.</p>
 <p><strong>I've lost my phone or got a new one.</strong>
 On the code screen, select <strong>Lost your phone? Use a recovery code</strong>. Then ask an admin or manager to reset your two-factor sign-in on the Staff page, and set it up on your new phone at your next sign-in.</p>
 <p><strong>My code isn't accepted.</strong>
