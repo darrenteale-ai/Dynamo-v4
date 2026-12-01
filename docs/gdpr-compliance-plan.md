@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 1 December 2026
+
+- **Medication Store spreadsheet import (admins only).** Reads only the stock summary (medicine, reorder level, stock, pack size, temperatures) and batch numbers/expiries. The per-drug sheets also hold staff and witness names: these are **not read or stored**. The uploaded file isn't kept. Each import is logged in `audit_log` (MED_STORE_IMPORT). Expiry confirmations record who confirmed (same as other stock movements, covered by the "Medication records" retention setting). No new personal data, no new outside service (the reader runs inside Dynamo).
+
 ## Update — 30 November 2026
 
 - **Old US file store deleted.** Before deleting, Dynamo's copy check ran (13:15 UTC): 21 files found, all 21 already in the EU bucket with matching sizes, 0 missing, 0 failed (logged in `gdpr_log` as STORAGE_MIGRATION). Bucket `dynamo-documents` (sjc) was then deleted, and the five `LEGACY_BUCKET_*` variables removed from `dynamo-app` (redeployed 13:45 UTC, healthy).

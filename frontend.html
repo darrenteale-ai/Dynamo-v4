@@ -677,6 +677,8 @@ const api = {
   updateMedItem: (id, data) => request(`/med-store/items/${id}`, { method: 'PUT', body: data }),
   receiveMedStock: (id, data) => request(`/med-store/items/${id}/receive`, { method: 'POST', body: data }),
   issueMedStock: (id, data) => request(`/med-store/items/${id}/issue`, { method: 'POST', body: data }),
+  importMedStock: (formData, preview) => uploadRequest('/med-store/import' + (preview ? '?preview=1' : ''), formData),
+  confirmMedBatchExpiry: (batchId, lines) => request(`/med-store/batches/${batchId}/confirm-expiry`, { method: 'POST', body: { lines } }),
   disposeMedBatch: (batchId, data) => request(`/med-store/batches/${batchId}/dispose`, { method: 'POST', body: data }),
   countMedBatch: (batchId, data) => request(`/med-store/batches/${batchId}/count`, { method: 'POST', body: data }),
   listMedItemMovements: (id) => request(`/med-store/items/${id}/movements`),
@@ -7481,7 +7483,8 @@ function medLabel(i) {
   return [i.name, i.strength, i.form].filter(Boolean).join(' ');
 }
 
-function expiryBadge(date, status) {
+function expiryBadge(date, status, toConfirm) {
+  if (!date && toConfirm) return <span className="badge badge-amber" style={{ whiteSpace: 'nowrap' }} title="Check the packs on the shelf and record the batch and expiry">Expiry to confirm</span>;
   if (!date) return <span className="muted">—</span>;
   const cls = status === 'OVERDUE' ? 'badge-red' : status === 'DUE_SOON' ? 'badge-amber' : null;
   return cls
@@ -7945,6 +7948,9 @@ function MedicationStore() {
   const [viewing, setViewing] = useState(null);
   const [receiving, setReceiving] = useState(null);
   const [issuing, setIssuing] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const { user } = useAuth();
+  const canImport = user?.role === 'ADMIN';
 
   function loadAll() {
     setError('');
@@ -7967,7 +7973,7 @@ function MedicationStore() {
   }, [showArchived]);
 
   function done(message, keepViewing) {
-    setEditing(null); setReceiving(null); setIssuing(null);
+    setEditing(null); setReceiving(null); setIssuing(null); setImporting(false);
     if (!keepViewing) setViewing(null);
     if (message) setNotice(message);
     loadAll();
@@ -7978,7 +7984,7 @@ function MedicationStore() {
   const needle = q.trim().toLowerCase();
   const shown = items.filter((i) => {
     if (needle && !medLabel(i).toLowerCase().includes(needle) && !(i.location || '').toLowerCase().includes(needle)) return false;
-    if (onlyAttention && i.stockStatus === 'OK' && !['OVERDUE', 'DUE_SOON'].includes(i.expiryStatus)) return false;
+    if (onlyAttention && i.stockStatus === 'OK' && !['OVERDUE', 'DUE_SOON'].includes(i.expiryStatus) && !i.expiryToConfirmQty) return false;
     return true;
   });
 
@@ -7990,6 +7996,7 @@ function MedicationStore() {
           <div className="page-sub">Stock held, expiry dates by batch, and minimum stock levels</div>
         </div>
         <div className="page-header-actions">
+          {canImport && <button className="btn btn-ghost" onClick={() => setImporting(true)}>Import from spreadsheet</button>}
           <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add medicine</button>
         </div>
       </div>
@@ -8024,6 +8031,13 @@ function MedicationStore() {
             <div className="kpi-label">Expiring in 30 days</div>
             <div className="kpi-sub">Use these first</div>
           </div>
+          {summary.expiryToConfirmBatches > 0 && (
+            <div className="kpi-card kpi-card-amber row-clickable" onClick={() => { setTab('stock'); setOnlyAttention(true); }} title="Show the medicines that need checking">
+              <div className="kpi-value">{summary.expiryToConfirmBatches}</div>
+              <div className="kpi-label">Expiry to confirm</div>
+              <div className="kpi-sub">Check the shelf and record batch and expiry</div>
+            </div>
+          )}
         </div>
       )}
 
@@ -8038,7 +8052,7 @@ function MedicationStore() {
             <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search medicine or location…" style={{ maxWidth: 280 }} />
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
               <input type="checkbox" checked={onlyAttention} onChange={(e) => setOnlyAttention(e.target.checked)} />
-              Needs attention only (low stock or expiring)
+              Needs attention only (low stock, expiring or expiry to confirm)
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginLeft: 'auto' }}>
               <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} />
@@ -8066,7 +8080,7 @@ function MedicationStore() {
                         {i.batches.length > 1 && <div className="muted" style={{ fontSize: 12 }}>{i.batches.length} batches</div>}
                       </td>
                       <td>{i.minQty}</td>
-                      <td>{expiryBadge(i.earliestExpiry, i.expiryStatus)}</td>
+                      <td>{expiryBadge(i.earliestExpiry, i.expiryStatus)}{i.expiryToConfirmQty > 0 && <div style={{ marginTop: i.earliestExpiry ? 4 : 0 }}>{expiryBadge(null, null, true)}</div>}</td>
                       <td>{stockBadge(i)}</td>
                       <td onClick={(e) => e.stopPropagation()} style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
                         {i.active && <button className="btn btn-ghost btn-sm" onClick={() => setReceiving(i)}>Receive</button>}{' '}
@@ -8100,6 +8114,149 @@ function MedicationStore() {
         <IssueMedModal item={issuing} bags={bags} onClose={() => setIssuing(null)}
           onSaved={(it, qty) => done(`Issued ${qty} ${it.unit} of ${medLabel(it)}. ${it.usableQty} left${it.stockStatus !== 'OK' ? ' — below minimum' : ''}.`, true)} />
       )}
+      {importing && <MedImportModal onClose={() => setImporting(false)} onSaved={(msg) => done(msg)} />}
+    </div>
+  );
+}
+
+// Import a stock list from a spreadsheet (admins). Shows exactly what will be
+// added first; nothing is saved until the admin confirms.
+function MedImportModal({ onClose, onSaved }) {
+  const [file, setFile] = useState(null);
+  const [plan, setPlan] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  async function preview(f) {
+    setFile(f); setPlan(null); setError('');
+    if (!f) return;
+    setBusy(true);
+    try {
+      const fd = new FormData(); fd.append('file', f);
+      setPlan(await api.importMedStock(fd, true));
+    } catch (err) { setError(err.message || 'Could not read that file'); }
+    finally { setBusy(false); }
+  }
+  async function commit() {
+    setBusy(true); setError('');
+    try {
+      const fd = new FormData(); fd.append('file', file);
+      const r = await api.importMedStock(fd, false);
+      onSaved(`Imported ${r.imported} medicines (${r.totalUnits} units). Stock is marked “Expiry to confirm” until someone checks the shelf.`);
+    } catch (err) { setError(err.message || 'Import failed'); setBusy(false); }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 820 }}>
+        <div className="modal-header">
+          <h2>Import stock from a spreadsheet</h2>
+          <button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button>
+        </div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="muted" style={{ fontSize: 13, marginBottom: 10 }}>
+          Choose an Excel (.xlsx) stock list with columns headed <b>DRUG</b>, <b>Reorder Level</b> and <b>Current Stock</b>.
+          Dynamo shows what it will add before anything is saved. Controlled drugs and medicines already in the store are left out, and no staff names are copied.
+          Imported stock is marked <b>Expiry to confirm</b> until someone checks the packs and records the batch and expiry.
+        </div>
+        <input type="file" accept=".xlsx" onChange={(e) => preview(e.target.files[0] || null)} disabled={busy} />
+        {busy && !plan && <div style={{ marginTop: 12, display: 'flex', gap: 8, alignItems: 'center' }}><Spinner /> Reading the spreadsheet…</div>}
+        {plan && (
+          <div style={{ marginTop: 14 }}>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>
+              {plan.items.length} medicines to add, {plan.totalUnits} units of stock (from the “{plan.sheetName}” sheet)
+            </div>
+            {plan.items.length > 0 && (
+              <div style={{ maxHeight: 320, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 8 }}>
+                <table className="table">
+                  <thead><tr><th>Medicine</th><th>Stock</th><th>Min qty</th><th>Notes</th></tr></thead>
+                  <tbody>
+                    {plan.items.map((i) => (
+                      <tr key={i.name}><td>{i.name}</td><td>{i.stock}</td><td>{i.minQty}</td><td className="muted" style={{ fontSize: 12 }}>{i.notes || ''}</td></tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+            {plan.skipped.length > 0 && (
+              <div style={{ marginTop: 10, fontSize: 13 }}>
+                <b>Left out ({plan.skipped.length}):</b>
+                <ul style={{ margin: '4px 0 0 18px' }}>{plan.skipped.map((s) => <li key={s.name}>{s.name} — {s.reason}</li>)}</ul>
+              </div>
+            )}
+          </div>
+        )}
+        <div className="modal-footer">
+          <div />
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+            <button type="button" className="btn btn-primary" onClick={commit} disabled={busy || !plan || !plan.items.length}>
+              {busy && plan ? <><Spinner /> Importing…</> : plan ? `Import ${plan.items.length} medicines` : 'Import'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// Record the real batch number(s) and expiry date(s) for stock whose expiry
+// was not known (e.g. imported). The stock can be split across batches.
+function ConfirmExpiryModal({ item, batch, onClose, onSaved }) {
+  const [lines, setLines] = useState([{ batchNumber: '', expiryDate: '', quantity: String(batch.quantity) }]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const total = lines.reduce((n, l) => n + (Number(l.quantity) || 0), 0);
+  const setLine = (i, k, v) => setLines(lines.map((l, j) => (j === i ? { ...l, [k]: v } : l)));
+
+  async function handleSubmit(e) {
+    e.preventDefault();
+    setError('');
+    if (total !== batch.quantity) { setError(`The quantities add up to ${total}, but there are ${batch.quantity} ${item.unit} to confirm. If the shelf count is different, cancel and do a stock count first.`); return; }
+    setBusy(true);
+    try {
+      await api.confirmMedBatchExpiry(batch.id, lines);
+      onSaved(`Expiry confirmed for ${medLabel(item)}.`);
+    } catch (err) { setError(err.message || 'Failed to save'); setBusy(false); }
+  }
+
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose} style={{ zIndex: 1100 }}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={handleSubmit} style={{ maxWidth: 620 }}>
+        <div className="modal-header">
+          <h2>Confirm expiry — {medLabel(item)}</h2>
+          <button type="button" className="modal-close" onClick={onClose}>✕</button>
+        </div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+          Check the {batch.quantity} {item.unit} on the shelf and enter each batch number and expiry date. If the packs come from more than one batch, add a line for each.
+          {item.notes && /Batches seen/.test(item.notes) && <div style={{ marginTop: 6 }}>{item.notes.replace(/^.*?(Batches seen)/, '$1')}</div>}
+        </div>
+        <table className="table">
+          <thead><tr><th>Batch number</th><th>Expiry date *</th><th>Quantity *</th><th></th></tr></thead>
+          <tbody>
+            {lines.map((l, i) => (
+              <tr key={i}>
+                <td><input value={l.batchNumber} onChange={(e) => setLine(i, 'batchNumber', e.target.value)} placeholder="e.g. 260163" /></td>
+                <td><input type="date" value={l.expiryDate} onChange={(e) => setLine(i, 'expiryDate', e.target.value)} required /></td>
+                <td><input type="number" min="1" value={l.quantity} onChange={(e) => setLine(i, 'quantity', e.target.value)} required style={{ width: 90 }} /></td>
+                <td>{lines.length > 1 && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLines(lines.filter((_, j) => j !== i))}>Remove</button>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginTop: 8, fontSize: 13 }}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setLines([...lines, { batchNumber: '', expiryDate: '', quantity: '' }])}>+ Add another batch</button>
+          <span style={{ color: total === batch.quantity ? 'var(--green)' : 'var(--red)' }}>Total {total} of {batch.quantity}</span>
+        </div>
+        <div className="modal-footer">
+          <div />
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Confirm expiry'}</button>
+          </div>
+        </div>
+      </form>
     </div>
   );
 }
@@ -8277,10 +8434,11 @@ function MedItemDetailModal({ item, onClose, onEdit, onReceive, onIssue, onChang
               {item.batches.map((b) => (
                 <tr key={b.id}>
                   <td>{b.batchNumber || <span className="muted">—</span>}</td>
-                  <td>{expiryBadge(b.expiryDate, b.expiryStatus)}</td>
+                  <td>{expiryBadge(b.expiryDate, b.expiryStatus, true)}</td>
                   <td>{b.quantity} {item.unit}</td>
                   <td style={{ whiteSpace: 'nowrap' }}>{fmtShort(b.receivedAt)}</td>
                   <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                    {!b.expiryDate && <><button className="btn btn-primary btn-sm" onClick={() => setBatchAction({ batch: b, op: 'confirm' })}>Confirm expiry</button>{' '}</>}
                     <button className="btn btn-ghost btn-sm" onClick={() => setBatchAction({ batch: b, op: 'count' })}>Stock count</button>{' '}
                     <button className={'btn btn-sm ' + (b.expiryStatus === 'OVERDUE' ? 'btn-danger' : 'btn-ghost')} onClick={() => setBatchAction({ batch: b, op: 'dispose' })}>Dispose</button>
                   </td>
@@ -8295,7 +8453,12 @@ function MedItemDetailModal({ item, onClose, onEdit, onReceive, onIssue, onChang
           <div style={{ maxHeight: 300, overflowY: 'auto' }}><MedMovementsTable movements={movements} /></div>
         )}
 
-        {batchAction && (
+        {batchAction && batchAction.op === 'confirm' && (
+          <ConfirmExpiryModal item={item} batch={batchAction.batch}
+            onClose={() => setBatchAction(null)}
+            onSaved={(msg) => { setBatchAction(null); onChanged(msg); }} />
+        )}
+        {batchAction && batchAction.op !== 'confirm' && (
           <MedBatchActionModal item={item} batch={batchAction.batch} op={batchAction.op}
             onClose={() => setBatchAction(null)}
             onSaved={(msg) => { setBatchAction(null); onChanged(msg); }} />
@@ -8473,7 +8636,7 @@ function MedBatchActionModal({ item, batch, op, onClose, onSaved }) {
         </div>
         {error && <div className="error-banner">{error}</div>}
         <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
-          Batch {batch.batchNumber || '(no number)'}, expiry {fmtShort(batch.expiryDate)} — system shows {batch.quantity} {item.unit}.
+          Batch {batch.batchNumber || '(no number)'}, expiry {batch.expiryDate ? fmtShort(batch.expiryDate) : 'to confirm'} — system shows {batch.quantity} {item.unit}.
         </div>
         <div className="form-grid">
           <div className="form-field">

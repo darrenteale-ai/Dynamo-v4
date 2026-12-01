@@ -49,7 +49,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 2.8, 1 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 2.9, 1 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -459,7 +459,9 @@ hr { display:none; }
 <li><strong>Receive</strong> — enter the quantity, expiry date, batch number and supplier reference. Expired stock can't be received.</li>
 <li><strong>Issue</strong> — enter the quantity and what it's for (drug bag restock, used on patient, transfer or other). Dynamo takes stock from the batch with the earliest expiry first and never issues expired stock. You'll be warned if the issue takes the medicine below its minimum.</li>
 <li>Click a medicine to see its batches. Use <strong>Dispose</strong> to remove expired or damaged stock (with a reason and witness), and <strong>Stock count</strong> to correct the quantity after a physical count.</li>
-<li>The <strong>Stock movements</strong> tab lists every receipt, issue, disposal and count, with the balance after each one and who did it.</li>
+<li>The <strong>Stock movements</strong> tab lists every receipt, issue, disposal, count and expiry confirmation, with the balance after each one and who did it.</li>
+<li><strong>Import from spreadsheet</strong> (admins only) — upload an Excel (.xlsx) stock list with columns headed DRUG, Reorder Level and Current Stock. Dynamo shows exactly what it will add before anything is saved. The reorder level becomes the minimum quantity; pack size, storage temperature and any batch numbers found in the spreadsheet go into the medicine's notes. Controlled drugs and medicines already in the store are left out, and no staff names are copied.</li>
+<li><strong>Expiry to confirm</strong> — stock whose expiry isn't known yet (for example imported stock) shows an amber <strong>Expiry to confirm</strong> label, and a card at the top counts how many need checking. It still counts as usable stock and is issued after dated stock. Open the medicine, click <strong>Confirm expiry</strong>, then enter the batch number, expiry date and quantity from the packs on the shelf. If the packs come from more than one batch, use <strong>+ Add another batch</strong>; the quantities must add up to the total. If the shelf count is different, do a <strong>Stock count</strong> first.</li>
 </ul>
 <p>The weekly summary email includes medicines below minimum and expired batches. The medication store is for stock control only; it is not a controlled drugs register.</p>
 <h3 id="sec-controlled-medication">Controlled medication (CD register)</h3>

@@ -18,6 +18,7 @@ import {
 } from "docx";
 import { imageSize } from "image-size";
 import QRCode from "qrcode";
+import { unzipSync, strFromU8 } from "fflate";
 import { createHmac, createCipheriv, createDecipheriv, createHash, randomBytes, timingSafeEqual, createPublicKey, verify as cryptoVerify } from "node:crypto";
 import PDFDocument from "pdfkit";
 
@@ -1165,6 +1166,9 @@ async function ensureSchema() {
     )
   `;
   await sql`CREATE INDEX IF NOT EXISTS med_batches_item ON med_batches (item_id, expiry_date)`;
+  // Expiry can be unknown ("expiry to confirm"), e.g. opening stock imported
+  // from a spreadsheet; it's flagged until someone checks the shelf.
+  await sql`ALTER TABLE med_batches ALTER COLUMN expiry_date DROP NOT NULL`;
   await sql`
     CREATE TABLE IF NOT EXISTS med_movements (
       id SERIAL PRIMARY KEY,
@@ -5903,6 +5907,7 @@ const MED_MOVEMENT_LABEL: Record<string, string> = {
   ISSUED: "Issued",
   DISPOSED: "Disposed",
   ADJUSTED: "Stock count adjustment",
+  EXPIRY_CONFIRMED: "Expiry confirmed",
 };
 
 function cleanQty(v: any): number | null {
@@ -5914,10 +5919,11 @@ async function medItemRows(id: number | null, includeArchived: boolean) {
   return await sql`
     SELECT i.*,
       COALESCE((SELECT SUM(b.quantity) FROM med_batches b WHERE b.item_id = i.id), 0)::int AS total_qty,
-      COALESCE((SELECT SUM(b.quantity) FROM med_batches b WHERE b.item_id = i.id AND b.expiry_date >= CURRENT_DATE), 0)::int AS usable_qty,
+      COALESCE((SELECT SUM(b.quantity) FROM med_batches b WHERE b.item_id = i.id AND (b.expiry_date IS NULL OR b.expiry_date >= CURRENT_DATE)), 0)::int AS usable_qty,
+      COALESCE((SELECT SUM(b.quantity) FROM med_batches b WHERE b.item_id = i.id AND b.expiry_date IS NULL), 0)::int AS unconfirmed_qty,
       (SELECT MIN(b.expiry_date) FROM med_batches b WHERE b.item_id = i.id AND b.quantity > 0) AS earliest_expiry,
       COALESCE((SELECT json_agg(json_build_object('id', b.id, 'batchNumber', b.batch_number, 'expiryDate', b.expiry_date,
-        'quantity', b.quantity, 'receivedAt', b.received_at) ORDER BY b.expiry_date)
+        'quantity', b.quantity, 'receivedAt', b.received_at) ORDER BY b.expiry_date NULLS LAST, b.id)
         FROM med_batches b WHERE b.item_id = i.id AND b.quantity > 0), '[]'::json) AS batches
     FROM med_items i
     WHERE (${id}::int IS NULL OR i.id = ${id})
@@ -5946,8 +5952,9 @@ function serializeMedItem(row: any) {
     notes: row.notes,
     active: row.active,
     totalQty: total,
-    usableQty: usable, // excludes expired batches
+    usableQty: usable, // excludes expired batches (includes stock whose expiry is still to confirm)
     expiredQty: total - usable,
+    expiryToConfirmQty: Number(row.unconfirmed_qty || 0),
     earliestExpiry: toDateStr(row.earliest_expiry),
     expiryStatus: dueStatus(row.earliest_expiry),
     // Stock level is judged on in-date stock only.
@@ -5999,6 +6006,136 @@ async function medItemTotal(tx: any, itemId: number): Promise<number> {
   return Number(r.t);
 }
 
+// ---- Reading .xlsx files (Medication Store import) ----
+// A minimal, dependency-light reader: an .xlsx file is a zip of XML parts.
+// Only cell values are read (no formulas, styles or macros run).
+function xmlDecode(s: string) {
+  return s.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&#(\d+);/g, (_, n) => String.fromCharCode(Number(n))).replace(/&amp;/g, "&");
+}
+function readXlsx(bytes: Uint8Array): { name: string; rows: any[][] }[] {
+  let total = 0;
+  const files = unzipSync(bytes, {
+    filter: (f) => {
+      const want = f.name === "xl/workbook.xml" || f.name === "xl/_rels/workbook.xml.rels" || f.name === "xl/sharedStrings.xml" || /^xl\/worksheets\/sheet\d+\.xml$/.test(f.name);
+      if (!want) return false;
+      total += f.originalSize;
+      if (total > 60 * 1024 * 1024) throw new Error("This spreadsheet is too large to import.");
+      return true;
+    },
+  });
+  const text = (n: string) => (files[n] ? strFromU8(files[n]) : "");
+  const shared: string[] = [];
+  for (const si of text("xl/sharedStrings.xml").match(/<si>[\s\S]*?<\/si>/g) || []) {
+    shared.push(xmlDecode((si.match(/<t[^>]*>([\s\S]*?)<\/t>/g) || []).map((t) => t.replace(/<t[^>]*>|<\/t>/g, "")).join("")));
+  }
+  const rels: Record<string, string> = {};
+  for (const r of text("xl/_rels/workbook.xml.rels").match(/<Relationship [^>]*>/g) || []) {
+    const id = r.match(/Id="([^"]+)"/)?.[1]; const target = r.match(/Target="([^"]+)"/)?.[1];
+    if (id && target) rels[id] = "xl/" + target.replace(/^\/?xl\//, "").replace(/^\//, "");
+  }
+  const out: { name: string; rows: any[][] }[] = [];
+  for (const sh of text("xl/workbook.xml").match(/<sheet [^>]*>/g) || []) {
+    const name = xmlDecode(sh.match(/name="([^"]*)"/)?.[1] || "");
+    const rid = sh.match(/r:id="([^"]+)"/)?.[1] || "";
+    const xml = text(rels[rid] || "");
+    const rows: any[][] = [];
+    for (const rowXml of xml.match(/<row[^>]*>[\s\S]*?<\/row>|<row[^>]*\/>/g) || []) {
+      const rIdx = Number(rowXml.match(/<row[^>]* r="(\d+)"/)?.[1] || rows.length + 1) - 1;
+      const row: any[] = [];
+      for (const c of rowXml.match(/<c [^>]*\/>|<c [^>]*>[\s\S]*?<\/c>/g) || []) {
+        const ref = c.match(/ r="([A-Z]+)\d+"/)?.[1] || "";
+        let col = 0; for (const ch of ref) col = col * 26 + (ch.charCodeAt(0) - 64); col -= 1;
+        const t = c.match(/ t="([^"]+)"/)?.[1];
+        const v = c.match(/<v>([\s\S]*?)<\/v>/)?.[1];
+        let val: any = null;
+        if (t === "s" && v != null) val = shared[Number(v)] ?? null;
+        else if (t === "inlineStr") val = xmlDecode((c.match(/<t[^>]*>([\s\S]*?)<\/t>/)?.[1]) || "");
+        else if (t === "str" || t === "e") val = v != null ? xmlDecode(v) : null;
+        else if (t === "b") val = v === "1";
+        else if (v != null) val = Number(v);
+        if (col >= 0 && col < 200) row[col] = val;
+      }
+      rows[rIdx] = row;
+    }
+    out.push({ name, rows: Array.from(rows, (r) => r || []) });
+  }
+  return out;
+}
+function xlsxDate(v: any): string | null {
+  if (typeof v === "number" && v > 20000 && v < 80000) return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
+  if (typeof v === "string") {
+    const m = v.trim().match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
+    if (m) { const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]); const d = new Date(Date.UTC(y, Number(m[2]) - 1, Number(m[1]))); if (!isNaN(d.getTime())) return d.toISOString().slice(0, 10); }
+  }
+  return null;
+}
+const xNum = (v: any) => { const n = Number(String(v ?? "").trim()); return Number.isFinite(n) ? n : 0; };
+const xNorm = (s: any) => String(s ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Controlled drugs are left out (they belong in the Controlled Medication register).
+const CD_NAME_PATTERN = /control(led)? drug|\bmorphine\b|oramorph|diamorphine|\bdiazepam\b|midazolam|ketamine|fentanyl|oxycodone|\bpethidine\b/i;
+
+// Turns a stock workbook (a summary sheet with DRUG / Reorder Level / Current
+// Stock columns, plus optional one-sheet-per-drug movement logs) into a plan.
+// Nothing is written here. Staff names in the logs are never read.
+async function planMedImport(bytes: Uint8Array) {
+  const sheets = readXlsx(bytes);
+  let dash: any = null, hdrRow = -1, cols: Record<string, number> = {};
+  for (const sh of sheets) {
+    for (let r = 0; r < Math.min(sh.rows.length, 15); r++) {
+      const row = Array.from(sh.rows[r] || [], (c) => xNorm(c));
+      const iDrug = row.findIndex((c) => c === "drug" || c === "drug name" || c === "medicine");
+      const iStock = row.findIndex((c) => c.startsWith("current stock"));
+      if (iDrug >= 0 && iStock >= 0) {
+        dash = sh; hdrRow = r;
+        cols = { drug: iDrug, stock: iStock, reorder: row.findIndex((c) => c.startsWith("reorder")), box: row.findIndex((c) => c.includes("each box") || c.startsWith("pack size")),
+          tmin: row.findIndex((c) => c.startsWith("min temp")), tmax: row.findIndex((c) => c.startsWith("max temp")) };
+        break;
+      }
+    }
+    if (dash) break;
+  }
+  if (!dash) throw new Error("Couldn't find the stock list. The first sheet needs columns headed DRUG and Current Stock.");
+  // Batch numbers / expiries seen on each drug's own sheet (hints for the shelf check).
+  const hintSheets = sheets.filter((s) => s !== dash).map((s) => {
+    const title = String((s.rows[0] || [])[1] ?? s.name).trim();
+    const hdr = Array.from(s.rows[1] || [], (c) => xNorm(c));
+    const iB = hdr.indexOf("batch"), iE = hdr.findIndex((c) => c.startsWith("exp"));
+    const seen = new Map<string, string | null>();
+    if (iB >= 0) for (const row of s.rows.slice(2)) {
+      const b = row?.[iB] == null ? "" : String(row[iB]).trim();
+      if (!b || /transfer|damaged|^-+$/i.test(b)) continue;
+      const e = iE >= 0 ? xlsxDate(row[iE]) : null;
+      const key = b.replace(/^0+/, "") || b;
+      if (!seen.has(key) || (e && !seen.get(key))) seen.set(key, e);
+    }
+    return { title, first: xNorm(title).split(" ")[0], stock: xNum((s.rows[0] || [])[0]), seen };
+  });
+  const existing = new Set(((await sql`SELECT lower(name) AS n FROM med_items WHERE active`) as any[]).map((r) => r.n));
+  const items: any[] = [], skipped: any[] = [];
+  const seenNames = new Set<string>();
+  for (const row of dash.rows.slice(hdrRow + 1)) {
+    const name = String(row?.[cols.drug] ?? "").replace(/\s+/g, " ").trim();
+    if (!name || /^total/i.test(name)) continue;
+    const stock = Math.max(0, Math.round(xNum(row[cols.stock])));
+    const reorder = cols.reorder >= 0 ? Math.max(0, Math.round(xNum(row[cols.reorder]))) : 0;
+    if (CD_NAME_PATTERN.test(name)) { skipped.push({ name, reason: "Controlled drug (use the Controlled Medication register)" }); continue; }
+    const cleanName = name.slice(0, 120);
+    if (existing.has(cleanName.toLowerCase()) || seenNames.has(cleanName.toLowerCase())) { skipped.push({ name, reason: "Already in the store" }); continue; }
+    seenNames.add(cleanName.toLowerCase());
+    const notes: string[] = [];
+    const box = cols.box >= 0 ? Math.round(xNum(row[cols.box])) : 0;
+    if (box > 1) notes.push(`Supplied in packs of ${box}.`);
+    const tmin = cols.tmin >= 0 ? row[cols.tmin] : null, tmax = cols.tmax >= 0 ? row[cols.tmax] : null;
+    if (tmin != null && tmax != null && tmin !== "" && tmax !== "") notes.push(`Store between ${tmin}°C and ${tmax}°C.`);
+    const first = xNorm(name).split(" ")[0];
+    const match = hintSheets.filter((h) => h.first === first && h.stock === stock);
+    const hint = match.length === 1 ? [...match[0].seen.entries()].map(([b, e]) => `${b}${e ? ` (exp ${e.split("-").reverse().join("/")})` : ""}`) : [];
+    if (hint.length) notes.push(`Batches seen in the spreadsheet: ${hint.slice(0, 8).join(", ")}.`);
+    items.push({ name: cleanName, minQty: reorder, stock, notes: notes.join(" ") || null });
+  }
+  return { sheetName: dash.name, items, skipped, totalUnits: items.reduce((n, i) => n + i.stock, 0) };
+}
+
 async function medStoreSummary() {
   const items = ((await medItemRows(null, false)) as any[]).map(serializeMedItem);
   const batches = items.flatMap((i) => i.batches);
@@ -6008,6 +6145,7 @@ async function medStoreSummary() {
     outOfStock: items.filter((i) => i.stockStatus === "OUT").length,
     expiredBatches: batches.filter((b) => b.expiryStatus === "OVERDUE").length,
     expiringSoonBatches: batches.filter((b) => b.expiryStatus === "DUE_SOON").length,
+    expiryToConfirmBatches: batches.filter((b) => !b.expiryDate).length,
   };
 }
 
@@ -6683,6 +6821,83 @@ async function handleMedStoreRequest(req: Request, url: URL, path: string, metho
 
   if (path === "/api/med-store/summary" && method === "GET") return json(await medStoreSummary());
 
+  // Import a stock list from a spreadsheet (admins only). preview=1 returns the
+  // plan without saving; otherwise it is saved in one go (all or nothing).
+  if (path === "/api/med-store/import" && method === "POST") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can import a stock list." }, 403);
+    const form = await req.formData().catch(() => null);
+    const file = form?.get("file");
+    if (!file || typeof file === "string") return json({ error: "Choose the spreadsheet (.xlsx) to import." }, 400);
+    if (file.size > 10 * 1024 * 1024) return json({ error: "That file is too large (10 MB maximum)." }, 400);
+    if (!/\.xlsx$/i.test(file.name || "")) return json({ error: "Please choose an Excel .xlsx file." }, 400);
+    let plan: any;
+    try { plan = await planMedImport(new Uint8Array(await file.arrayBuffer())); }
+    catch (e: any) { console.error("med import read failed:", e?.message || e); return json({ error: e?.message?.startsWith("Couldn't") || e?.message?.includes("too large") ? e.message : "That file couldn't be read as an Excel spreadsheet." }, 400); }
+    if (url.searchParams.get("preview") === "1") return json({ preview: true, fileName: file.name, ...plan });
+    if (!plan.items.length) return json({ error: "There's nothing new to import." }, 400);
+    const reason = `Opening stock imported from ${String(file.name).slice(0, 80)} (expiry to confirm)`;
+    await sql.begin(async (tx: any) => {
+      for (const it of plan.items) {
+        const [row] = await tx`
+          INSERT INTO med_items (name, unit, min_qty, notes) VALUES (${it.name}, 'units', ${it.minQty}, ${it.notes}) RETURNING id
+        `;
+        if (it.stock > 0) {
+          const [b] = await tx`INSERT INTO med_batches (item_id, batch_number, expiry_date, quantity) VALUES (${row.id}, NULL, NULL, ${it.stock}) RETURNING id`;
+          await tx`
+            INSERT INTO med_movements (item_id, batch_id, type, quantity, balance_after, reason, actor_id, actor_name)
+            VALUES (${row.id}, ${b.id}, 'RECEIVED', ${it.stock}, ${it.stock}, ${reason}, ${actor.id}, ${actor.name})
+          `;
+        }
+      }
+    });
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "MED_STORE_IMPORT", section: "medication", recordType: "med_items",
+      details: `Imported ${plan.items.length} medicine(s), ${plan.totalUnits} units of opening stock (expiry to confirm) from ${file.name}; skipped ${plan.skipped.length}` });
+    return json({ ok: true, imported: plan.items.length, totalUnits: plan.totalUnits, skipped: plan.skipped });
+  }
+
+  // Confirm the expiry of stock whose expiry is still to confirm. The stock
+  // can be split across several real batches; the quantities must add up to
+  // what the batch holds (use a stock count first if the shelf differs).
+  const cm = path.match(/^\/api\/med-store\/batches\/(\d+)\/confirm-expiry$/);
+  if (cm && method === "POST") {
+    const batchId = Number(cm[1]);
+    const body = await req.json().catch(() => ({}));
+    const lines = (Array.isArray(body.lines) ? body.lines : []).map((l: any) => ({
+      batchNumber: cleanText(l?.batchNumber, 60), expiry: cleanDate(l?.expiryDate), qty: cleanQty(l?.quantity),
+    })).filter((l: any) => l.qty);
+    if (!lines.length) return json({ error: "Enter at least one batch with its expiry date and quantity." }, 400);
+    if (lines.some((l: any) => !l.expiry)) return json({ error: "Every line needs an expiry date." }, 400);
+    try {
+      const itemId = await sql.begin(async (tx: any) => {
+        const [batch] = await tx`SELECT * FROM med_batches WHERE id = ${batchId} FOR UPDATE`;
+        if (!batch) throw new Error("Batch not found");
+        if (batch.expiry_date || batch.quantity === 0) throw new Error("This stock has already been confirmed.");
+        const sum = lines.reduce((n: number, l: any) => n + l.qty, 0);
+        if (sum !== batch.quantity) throw new Error(`The quantities add up to ${sum}, but this stock holds ${batch.quantity}. If the shelf count is different, do a stock count first.`);
+        const bal = await medItemTotal(tx, batch.item_id);
+        for (const l of lines) {
+          const [existing] = await tx`
+            SELECT id FROM med_batches WHERE item_id = ${batch.item_id} AND expiry_date = ${l.expiry}
+              AND COALESCE(batch_number, '') = COALESCE(${l.batchNumber}, '') FOR UPDATE
+          `;
+          let toId: number;
+          if (existing) { await tx`UPDATE med_batches SET quantity = quantity + ${l.qty} WHERE id = ${existing.id}`; toId = existing.id; }
+          else { const [nb] = await tx`INSERT INTO med_batches (item_id, batch_number, expiry_date, quantity, received_at) VALUES (${batch.item_id}, ${l.batchNumber}, ${l.expiry}, ${l.qty}, ${batch.received_at}) RETURNING id`; toId = nb.id; }
+          await tx`
+            INSERT INTO med_movements (item_id, batch_id, type, quantity, balance_after, reason, actor_id, actor_name)
+            VALUES (${batch.item_id}, ${toId}, 'EXPIRY_CONFIRMED', 0, ${bal},
+              ${`${l.qty} confirmed as batch ${l.batchNumber || "(no number)"}, expiry ${l.expiry.split("-").reverse().join("/")}`}, ${actor.id}, ${actor.name})
+          `;
+        }
+        await tx`UPDATE med_batches SET quantity = 0 WHERE id = ${batchId}`;
+        return batch.item_id;
+      });
+      return json(await getMedItem(itemId));
+    } catch (e: any) {
+      return json({ error: e?.message || "Could not confirm the expiry." }, 400);
+    }
+  }
+
   // Everything the Medication Dashboard shows, in one request.
   if (path === "/api/med-store/dashboard" && method === "GET") {
     const OUT_TOO_LONG_HOURS = 24;
@@ -6946,8 +7161,8 @@ async function handleMedStoreRequest(req: Request, url: URL, path: string, metho
       await sql.begin(async (tx: any) => {
         // Earliest expiry first, never from expired batches.
         const batches = await tx`
-          SELECT * FROM med_batches WHERE item_id = ${id} AND quantity > 0 AND expiry_date >= CURRENT_DATE
-          ORDER BY expiry_date ASC, id ASC FOR UPDATE
+          SELECT * FROM med_batches WHERE item_id = ${id} AND quantity > 0 AND (expiry_date IS NULL OR expiry_date >= CURRENT_DATE)
+          ORDER BY expiry_date ASC NULLS LAST, id ASC FOR UPDATE
         `;
         const available = (batches as any[]).reduce((n, b) => n + b.quantity, 0);
         if (qty > available) throw new Error(`Only ${available} ${item.unit} in date and in stock.`);
