@@ -55,7 +55,7 @@ No passwords, keys or tokens are exposed anywhere we can see. One real vulnerabi
 ## 5. Recommended soon after
 
 - **Serve the screen libraries from Dynamo itself and add a Content Security Policy.** React and the in-browser compiler currently load from public sites (esm.sh, cdnjs) each time the page opens. If one of those were compromised, it could read sessions and data. Self-hosting removes that risk and makes pages load faster.
-- Replace the outside QR picture service (api.qrserver.com, used for the incident-report QR) with Dynamo's built-in QR generator. Only the form's web address is sent, never personal data.
+- ✅ *Done 1 Dec 2026:* the incident-report QR is now drawn by Dynamo itself; the outside QR service (api.qrserver.com) is no longer used.
 - Upgrade Railway to Pro: database backups and a second seat. Resolve the health-data gap in Railway's data processing agreement (see SEED §9a).
 - An **independent penetration test** before relying on Dynamo for real patient data, as Total Group recommended.
 - Quarterly: review access register, tokens and admin accounts; run a restore test.

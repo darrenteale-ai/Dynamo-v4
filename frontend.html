@@ -4941,7 +4941,7 @@ function Incidents() {
   }, []);
 
   const reportUrl = typeof window !== 'undefined' ? `${window.location.origin}/report` : '';
-  const qrSrc = `https://api.qrserver.com/v1/create-qr-code/?size=220x220&data=${encodeURIComponent(reportUrl)}`;
+  const qrSrc = '/report/qr.svg';
 
   const filtered = incidents.filter((i) => {
     if (filters.status && i.status !== filters.status) return false;
@@ -5159,10 +5159,12 @@ function Incidents() {
               <button type="button" className="modal-close" onClick={() => setShowQr(false)}>✕</button>
             </div>
             <img src={qrSrc} alt="QR code to report an incident" width={220} height={220} style={{ margin: '12px auto', display: 'block' }} />
+            <p className="muted" style={{ textAlign: 'center', fontSize: 13, margin: '0 0 8px', wordBreak: 'break-all' }}>{reportUrl}</p>
             <div className="modal-footer">
               <div />
               <div className="modal-footer-right">
                 <button type="button" className="btn btn-ghost" onClick={() => setShowQr(false)}>Close</button>
+                <a className="btn btn-primary" href="/report/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>🖨 Print QR code</a>
               </div>
             </div>
           </div>

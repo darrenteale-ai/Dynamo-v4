@@ -97,9 +97,10 @@ Any unknown address sends you to the Dashboard.
 
 | Page | Address | What it does | Print QR codes at |
 |---|---|---|---|
-| Incident report | `/report` | Report an incident or near miss (anonymous allowed for near misses). Location dropdown: LUTON BASE, STEVENAGE, SOUTHALL. Up to 6 photos. | — |
+| Incident report | `/report` | Report an incident or near miss (anonymous allowed for near misses). Location dropdown: LUTON BASE, STEVENAGE, SOUTHALL. Up to 6 photos. | `/report/qr` |
 | Daily vehicle check | `/vdi` (`?reg=AB12CDE` pre-selects) | Vehicle daily inspection and defects | `/fleet/qr` |
 | Drug bag | `/drug-bag` | Sign a drug bag out or in | `/medication/qr` |
+| Incident QR print page | `/report/qr` (image `/report/qr.svg`) | Printable incident-report QR: A4 poster or 9 stickers. Holds only the public form address, no sign-in needed. | Incident Reporting → Show QR code → Print QR code |
 | Set password | `/set-password?token=…` | Staff set their own password from a one-time invite (72 h) or reset (24 h) link | — |
 
 ### Other pages
@@ -109,7 +110,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.7) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.8) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -209,3 +210,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 30 Nov 2026 | Custom domain `dynamo.medicalemergencysolutions.co.uk` added in Railway (waiting for GoDaddy DNS). Next: Entra redirect address for the new domain, then `PUBLIC_URL` and a redirect from the old address. | Claude for Darren |
 | 30 Nov 2026 | **Go-live security review.** Image library `sharp` updated 0.34.5 → 0.35.6 (3 high-severity known flaws; it processes photos from the public report form for PDFs). Removed start-up switches `SNAPSHOT_ON_BOOT` / `PURGE_SNAPSHOTS` (the latter would delete every backup) and the old frontend-from-variables fallback, so `DYNAMO_HTML_B64_*`, `FRONTEND_B64_*`, `FRONTEND_SHA256`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS` are no longer read. No secrets found in git history, project docs, logs or pages. | Claude for Darren |
 | 1 Dec 2026 | Fleet Management → Vehicles: new **Mileage** column (latest mileage from daily checks, with date). Guide v2.7. No new personal data. | Claude for Darren |
+| 1 Dec 2026 | Printable incident-report QR (`/report/qr`: A4 poster or 9 stickers, Print button in the Show QR code window). QR now drawn by Dynamo itself (`/report/qr.svg`); outside service api.qrserver.com no longer used. QR sheets keep their colours when printed. Guide v2.8. | Claude for Darren |

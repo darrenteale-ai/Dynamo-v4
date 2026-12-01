@@ -5352,9 +5352,56 @@ function publicOrigin(req: Request): string {
   return `${proto.split(",")[0].trim()}://${host}`;
 }
 
+function renderReportQrPage(reportUrl: string, svg: string) {
+  const u = escapeHtml(reportUrl);
+  const tag = (cls: string) => `<div class="${cls}"><div class="head">REPORT AN INCIDENT</div>${svg}<div class="how">Scan with your phone camera · no login needed</div><div class="sub">Incidents, near misses and safety concerns</div><div class="url">${u}</div></div>`;
+  return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex"/><title>Incident report QR code</title><style>
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1b; background: #f4f4f2; }
+  .bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 16px; background: #fff; border-bottom: 1px solid #e2e1dc; position: sticky; top: 0; }
+  .bar h1 { font-size: 18px; margin: 0 auto 0 0; }
+  .bar label { font-size: 14px; color: #5f5f5a; display: flex; gap: 6px; align-items: center; }
+  button { font: inherit; padding: 8px 14px; border-radius: 7px; border: 0; background: #b4231c; color: #fff; cursor: pointer; }
+  .wrap { padding: 20px 16px; }
+  .poster { background: #fff; border: 2px dashed #c9c8c2; border-radius: 14px; padding: 32px; text-align: center; max-width: 560px; margin: 0 auto; }
+  .poster .head { background: #b4231c; color: #fff; font-weight: 800; border-radius: 8px; padding: 12px; font-size: 30px; letter-spacing: .03em; }
+  .poster svg { width: 100%; max-width: 380px; height: auto; display: block; margin: 22px auto 14px; }
+  .poster .how { font-size: 22px; font-weight: 700; }
+  .poster .sub { font-size: 17px; color: #5f5f5a; margin-top: 6px; }
+  .poster .url { font-size: 14px; color: #5f5f5a; margin-top: 14px; word-break: break-all; }
+  .sheet { display: none; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+  .tag { background: #fff; border: 2px dashed #c9c8c2; border-radius: 10px; padding: 12px; text-align: center; break-inside: avoid; page-break-inside: avoid; }
+  .tag .head { background: #b4231c; color: #fff; font-weight: 700; border-radius: 6px; padding: 5px 8px; font-size: 13px; letter-spacing: .02em; }
+  .tag svg { width: 100%; max-width: 170px; height: auto; display: block; margin: 8px auto 6px; }
+  .tag .how { font-size: 12px; font-weight: 600; } .tag .sub { font-size: 11px; color: #5f5f5a; } .tag .url { display: none; }
+  body.stickers .poster { display: none; } body.stickers .sheet { display: grid; }
+  @media print {
+    @page { size: A4; margin: 12mm; }
+    body { background: #fff; } .bar { display: none; } .wrap { padding: 0; }
+    .poster { border: 0; max-width: none; padding: 10mm 0 0; }
+    .poster svg { max-width: 130mm; }
+    .sheet { grid-template-columns: repeat(3, 1fr); gap: 6mm; } .tag { border-color: #999; } .tag svg { max-width: 48mm; }
+  }
+</style></head><body>
+<div class="bar">
+  <h1>Incident report QR code</h1>
+  <label><input type="radio" name="layout" value="poster" checked/> A4 poster</label>
+  <label><input type="radio" name="layout" value="stickers"/> Stickers (9 per page)</label>
+  <button onclick="window.print()">Print</button>
+</div>
+<div class="wrap">
+  ${tag("poster")}
+  <div class="sheet">${Array.from({ length: 9 }, () => tag("tag")).join("")}</div>
+</div>
+<script>
+document.querySelectorAll('input[name=layout]').forEach((r) => r.onchange = () => document.body.classList.toggle('stickers', r.value === 'stickers' && r.checked));
+</script></body></html>`;
+}
+
 const FLEET_QR_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="robots" content="noindex"/><title>Vehicle check QR codes</title><style>
-  * { box-sizing: border-box; }
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1b; background: #f4f4f2; }
   .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 14px 16px; background: #fff; border-bottom: 1px solid #e2e1dc; position: sticky; top: 0; }
   .bar h1 { font-size: 18px; margin: 0 auto 0 0; }
@@ -7242,6 +7289,19 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     }
     if (path === "/privacy" && method === "GET") {
       return new Response(await renderPrivacyPage(), { headers: { "Content-Type": "text/html; charset=utf-8" } });
+    }
+    // Incident report QR code: printable poster / stickers, and the image used
+    // in the app. Holds only the public report form's address, so no sign-in
+    // is needed. Drawn by Dynamo itself (no outside QR service).
+    if ((path === "/report/qr" || path === "/report/qr.svg") && method === "GET") {
+      const reportUrl = `${publicOrigin(req)}/report`;
+      const svg = await QRCode.toString(reportUrl, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+      if (path === "/report/qr.svg") {
+        return new Response(svg, { headers: { "Content-Type": "image/svg+xml; charset=utf-8", "Cache-Control": "no-store" } });
+      }
+      return new Response(renderReportQrPage(reportUrl, svg), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
     }
     if (path === "/medication/qr" && method === "GET") {
       return new Response(DRUG_BAG_QR_PAGE, {
