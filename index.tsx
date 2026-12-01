@@ -128,6 +128,7 @@ async function snapshotDatabase() {
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
     "incident_deadline_alerts", "audit_log",
+    "policies", "policy_versions", "policy_events", "incident_policies",
   ];
   const out: Record<string, any[]> = {};
   for (const t of tables) out[t] = (await sql.unsafe(`SELECT * FROM ${t}`)) as any[];
@@ -281,7 +282,7 @@ const RESTORE_REPLACE = [
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
   "case_note_entries", "vdi_checks", "vehicle_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
-  "assets", "asset_issues",
+  "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies",
 ];
 async function restoreFromBackup(key: string, auth: any) {
   if (!/^backups\/[\w.-]+\.json$/.test(key)) throw new Error("Not a backup file.");
@@ -425,6 +426,12 @@ async function systemHealth() {
   const r = await getRetentionSettings();
   const retentionSet = !!(r.incidentMonths || r.caseNoteMonths || r.inactiveStaffMonths || r.vdiMonths || r.medMonths || r.datixMonths);
   const contactSet = !!(PRIVACY.contactEmail);
+  try {
+    const ps = await policySummary();
+    checks.push({ key: "policies", title: "Policy Centre", light: !ps.total ? "grey" : ps.overdue.length ? "amber" : "green",
+      summary: !ps.total ? "No policies yet" : `${ps.published} of ${ps.total} published · ${ps.overdue.length} review${ps.overdue.length === 1 ? "" : "s"} overdue · ${ps.pending.length} awaiting approval`,
+      detail: [...ps.overdue.slice(0, 5).map((p) => `Review overdue: ${p.title}`), ...(ps.dueSoon.length ? [`${ps.dueSoon.length} due for review in the next 30 days`] : [])] });
+  } catch {}
   checks.push({ key: "settings", title: "Data protection settings", light: retentionSet && contactSet ? "green" : "amber", summary: `${retentionSet ? "Retention periods set" : "Retention periods not set"} · ${contactSet ? "privacy contact set" : "privacy contact details missing"}`, detail: ["Set retention on the data protection page (/gdpr) and privacy contact details in Railway"] });
   return { overall: worst(checks.map((c) => c.light)), checkedAt: new Date().toISOString(), checks };
 }
@@ -708,6 +715,17 @@ async function runDigest(): Promise<{ recipientCount: number; emailSent: boolean
     })()),
     `Overdue corrective actions: ${overdueActions.length}`,
     `Active safety alerts: ${unackedAlerts}`,
+    ...(await (async () => {
+      try {
+        const ps = await policySummary();
+        if (!ps.total) return [];
+        return [
+          `Policy reviews overdue: ${ps.overdue.length}${ps.overdue.length ? " (" + ps.overdue.slice(0, 5).map((p) => p.title).join(", ") + ")" : ""}`,
+          `Policies due for review in 30 days: ${ps.dueSoon.length}`,
+          `Policy versions awaiting approval: ${ps.pending.length}`,
+        ];
+      } catch { return []; }
+    })()),
   ];
   const listBlock = (label: string, rows: any[]) =>
     rows.length ? `\n${label}:\n` + rows.map((r: any) => `  - ${r.ref}${r.category ? " (" + (CATEGORY_LABEL_MAP[r.category] || r.category) + ")" : ""}`).join("\n") : "";
@@ -795,7 +813,8 @@ async function ensureSchema() {
   await sql`DROP TABLE IF EXISTS shift_crew CASCADE`;
   await sql`DROP TABLE IF EXISTS shifts CASCADE`;
   await sql`DROP TABLE IF EXISTS policy_acks CASCADE`;
-  await sql`DROP TABLE IF EXISTS policies CASCADE`;
+  // (the old rota "policies" table was dropped here too; that name is now
+  // used by the Policy Centre (Dec 2026), so it must never be dropped again.)
   await sql`DROP TABLE IF EXISTS recognitions CASCADE`;
   await sql`DROP TABLE IF EXISTS newsroom_posts CASCADE`;
   await sql`DROP TABLE IF EXISTS documents CASCADE`;
@@ -1321,6 +1340,71 @@ async function ensureSchema() {
       UNIQUE (type, meeting_date)
     )
   `;
+
+  // ---- Policy Centre (1 Dec 2026) ----
+  // A policy is a standing record; its documents are versions. A version must
+  // be approved by an admin (not the person who uploaded it) before it becomes
+  // the current version. Staff are referenced by account id so names follow
+  // the staff account (and are anonymised with it).
+  await sql`
+    CREATE TABLE IF NOT EXISTS policies (
+      id SERIAL PRIMARY KEY,
+      title TEXT NOT NULL,
+      reference TEXT,
+      category TEXT,
+      description TEXT,
+      owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      review_months INTEGER NOT NULL DEFAULT 12,
+      next_review_date DATE,
+      current_version_id INTEGER,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      archived_at TIMESTAMPTZ,
+      archived_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS policy_versions (
+      id SERIAL PRIMARY KEY,
+      policy_id INTEGER NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+      version_label TEXT,
+      file_key TEXT NOT NULL,
+      file_name TEXT NOT NULL,
+      content_type TEXT,
+      file_size INTEGER,
+      change_summary TEXT,
+      status TEXT NOT NULL DEFAULT 'PENDING',
+      uploaded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      uploaded_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      decided_at TIMESTAMPTZ,
+      decision_note TEXT
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS policy_versions_policy ON policy_versions (policy_id, uploaded_at)`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS policy_events (
+      id SERIAL PRIMARY KEY,
+      policy_id INTEGER NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+      version_id INTEGER,
+      action TEXT NOT NULL,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      details TEXT,
+      at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS incident_policies (
+      id SERIAL PRIMARY KEY,
+      incident_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+      policy_id INTEGER NOT NULL REFERENCES policies(id) ON DELETE CASCADE,
+      linked_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      linked_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      UNIQUE (incident_id, policy_id)
+    )
+  `;
+
   await sql`
     CREATE TABLE IF NOT EXISTS meeting_actions (
       id SERIAL PRIMARY KEY,
@@ -1507,10 +1591,10 @@ function signToken(user: any, via?: string) {
 // Admins can use every section. Managers can only use the sidebar sections an
 // admin has switched on for them (Dashboard and Settings are always available).
 // Enforced here on the server for every request, not just by hiding menus.
-const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources"] as const;
+const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies"] as const;
 const MENU_SECTION_LABELS: Record<string, string> = {
   safety: "Safety & Compliance", meetings: "Managers' Meetings", medication: "Medication",
-  datix: "Datix", fleet: "Fleet", resources: "Resources",
+  datix: "Datix", fleet: "Fleet", resources: "Resources", policies: "Policy Centre",
 };
 function cleanMenuAccess(v: any): string[] {
   const arr = Array.isArray(v) ? v : [];
@@ -1528,6 +1612,7 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   if ((path === "/api/incidents" || path === "/api/incidents/changes") && method === "GET") return ["safety", "datix"];
   if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
   if (path.startsWith("/api/meetings")) return ["meetings"];
+  if (path.startsWith("/api/policies") || path.startsWith("/api/policy-versions")) return ["policies"];
   // Drug bag sign-out picks a vehicle.
   if (path === "/api/fleet/vehicles" && method === "GET") return ["fleet", "medication"];
   if (path.startsWith("/api/fleet")) return ["fleet"];
@@ -3456,6 +3541,7 @@ async function renderPrivacyPage() {
 <li><strong>If a drug bag is signed out to you or returned by you:</strong> your name, the bag number, the seal colour, whether it was for an event (and which event) or frontline work, the vehicle and call sign, when it was signed out and returned, and whether any items were used.</li>
 <li><strong>If company equipment is issued to you:</strong> your name, the item, when it was issued and returned, and its condition on return.</li>
 <li><strong>Managers and administrators who use Dynamo:</strong> name, work email, phone number, role, sign-in credentials (stored only as a secure hash), and a record of actions taken on each incident.</li>
+<li><strong>If you own, upload, approve or review a company policy in the Policy Centre:</strong> your name (taken from your staff account), what you did and when, and any notes you add (for example the reason a version was rejected).</li>
 </ul>
 
 <h2>Why we use it, and our lawful basis</h2>
@@ -3479,6 +3565,7 @@ async function renderPrivacyPage() {
 <li>Drug bag and medication stock records: ${monthsLabel(r.medMonths, "in line with our records retention schedule (at least 2 years)")} after the bag is returned or the stock movement is made, after which names and notes are removed. Bag numbers, dates and quantities are kept for medicines accountability.</li>
 <li>Documents received from NHS trusts' Datix systems: ${monthsLabel(r.datixMonths, "in line with our records retention schedule (at least 3 years)")} after they are uploaded, then deleted.</li>
 <li>Equipment issue records: for as long as the item is held by the company, so that we can account for it; you can ask for your name to be removed once the item is returned.</li>
+<li>Policy Centre records (policies, their versions and who approved them): kept as part of our governance records while the policy is in use and afterwards as an archived record. Names come from staff accounts and are anonymised when the account is.</li>
 </ul>
 
 <h2>Keeping it secure</h2>
@@ -3981,6 +4068,14 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
   const emailsSent = subjEmail
     ? await sql`SELECT at, action, record_type, details FROM audit_log WHERE action IN ('EMAIL_SENT','EMAIL_FAILED') AND details ILIKE ${"%" + String(subjEmail).replace(/[%_\\]/g, "\\$&") + "%"} ORDER BY at DESC LIMIT 5000`
     : [];
+  const policyRecords = subject.user?.id
+    ? {
+        policiesOwnedOrCreated: await sql`SELECT id, title, reference, category, owner_id, created_by, created_at FROM policies WHERE owner_id = ${userId} OR created_by = ${userId} OR archived_by = ${userId}`,
+        policyVersions: await sql`SELECT v.id, p.title, v.version_label, v.file_name, v.status, v.uploaded_by, v.uploaded_at, v.decided_by, v.decided_at, v.decision_note FROM policy_versions v JOIN policies p ON p.id = v.policy_id WHERE v.uploaded_by = ${userId} OR v.decided_by = ${userId}`,
+        policyHistory: await sql`SELECT e.at, p.title, e.action, e.details FROM policy_events e JOIN policies p ON p.id = e.policy_id WHERE e.actor_id = ${userId} ORDER BY e.at`,
+        incidentPolicyLinks: await sql`SELECT ip.linked_at, i.ref, p.title FROM incident_policies ip JOIN incidents i ON i.id = ip.incident_id JOIN policies p ON p.id = ip.policy_id WHERE ip.linked_by = ${userId}`,
+      }
+    : null;
   const caseNoteIds = (caseNotes as any[]).map((n) => n.id);
   const caseNoteEntries = caseNoteIds.length
     ? await sql`SELECT id, case_note_id, body, author_id, created_at FROM case_note_entries WHERE case_note_id IN ${sql(caseNoteIds)}`
@@ -4003,6 +4098,8 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     // What this staff member did in Dynamo (audit log, kept 6 years for security and accountability).
     auditLogEntries,
     emailsSent,
+    // Policy Centre: policies this person owns, created, uploaded or approved (names come from the staff account).
+    policyRecords,
     safetyAlertsAcknowledged: safetyAlertAcks,
     safetyAlertsCreated,
     caseNotes,
@@ -4117,6 +4214,11 @@ async function anonymiseSubject(
       WHERE details ~* ${rx} RETURNING id
     `;
     summary.drugBagEventsAnonymised = de.length;
+    const pe = await sql`
+      UPDATE policy_events SET details = regexp_replace(details, ${rx}, ${label}, 'gi')
+      WHERE details ~* ${rx} RETURNING id
+    `;
+    summary.policyHistoryAnonymised = pe.length;
     for (const r of rows as any[]) {
       await logIncidentAudit(r.id, auth, "ANONYMISED", `Named individual anonymised following a data protection request`);
     }
@@ -5019,6 +5121,325 @@ async function getDatixDocument(id: number) {
     WHERE d.id = ${id}
   `;
   return row || null;
+}
+
+// =====================================================================
+// Policy Centre: policies with versioned documents, admin approval before a
+// version is published, review dates, and links to incidents.
+// Managers with the Policy Centre section (and all admins) can see and
+// upload; only admins approve, reject and archive, and never their own upload.
+// =====================================================================
+const POLICY_MAX_BYTES = 25 * 1024 * 1024;
+const POLICY_EXTENSIONS = ["pdf", "doc", "docx", "odt", "rtf"];
+const POLICY_STATUS_LABEL: Record<string, string> = {
+  PENDING: "Awaiting approval", APPROVED: "Current", SUPERSEDED: "Superseded", REJECTED: "Rejected", WITHDRAWN: "Withdrawn",
+};
+
+async function logPolicy(policyId: number, versionId: number | null, auth: any, action: string, details: string) {
+  await sql`INSERT INTO policy_events (policy_id, version_id, action, actor_id, details) VALUES (${policyId}, ${versionId}, ${action}, ${auth?.sub ?? null}, ${details})`;
+}
+
+async function policyRows(where: { id?: number; archived?: boolean } = {}) {
+  const id = where.id ?? null;
+  const archived = !!where.archived;
+  return (await sql`
+    SELECT p.*, o.name AS owner_name, cb.name AS created_by_name,
+      v.id AS v_id, v.version_label AS v_label, v.file_name AS v_file_name, v.decided_at AS v_approved_at, ap.name AS v_approved_by_name,
+      (SELECT COUNT(*) FROM policy_versions pv WHERE pv.policy_id = p.id AND pv.status = 'PENDING')::int AS pending_count,
+      (SELECT COUNT(*) FROM incident_policies ip WHERE ip.policy_id = p.id)::int AS incident_count
+    FROM policies p
+    LEFT JOIN users o ON o.id = p.owner_id
+    LEFT JOIN users cb ON cb.id = p.created_by
+    LEFT JOIN policy_versions v ON v.id = p.current_version_id
+    LEFT JOIN users ap ON ap.id = v.decided_by
+    WHERE (${id}::int IS NULL OR p.id = ${id}) AND (${id}::int IS NOT NULL OR ${archived} OR p.archived_at IS NULL)
+    ORDER BY lower(COALESCE(p.category, '')), lower(p.title)
+  `) as any[];
+}
+
+function serializePolicy(r: any) {
+  const review = r.current_version_id ? dueStatus(r.next_review_date) : null;
+  return {
+    id: r.id, title: r.title, reference: r.reference, category: r.category, description: r.description,
+    ownerId: r.owner_id, ownerName: r.owner_name || null, reviewMonths: r.review_months,
+    nextReviewDate: toDateStr(r.next_review_date), reviewStatus: review, // OVERDUE | DUE_SOON | null
+    currentVersion: r.v_id ? { id: r.v_id, label: r.v_label, fileName: r.v_file_name, approvedAt: r.v_approved_at, approvedByName: r.v_approved_by_name } : null,
+    pendingCount: r.pending_count, incidentCount: r.incident_count,
+    createdByName: r.created_by_name, createdAt: r.created_at, updatedAt: r.updated_at,
+    archived: !!r.archived_at, archivedAt: r.archived_at,
+  };
+}
+
+async function policySummary() {
+  const rows = (await policyRows()).map(serializePolicy);
+  const pending = await sql`
+    SELECT v.id, v.policy_id, p.title, v.version_label, v.uploaded_at, u.name AS uploaded_by_name
+    FROM policy_versions v JOIN policies p ON p.id = v.policy_id LEFT JOIN users u ON u.id = v.uploaded_by
+    WHERE v.status = 'PENDING' AND p.archived_at IS NULL ORDER BY v.uploaded_at
+  `;
+  return {
+    total: rows.length,
+    published: rows.filter((p) => p.currentVersion).length,
+    overdue: rows.filter((p) => p.reviewStatus === "OVERDUE").map((p) => ({ id: p.id, title: p.title, nextReviewDate: p.nextReviewDate })),
+    dueSoon: rows.filter((p) => p.reviewStatus === "DUE_SOON").map((p) => ({ id: p.id, title: p.title, nextReviewDate: p.nextReviewDate })),
+    pending: (pending as any[]).map((v) => ({ versionId: v.id, policyId: v.policy_id, title: v.title, label: v.version_label, uploadedAt: v.uploaded_at, uploadedByName: v.uploaded_by_name })),
+  };
+}
+
+function addMonths(dateStr: string, months: number) {
+  const d = new Date(dateStr + "T00:00:00Z");
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
+async function readPolicyFile(form: FormData) {
+  const file = form.get("file");
+  if (!file || typeof file === "string" || file.size === 0) return { error: "Choose the policy document to upload." };
+  if (file.size > POLICY_MAX_BYTES) return { error: `"${file.name}" is too large (25 MB max).` };
+  const ext = (String(file.name).match(/\.([A-Za-z0-9]+)$/)?.[1] || "").toLowerCase();
+  if (!POLICY_EXTENSIONS.includes(ext)) return { error: `"${file.name}" isn't a supported type. Use PDF or Word (.pdf, .doc, .docx, .odt, .rtf).` };
+  const fileName = String(file.name).slice(0, 180);
+  const key = `policies/${Date.now()}-${crypto.randomUUID().slice(0, 8)}-${sanitizeFileName(fileName)}`;
+  await s3.file(key).write(await file.arrayBuffer(), { type: file.type || "application/octet-stream" });
+  return { key, fileName, type: file.type || null, size: file.size };
+}
+
+async function cleanOwnerId(v: any): Promise<number | null | "invalid"> {
+  if (v === null || v === undefined || v === "") return null;
+  const n = Number(v);
+  if (!Number.isInteger(n)) return "invalid";
+  const [u] = await sql`SELECT id FROM users WHERE id = ${n} AND removed_at IS NULL AND anonymised_at IS NULL`;
+  return u ? n : "invalid";
+}
+function cleanReviewMonths(v: any) {
+  const n = Math.round(Number(v ?? 12));
+  return Number.isFinite(n) && n >= 1 && n <= 60 ? n : null;
+}
+function canUseSafety(auth: any) {
+  return auth.role === "ADMIN" || (Array.isArray(auth.menuAccess) && auth.menuAccess.includes("safety"));
+}
+
+async function handlePolicyRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/policies") && !path.startsWith("/api/policy-versions")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+
+  if (path === "/api/policies" && method === "GET") {
+    return json((await policyRows({ archived: url.searchParams.get("archived") === "1" })).map(serializePolicy));
+  }
+  if (path === "/api/policies/summary" && method === "GET") return json(await policySummary());
+
+  // Incident links (incident pages also need the Safety & Compliance section).
+  if (path === "/api/policies/incident-links") {
+    if (!canUseSafety(auth)) return json({ error: "You don't have access to Safety & Compliance." }, 403);
+    if (method === "GET") {
+      const incidentId = Number(url.searchParams.get("incidentId"));
+      if (!Number.isInteger(incidentId)) return json({ error: "Missing incident" }, 400);
+      const rows = await sql`
+        SELECT ip.id, ip.policy_id, ip.linked_at, p.title, p.reference, p.archived_at, v.id AS v_id, v.version_label, u.name AS linked_by_name
+        FROM incident_policies ip JOIN policies p ON p.id = ip.policy_id
+        LEFT JOIN policy_versions v ON v.id = p.current_version_id LEFT JOIN users u ON u.id = ip.linked_by
+        WHERE ip.incident_id = ${incidentId} ORDER BY lower(p.title)
+      `;
+      return json((rows as any[]).map((r) => ({ id: r.id, policyId: r.policy_id, title: r.title, reference: r.reference, archived: !!r.archived_at, currentVersionId: r.v_id, versionLabel: r.version_label, linkedAt: r.linked_at, linkedByName: r.linked_by_name })));
+    }
+    const body = method === "POST" || method === "DELETE" ? await req.json().catch(() => ({})) : {};
+    const incidentId = Number(body.incidentId), policyId = Number(body.policyId);
+    if (!Number.isInteger(incidentId) || !Number.isInteger(policyId)) return json({ error: "Choose a policy." }, 400);
+    const [inc] = await sql`SELECT id, ref, status FROM incidents WHERE id = ${incidentId}`;
+    if (!inc) return json({ error: "Incident not found" }, 404);
+    if (inc.status === "CLOSED") return json({ error: "This incident is closed, so its links can't be changed." }, 400);
+    const [pol] = await sql`SELECT id, title, archived_at FROM policies WHERE id = ${policyId}`;
+    if (!pol) return json({ error: "Policy not found" }, 404);
+    if (method === "POST") {
+      if (pol.archived_at) return json({ error: "That policy is archived." }, 400);
+      await sql`INSERT INTO incident_policies (incident_id, policy_id, linked_by) VALUES (${incidentId}, ${policyId}, ${auth.sub}) ON CONFLICT (incident_id, policy_id) DO NOTHING`;
+      await logPolicy(policyId, null, auth, "LINKED", `Linked to incident ${inc.ref} by ${auth.name}`);
+      return json({ ok: true }, 201);
+    }
+    if (method === "DELETE") {
+      await sql`DELETE FROM incident_policies WHERE incident_id = ${incidentId} AND policy_id = ${policyId}`;
+      await logPolicy(policyId, null, auth, "UNLINKED", `Unlinked from incident ${inc.ref} by ${auth.name}`);
+      return json({ ok: true });
+    }
+  }
+
+  // New policy with its first document (goes to approval).
+  if (path === "/api/policies" && method === "POST") {
+    const form = await req.formData().catch(() => null);
+    if (!form) return json({ error: "Send the policy as a form upload." }, 400);
+    const title = cleanText(form.get("title"), 200);
+    if (!title) return json({ error: "Enter the policy title." }, 400);
+    const owner = await cleanOwnerId(form.get("ownerId"));
+    if (owner === "invalid") return json({ error: "Choose the policy owner from the staff list." }, 400);
+    const reviewMonths = cleanReviewMonths(form.get("reviewMonths"));
+    if (!reviewMonths) return json({ error: "Review every must be between 1 and 60 months." }, 400);
+    const [dup] = await sql`SELECT id FROM policies WHERE lower(title) = lower(${title}) AND archived_at IS NULL`;
+    if (dup) return json({ error: "A policy with that title already exists. Upload a new version of it instead." }, 400);
+    const f = await readPolicyFile(form);
+    if ("error" in f) return json({ error: f.error }, 400);
+    const label = cleanText(form.get("versionLabel"), 30) || "1.0";
+    const out = await sql.begin(async (tx: any) => {
+      const [p] = await tx`
+        INSERT INTO policies (title, reference, category, description, owner_id, review_months, created_by)
+        VALUES (${title}, ${cleanText(form.get("reference"), 40)}, ${cleanText(form.get("category"), 80)}, ${cleanText(form.get("description"), 2000)},
+          ${owner}, ${reviewMonths}, ${auth.sub}) RETURNING id
+      `;
+      const [v] = await tx`
+        INSERT INTO policy_versions (policy_id, version_label, file_key, file_name, content_type, file_size, change_summary, uploaded_by)
+        VALUES (${p.id}, ${label}, ${f.key}, ${f.fileName}, ${f.type}, ${f.size}, ${cleanText(form.get("changeSummary"), 2000)}, ${auth.sub}) RETURNING id
+      `;
+      return { pid: p.id, vid: v.id };
+    });
+    await logPolicy(out.pid, out.vid, auth, "CREATED", `Policy created and version ${label} (${f.fileName}) sent for approval by ${auth.name}`);
+    return json(serializePolicy((await policyRows({ id: out.pid }))[0]), 201);
+  }
+
+  const vm = path.match(/^\/api\/policy-versions\/(\d+)\/(download|approve|reject|withdraw)$/);
+  if (vm) {
+    const vid = Number(vm[1]), act = vm[2];
+    const [v] = await sql`SELECT v.*, p.title, p.review_months, p.archived_at, p.current_version_id FROM policy_versions v JOIN policies p ON p.id = v.policy_id WHERE v.id = ${vid}`;
+    if (!v) return json({ error: "Version not found" }, 404);
+    if (act === "download" && method === "GET") {
+      const urlOut = await storagePresign(v.file_key);
+      return json({ url: urlOut, fileName: v.file_name });
+    }
+    if (method !== "POST") return json({ error: "Not found" }, 404);
+    const body = await req.json().catch(() => ({}));
+    if (v.status !== "PENDING") return json({ error: "This version isn't awaiting approval." }, 400);
+    if (act === "withdraw") {
+      if (v.uploaded_by !== auth.sub && !isAdmin(auth)) return json({ error: "Only the person who uploaded it, or an admin, can withdraw it." }, 403);
+      await sql`UPDATE policy_versions SET status = 'WITHDRAWN', decided_by = ${auth.sub}, decided_at = now() WHERE id = ${vid}`;
+      await logPolicy(v.policy_id, vid, auth, "WITHDRAWN", `Version ${v.version_label || ""} withdrawn by ${auth.name}`);
+      return json({ ok: true });
+    }
+    if (!isAdmin(auth)) return json({ error: "Only an admin can approve or reject a policy." }, 403);
+    if (v.uploaded_by === auth.sub) return json({ error: "You uploaded this version, so another admin needs to approve or reject it." }, 403);
+    if (v.archived_at) return json({ error: "This policy is archived. Restore it first." }, 400);
+    const note = cleanText(body.note, 1000);
+    if (act === "reject") {
+      if (!note) return json({ error: "Say why it's being rejected, so the uploader knows what to change." }, 400);
+      await sql`UPDATE policy_versions SET status = 'REJECTED', decided_by = ${auth.sub}, decided_at = now(), decision_note = ${note} WHERE id = ${vid}`;
+      await logPolicy(v.policy_id, vid, auth, "REJECTED", `Version ${v.version_label || ""} rejected by ${auth.name}: ${note}`);
+      return json({ ok: true });
+    }
+    // approve
+    const today = new Date().toISOString().slice(0, 10);
+    const nextReview = cleanDate(body.nextReviewDate) || addMonths(today, v.review_months || 12);
+    if (nextReview <= today) return json({ error: "The next review date must be in the future." }, 400);
+    await sql.begin(async (tx: any) => {
+      await tx`UPDATE policy_versions SET status = 'SUPERSEDED' WHERE policy_id = ${v.policy_id} AND status = 'APPROVED'`;
+      await tx`UPDATE policy_versions SET status = 'APPROVED', decided_by = ${auth.sub}, decided_at = now(), decision_note = ${note} WHERE id = ${vid}`;
+      await tx`UPDATE policies SET current_version_id = ${vid}, next_review_date = ${nextReview}, updated_at = now() WHERE id = ${v.policy_id}`;
+    });
+    await logPolicy(v.policy_id, vid, auth, "APPROVED", `Version ${v.version_label || ""} approved and published by ${auth.name}; next review ${nextReview.split("-").reverse().join("/")}`);
+    return json(serializePolicy((await policyRows({ id: v.policy_id }))[0]));
+  }
+
+  const pm = path.match(/^\/api\/policies\/(\d+)(\/(versions|archive|restore|reviewed))?$/);
+  if (!pm) return json({ error: "Not found" }, 404);
+  const id = Number(pm[1]);
+  const action = pm[3] || null;
+  const [row] = await policyRows({ id });
+  if (!row) return json({ error: "Policy not found" }, 404);
+
+  if (!action && method === "GET") {
+    const versions = await sql`
+      SELECT v.*, u.name AS uploaded_by_name, d.name AS decided_by_name FROM policy_versions v
+      LEFT JOIN users u ON u.id = v.uploaded_by LEFT JOIN users d ON d.id = v.decided_by
+      WHERE v.policy_id = ${id} ORDER BY v.uploaded_at DESC, v.id DESC
+    `;
+    const events = await sql`SELECT e.*, u.name AS actor_name FROM policy_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.policy_id = ${id} ORDER BY e.at DESC, e.id DESC LIMIT 500`;
+    const incidents = canUseSafety(auth)
+      ? await sql`SELECT i.id, i.ref, i.status, ip.linked_at FROM incident_policies ip JOIN incidents i ON i.id = ip.incident_id WHERE ip.policy_id = ${id} ORDER BY ip.linked_at DESC`
+      : [];
+    return json({
+      ...serializePolicy(row),
+      versions: (versions as any[]).map((v) => ({
+        id: v.id, label: v.version_label, fileName: v.file_name, fileSize: v.file_size, changeSummary: v.change_summary,
+        status: v.status, statusLabel: POLICY_STATUS_LABEL[v.status] || v.status,
+        uploadedById: v.uploaded_by, uploadedByName: v.uploaded_by_name, uploadedAt: v.uploaded_at,
+        decidedByName: v.decided_by_name, decidedAt: v.decided_at, decisionNote: v.decision_note,
+      })),
+      history: (events as any[]).map((e) => ({ at: e.at, action: e.action, actorName: e.actor_name, details: e.details })),
+      incidents: (incidents as any[]).map((i) => ({ id: i.id, ref: i.ref, status: i.status, linkedAt: i.linked_at })),
+    });
+  }
+
+  if (!action && method === "PUT") {
+    if (row.archived_at) return json({ error: "This policy is archived. Restore it first." }, 400);
+    const body = await req.json().catch(() => ({}));
+    const title = cleanText(body.title, 200) || row.title;
+    const owner = await cleanOwnerId(body.ownerId);
+    if (owner === "invalid") return json({ error: "Choose the policy owner from the staff list." }, 400);
+    const reviewMonths = cleanReviewMonths(body.reviewMonths ?? row.review_months);
+    if (!reviewMonths) return json({ error: "Review every must be between 1 and 60 months." }, 400);
+    let nextReview = row.next_review_date ? toDateStr(row.next_review_date) : null;
+    if (body.nextReviewDate !== undefined) {
+      if (!isAdmin(auth)) return json({ error: "Only an admin can change the review date." }, 403);
+      nextReview = cleanDate(body.nextReviewDate);
+      if (!nextReview) return json({ error: "Enter a valid review date." }, 400);
+    }
+    const [dup] = await sql`SELECT id FROM policies WHERE lower(title) = lower(${title}) AND archived_at IS NULL AND id <> ${id}`;
+    if (dup) return json({ error: "Another policy already has that title." }, 400);
+    await sql`
+      UPDATE policies SET title = ${title},
+        reference = ${body.reference === undefined ? row.reference : cleanText(body.reference, 40)},
+        category = ${body.category === undefined ? row.category : cleanText(body.category, 80)},
+        description = ${body.description === undefined ? row.description : cleanText(body.description, 2000)},
+        owner_id = ${body.ownerId === undefined ? row.owner_id : owner}, review_months = ${reviewMonths},
+        next_review_date = ${nextReview}, updated_at = now() WHERE id = ${id}
+    `;
+    await logPolicy(id, null, auth, "EDITED", `Details edited by ${auth.name}${body.nextReviewDate !== undefined ? `; next review set to ${String(nextReview).split("-").reverse().join("/")}` : ""}`);
+    return json(serializePolicy((await policyRows({ id }))[0]));
+  }
+
+  // Reviewed with no changes needed: admin confirms, next review moves on.
+  if (action === "reviewed" && method === "POST") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can sign off a review." }, 403);
+    if (!row.current_version_id) return json({ error: "This policy has no approved version yet." }, 400);
+    const body = await req.json().catch(() => ({}));
+    const today = new Date().toISOString().slice(0, 10);
+    const nextReview = cleanDate(body.nextReviewDate) || addMonths(today, row.review_months || 12);
+    if (nextReview <= today) return json({ error: "The next review date must be in the future." }, 400);
+    await sql`UPDATE policies SET next_review_date = ${nextReview}, updated_at = now() WHERE id = ${id}`;
+    await logPolicy(id, row.current_version_id, auth, "REVIEWED", `Reviewed with no changes by ${auth.name}${cleanText(body.note, 500) ? ": " + cleanText(body.note, 500) : ""}; next review ${nextReview.split("-").reverse().join("/")}`);
+    return json(serializePolicy((await policyRows({ id }))[0]));
+  }
+
+  if (action === "versions" && method === "POST") {
+    if (row.archived_at) return json({ error: "This policy is archived. Restore it first." }, 400);
+    if (row.pending_count > 0) return json({ error: "A version of this policy is already awaiting approval. Approve, reject or withdraw it first." }, 400);
+    const form = await req.formData().catch(() => null);
+    if (!form) return json({ error: "Send the document as a form upload." }, 400);
+    const f = await readPolicyFile(form);
+    if ("error" in f) return json({ error: f.error }, 400);
+    const label = cleanText(form.get("versionLabel"), 30);
+    if (!label) return json({ error: "Enter the version number (for example 2.0)." }, 400);
+    const [v] = await sql`
+      INSERT INTO policy_versions (policy_id, version_label, file_key, file_name, content_type, file_size, change_summary, uploaded_by)
+      VALUES (${id}, ${label}, ${f.key}, ${f.fileName}, ${f.type}, ${f.size}, ${cleanText(form.get("changeSummary"), 2000)}, ${auth.sub}) RETURNING id
+    `;
+    await logPolicy(id, v.id, auth, "VERSION_UPLOADED", `Version ${label} (${f.fileName}) sent for approval by ${auth.name}`);
+    return json(serializePolicy((await policyRows({ id }))[0]), 201);
+  }
+
+  if ((action === "archive" || action === "restore") && method === "POST") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can archive or restore a policy." }, 403);
+    if (action === "archive") {
+      await sql`UPDATE policies SET archived_at = now(), archived_by = ${auth.sub}, updated_at = now() WHERE id = ${id}`;
+      await sql`UPDATE policy_versions SET status = 'WITHDRAWN', decided_by = ${auth.sub}, decided_at = now(), decision_note = 'Policy archived' WHERE policy_id = ${id} AND status = 'PENDING'`;
+    } else {
+      const [dup] = await sql`SELECT id FROM policies WHERE lower(title) = lower(${row.title}) AND archived_at IS NULL AND id <> ${id}`;
+      if (dup) return json({ error: "Another current policy has the same title. Rename one first." }, 400);
+      await sql`UPDATE policies SET archived_at = NULL, archived_by = NULL, updated_at = now() WHERE id = ${id}`;
+    }
+    await logPolicy(id, null, auth, action === "archive" ? "ARCHIVED" : "RESTORED", `${action === "archive" ? "Archived" : "Restored"} by ${auth.name}`);
+    return json(serializePolicy((await policyRows({ id }))[0]));
+  }
+
+  return json({ error: "Not found" }, 404);
 }
 
 async function handleDatixRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
@@ -7577,6 +7998,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (fleetResponse) return fleetResponse;
     const datixResponse = await handleDatixRequest(req, url, path, method);
     if (datixResponse) return datixResponse;
+    const policyResponse = await handlePolicyRequest(req, url, path, method);
+    if (policyResponse) return policyResponse;
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.

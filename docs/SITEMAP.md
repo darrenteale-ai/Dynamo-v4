@@ -59,6 +59,7 @@ flowchart TD
   S4 --> S4a[Datix Dashboard] & S4b[Datix Documents]
   S5 --> S5a[Fleet Management]
   S6 --> S6a[Staff] & S6b[Case Notes]
+  D --> S9[Policy Centre]
   S7 --> S7a[Settings] --> G[/guide/]
   D --> S8[Admin, admins only]
   S8 --> S8a[System Health] & S8b[Backups] & S8c[Audit Log]
@@ -68,7 +69,7 @@ flowchart TD
 
 ### Signed-in screens (managers and admins, two-factor required)
 
-**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet or Medication). "Who sees it" below means admins, plus managers with that section switched on.
+**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet or Medication). "Who sees it" below means admins, plus managers with that section switched on.
 
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
@@ -87,6 +88,7 @@ flowchart TD
 | FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects |
 | RESOURCES | Staff (+ Removed staff tab) | `/staff` | Managers, admins (only admins manage admin accounts) | users |
 | | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
+| POLICY CENTRE | Policy Centre | `/policies` | Managers, admins (approve / reject / archive / review date: admins only, never their own upload) | policies, policy_versions, policy_events, incident_policies; files in bucket `policies/` |
 | ACCOUNT | Settings | `/settings` | Everyone signed in | app_settings, own two-factor and recovery codes |
 | ADMIN | System Health | `/system` | Admins only | live checks (app, database size, file store, backups, security, sign-in, jobs, settings) |
 | | Backups | `/backups` | Admins only | backup_jobs, snapshots in bucket `backups/` |
@@ -111,7 +113,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v3.5; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v3.6; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -126,6 +128,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/auth/config`, `/api/auth/microsoft/start`, `/callback`, `/exchange` | Sign in with Microsoft (Entra ID, MES tenant only; redirect `https://dynamo-app-production.up.railway.app/api/auth/microsoft/callback`) |
 | `/api/incidents*`, `/api/actions`, `/api/safety-alerts` | Safety & Compliance (`/api/incidents/changes`: background change marker polled every 20 s by the open incident list; not audited) |
 | `/api/meetings` | Managers' Meetings |
+| `/api/policies*`, `/api/policy-versions/*` | Policy Centre (`/api/policies/incident-links` also needs Safety & Compliance) |
 | `/api/medication/*`, `/api/med-store/*`, `/api/cd/*` | Medication |
 | `/api/datix/*` | Datix |
 | `/api/fleet/*` | Fleet |
@@ -148,7 +151,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Store | Location | Contents |
 |---|---|---|
 | Postgres (Railway) | Amsterdam | All tables listed in SEED.md section 8, including unused `assets` and `asset_issues` |
-| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
+| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `policies/` (policy documents, every version kept), `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
 | Old US stores | — | **None left.** US bucket deleted 30 Nov; old US app, US database (Postgres-QGT-) and its volume, and both Dynamo-Rota volumes deleted 30 Nov 17:53 UTC. |
 
 ## 5. Access register (who can get into what)
@@ -183,7 +186,7 @@ Recommended: mark the live keys as *sealed* in Railway (nobody can read them bac
 
 ## 6. Removed on purpose (don't rebuild unless Darren asks)
 
-Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data kept).
+Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data kept). (The old rota Policy Centre was removed; a new Policy Centre was built on 1 Dec 2026 at Darren's request.)
 
 ---
 
@@ -219,3 +222,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 1 Dec 2026 | **? help is now a hover pop-up** (no new tab): `HelpButton` fetches `/guide` once, cuts out the section for the current page (heading to the next heading of the same level), strips scripts/handlers and turns in-guide links into text, and shows it in a scrollable pop-up (hover, focus or tap; Esc/click outside closes). Same on `/gdpr` (plain script). "Full user guide" link kept in the pop-up footer. Guide v3.3. | Claude for Darren |
 | 1 Dec 2026 | Incident list **updates itself**: polls new `GET /api/incidents/changes` (incident count + newest incident id + newest incident history id; no personal data; skipped by the audit log) every 20 s while the tab is visible and on returning to the tab, and reloads the list only when the marker changes. Guide v3.4. | Claude for Darren |
 | 1 Dec 2026 | Guide review (v3.5): "New in December 2026" box; Dynamo's address in Signing in; forgotten-password FAQ now says reset link (no temporary passwords); how to reach `/gdpr`; what each amber System Health card means; Teams meetings tip. | Claude for Darren |
+| 1 Dec 2026 | **Policy Centre** (new sidebar section and section switch `policies`; managers only for now, staff later). Policies with versioned PDF/Word documents (bucket `policies/`), admin approval before publishing (uploader can't approve own version), review dates (default 12 months; overdue/due-soon on the page, Dashboard, System Health card and weekly summary; "Reviewed — no changes"), links to incidents ("Related policies" on the incident page), archive/restore, full history. New tables `policies`, `policy_versions`, `policy_events`, `incident_policies` (added to backups and restore), in subject access exports, policy history anonymised with the person. **Also fixed:** a start-up clean-up left from the old rota app dropped any table called `policies` on every start; removed (it would have wiped the Policy Centre on each deploy). Privacy notice updated. Guide v3.6. | Claude for Darren |

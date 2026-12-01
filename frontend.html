@@ -601,6 +601,20 @@ const api = {
   me: () => request('/auth/me'),
   updateMe: (data) => request('/me', { method: 'PUT', body: data }),
   listStaff: () => request('/staff'),
+  listPolicies: (archived) => request('/policies', { params: { archived: archived ? 1 : undefined } }),
+  getPolicySummary: () => request('/policies/summary'),
+  getPolicy: (id) => request(`/policies/${id}`),
+  createPolicy: (fd) => uploadRequest('/policies', fd),
+  updatePolicy: (id, data) => request(`/policies/${id}`, { method: 'PUT', body: data }),
+  uploadPolicyVersion: (id, fd) => uploadRequest(`/policies/${id}/versions`, fd),
+  policyReviewed: (id, data) => request(`/policies/${id}/reviewed`, { method: 'POST', body: data }),
+  archivePolicy: (id) => request(`/policies/${id}/archive`, { method: 'POST' }),
+  restorePolicy: (id) => request(`/policies/${id}/restore`, { method: 'POST' }),
+  policyVersionAction: (vid, action, data) => request(`/policy-versions/${vid}/${action}`, { method: 'POST', body: data || {} }),
+  policyVersionDownload: (vid) => request(`/policy-versions/${vid}/download`),
+  listIncidentPolicies: (incidentId) => request('/policies/incident-links', { params: { incidentId } }),
+  linkIncidentPolicy: (incidentId, policyId) => request('/policies/incident-links', { method: 'POST', body: { incidentId, policyId } }),
+  unlinkIncidentPolicy: (incidentId, policyId) => request('/policies/incident-links', { method: 'DELETE', body: { incidentId, policyId } }),
   listMeetings: (type) => request('/meetings', { params: { type } }),
   createMeeting: (data) => request('/meetings', { method: 'POST', body: data }),
   getMeeting: (id) => request(`/meetings/${id}`),
@@ -864,6 +878,7 @@ const HELP_TOPICS = [
   ['/system', 'sec-system-health', 'System health'],
   ['/backups', 'sec-backups', 'Backups'],
   ['/audit', 'sec-audit-log', 'Audit log'],
+  ['/policies', 'sec-policy-centre', 'Policy Centre'],
   ['/dashboard', 'sec-dashboard', 'Dashboard'],
 ];
 function helpTopicFor(pathname) {
@@ -998,6 +1013,7 @@ const MENU_SECTIONS = [
   { key: 'datix', label: 'Datix', hint: 'Datix dashboard and documents (opening documents also needs Datix access)' },
   { key: 'fleet', label: 'Fleet', hint: 'Vehicles, daily checks, defects' },
   { key: 'resources', label: 'Resources', hint: 'Staff accounts and case notes' },
+  { key: 'policies', label: 'Policy Centre', hint: 'Company policies, versions, approvals and review dates' },
 ];
 function canUse(user, key) {
   if (!user) return false;
@@ -1046,6 +1062,11 @@ function buildNav(user) {
       { to: '/case-notes', label: 'Case Notes', icon: '📝' },
     ] });
   }
+  if (isAdmin && canUse(user, 'policies')) {
+    nav.push({ section: 'POLICY CENTRE', items: [
+      { to: '/policies', label: 'Policy Centre', icon: '📚' },
+    ] });
+  }
   if (user?.role === 'ADMIN') {
     nav.push({ section: 'ADMIN', items: [
       { to: '/system', label: 'System Health', icon: '🚦' },
@@ -1089,6 +1110,7 @@ function Layout({ children }) {
     : location.pathname.startsWith('/case-notes') ? 'Case Notes'
     : location.pathname.startsWith('/settings') ? 'Settings'
     : location.pathname.startsWith('/audit') ? 'Audit Log'
+    : location.pathname.startsWith('/policies') ? 'Policy Centre'
     : location.pathname.startsWith('/system') ? 'System Health'
     : location.pathname.startsWith('/backups') ? 'Backups' : 'Incident Reporting';
 
@@ -2247,6 +2269,8 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
             )}
           </div>
         )}
+
+        <IncidentPolicies incidentId={full.id || incident.id} canEdit={isAdmin && !isClosed} />
 
         <div>
           <div className="settings-section-title settings-section-spaced">Corrective actions</div>
@@ -4375,6 +4399,483 @@ function auditWhat(r) {
   const t = (r.recordType || '').replace('public/', 'QR form: ').replace(/-/g, ' ');
   return t ? `${t}${r.recordId ? ' #' + r.recordId : ''}` : (r.path || '');
 }
+// =====================================================================
+// Policy Centre
+// =====================================================================
+function openPolicyVersion(vid) {
+  // Open the tab straight away (so pop-up blockers allow it), then point it at the file.
+  const w = window.open('', '_blank');
+  api.policyVersionDownload(vid)
+    .then(({ url }) => { if (w) w.location = url; else window.location.href = url; })
+    .catch((err) => { if (w) w.close(); alert(err.message || 'Could not open the document'); });
+}
+function reviewBadge(p) {
+  if (!p.currentVersion) return <span className="badge badge-grey">Not yet approved</span>;
+  if (!p.nextReviewDate) return <span className="muted">—</span>;
+  if (p.reviewStatus === 'OVERDUE') return <span className="badge badge-red" style={{ whiteSpace: 'nowrap' }}>{fmtShort(p.nextReviewDate)} — overdue</span>;
+  if (p.reviewStatus === 'DUE_SOON') return <span className="badge badge-amber" style={{ whiteSpace: 'nowrap' }}>{fmtShort(p.nextReviewDate)}</span>;
+  return <span style={{ whiteSpace: 'nowrap' }}>{fmtShort(p.nextReviewDate)}</span>;
+}
+const POLICY_VERSION_BADGE = { PENDING: 'badge-amber', APPROVED: 'badge-green', SUPERSEDED: 'badge-grey', REJECTED: 'badge-red', WITHDRAWN: 'badge-grey' };
+const POLICY_CATEGORY_SUGGESTIONS = ['Clinical', 'Health and safety', 'Safeguarding', 'Medicines management', 'Information governance', 'HR and people', 'Fleet and vehicles', 'Operations', 'Quality and governance'];
+
+function PolicyCentre() {
+  const { user } = useAuth();
+  const isAdminUser = user?.role === 'ADMIN';
+  const [policies, setPolicies] = useState([]);
+  const [summary, setSummary] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [q, setQ] = useState('');
+  const [category, setCategory] = useState('');
+  const [onlyAttention, setOnlyAttention] = useState(false);
+  const [showArchived, setShowArchived] = useState(false);
+  const [adding, setAdding] = useState(false);
+  const [viewingId, setViewingId] = useState(null);
+
+  function loadAll() {
+    setError('');
+    return Promise.all([api.listPolicies(showArchived).then(setPolicies), api.getPolicySummary().then(setSummary)])
+      .catch((err) => setError(err.message || 'Failed to load the Policy Centre'))
+      .finally(() => setLoading(false));
+  }
+  useEffect(() => { loadAll(); /* eslint-disable-next-line */ }, [showArchived]);
+
+  if (loading) return <div className="page-loading">Loading…</div>;
+  const categories = [...new Set(policies.map((p) => p.category).filter(Boolean))].sort();
+  const needle = q.trim().toLowerCase();
+  const shown = policies.filter((p) => {
+    if (needle && !(`${p.title} ${p.reference || ''} ${p.ownerName || ''}`).toLowerCase().includes(needle)) return false;
+    if (category && p.category !== category) return false;
+    if (onlyAttention && !(p.reviewStatus === 'OVERDUE' || p.reviewStatus === 'DUE_SOON' || p.pendingCount || !p.currentVersion)) return false;
+    return true;
+  });
+  const myApprovals = (summary?.pending || []);
+
+  return (
+    <div>
+      <div className="page-header">
+        <div>
+          <h1>Policy Centre</h1>
+          <div className="page-sub">Company policies, with version history, approval before publishing and review dates</div>
+        </div>
+        <div className="page-header-actions">
+          <button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add policy</button>
+        </div>
+      </div>
+      {error && <div className="error-banner" style={{ marginBottom: 12 }}>{error}</div>}
+      {notice && (
+        <div className="success-banner" style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', gap: 12 }}>
+          <span>{notice}</span><button type="button" className="btn btn-ghost btn-sm" onClick={() => setNotice('')}>Dismiss</button>
+        </div>
+      )}
+      {summary && (
+        <div className="kpi-grid">
+          <div className="kpi-card"><div className="kpi-value">{summary.published}</div><div className="kpi-label">Published policies</div><div className="kpi-sub">{summary.total} in total</div></div>
+          <div className={'kpi-card ' + (summary.pending.length ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{summary.pending.length}</div><div className="kpi-label">Awaiting approval</div><div className="kpi-sub">An admin approves before publishing</div></div>
+          <div className={'kpi-card ' + (summary.overdue.length ? 'kpi-card-red' : 'kpi-card-green')}><div className="kpi-value">{summary.overdue.length}</div><div className="kpi-label">Reviews overdue</div><div className="kpi-sub">Past the review date</div></div>
+          <div className={'kpi-card ' + (summary.dueSoon.length ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{summary.dueSoon.length}</div><div className="kpi-label">Reviews due in 30 days</div><div className="kpi-sub">Plan these now</div></div>
+        </div>
+      )}
+      {isAdminUser && myApprovals.length > 0 && (
+        <div className="card" style={{ marginBottom: 16, padding: '12px 16px' }}>
+          <div style={{ fontWeight: 600, marginBottom: 6 }}>Awaiting approval</div>
+          {myApprovals.map((v) => (
+            <div key={v.versionId} style={{ display: 'flex', gap: 12, alignItems: 'center', justifyContent: 'space-between', padding: '6px 0', borderTop: '1px solid var(--border)' }}>
+              <span><strong>{v.title}</strong>{v.label ? ` — version ${v.label}` : ''} <span className="muted">uploaded by {v.uploadedByName || 'unknown'} on {fmtShort(v.uploadedAt)}</span></span>
+              <button className="btn btn-primary btn-sm" onClick={() => setViewingId(v.policyId)}>Review</button>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="card table-card">
+        <div style={{ padding: '10px 16px', display: 'flex', gap: 14, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search title, reference or owner…" style={{ maxWidth: 280 }} />
+          <select value={category} onChange={(e) => setCategory(e.target.value)} style={{ maxWidth: 220 }}>
+            <option value="">All categories</option>
+            {categories.map((c) => <option key={c} value={c}>{c}</option>)}
+          </select>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13 }}>
+            <input type="checkbox" checked={onlyAttention} onChange={(e) => setOnlyAttention(e.target.checked)} /> Needs attention only
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 13, marginLeft: 'auto' }}>
+            <input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived
+          </label>
+        </div>
+        {shown.length === 0 ? (
+          <div className="empty">{policies.length ? 'No policies match.' : 'No policies yet. Use “+ Add policy” to upload your first policy document.'}</div>
+        ) : (
+          <div style={{ overflowX: 'auto' }}>
+            <table className="table">
+              <thead><tr><th>Policy</th><th>Category</th><th>Current version</th><th>Owner</th><th>Next review</th><th>Status</th></tr></thead>
+              <tbody>
+                <Paged items={shown} table>{(pageItems) => pageItems.map((p) => (
+                  <tr key={p.id} className="row-clickable" onClick={() => setViewingId(p.id)} style={p.archived ? { opacity: 0.55 } : undefined}>
+                    <td><div className="ref-link">{p.title}</div><div className="muted" style={{ fontSize: 12 }}>{p.reference || '—'}{p.archived ? ' · archived' : ''}</div></td>
+                    <td>{p.category || <span className="muted">—</span>}</td>
+                    <td>{p.currentVersion ? <span>Version {p.currentVersion.label || '—'}<div className="muted" style={{ fontSize: 12 }}>approved {fmtShort(p.currentVersion.approvedAt)}</div></span> : <span className="muted">None yet</span>}</td>
+                    <td>{p.ownerName || <span className="muted">—</span>}</td>
+                    <td>{reviewBadge(p)}</td>
+                    <td>{p.pendingCount ? <span className="badge badge-amber">Awaiting approval</span> : p.currentVersion ? <span className="badge badge-green">Published</span> : <span className="badge badge-grey">Draft</span>}</td>
+                  </tr>
+                ))}</Paged>
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+      {adding && <AddPolicyModal categories={categories} onClose={() => setAdding(false)} onSaved={(p) => { setAdding(false); setNotice(`${p.title} uploaded and sent for approval. An admin (not you) needs to approve it before it's published.`); loadAll(); }} />}
+      {viewingId && <PolicyDetailModal id={viewingId} categories={categories} onClose={() => setViewingId(null)} onChanged={(msg) => { if (msg) setNotice(msg); loadAll(); }} />}
+    </div>
+  );
+}
+
+function useStaffOptions() {
+  const [staff, setStaff] = useState([]);
+  useEffect(() => { api.listStaff().then((rows) => setStaff(rows.filter((s) => s.active !== false))).catch(() => {}); }, []);
+  return staff;
+}
+
+function AddPolicyModal({ categories, onClose, onSaved }) {
+  const staff = useStaffOptions();
+  const [f, setF] = useState({ title: '', reference: '', category: '', description: '', ownerId: '', reviewMonths: '12', versionLabel: '1.0', changeSummary: '' });
+  const [file, setFile] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function submit(e) {
+    e.preventDefault(); setError('');
+    if (!file) { setError('Choose the policy document to upload.'); return; }
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      Object.entries(f).forEach(([k, v]) => fd.append(k, v));
+      fd.append('file', file);
+      onSaved(await api.createPolicy(fd));
+    } catch (err) { setError(err.message || 'Upload failed'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 640 }}>
+        <div className="modal-header"><h2>Add a policy</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>The document goes to an admin for approval. It's only published once an admin who didn't upload it approves it.</div>
+        <div className="form-grid">
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Policy title <span style={{ color: 'var(--red)' }}>*</span></label><input value={f.title} onChange={set('title')} required autoFocus placeholder="e.g. Infection Prevention and Control" /></div>
+          <div className="form-field"><label>Reference</label><input value={f.reference} onChange={set('reference')} placeholder="e.g. CG-01" /></div>
+          <div className="form-field"><label>Category</label><input value={f.category} onChange={set('category')} list="policy-categories" placeholder="e.g. Clinical" />
+            <datalist id="policy-categories">{[...new Set([...categories, ...POLICY_CATEGORY_SUGGESTIONS])].map((c) => <option key={c} value={c} />)}</datalist></div>
+          <div className="form-field"><label>Policy owner</label>
+            <select value={f.ownerId} onChange={set('ownerId')}><option value="">Choose…</option>{staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+          <div className="form-field"><label>Review every (months)</label><input type="number" min="1" max="60" value={f.reviewMonths} onChange={set('reviewMonths')} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>What the policy covers</label><textarea rows={2} value={f.description} onChange={set('description')} /></div>
+          <div className="form-field"><label>Version number</label><input value={f.versionLabel} onChange={set('versionLabel')} /></div>
+          <div className="form-field"><label>Document (PDF or Word) <span style={{ color: 'var(--red)' }}>*</span></label><input type="file" accept=".pdf,.doc,.docx,.odt,.rtf" onChange={(e) => setFile(e.target.files[0] || null)} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Notes for the approver</label><input value={f.changeSummary} onChange={set('changeSummary')} placeholder="e.g. First issue" /></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? <><Spinner /> Uploading…</> : 'Upload and send for approval'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function PolicyDetailModal({ id, categories, onClose, onChanged }) {
+  const { user } = useAuth();
+  const isAdminUser = user?.role === 'ADMIN';
+  const [p, setP] = useState(null);
+  const [error, setError] = useState('');
+  const [sub, setSub] = useState(null); // 'version' | 'edit' | 'reviewed' | {decide, version, action}
+  const [busy, setBusy] = useState(false);
+  function load() { return api.getPolicy(id).then(setP).catch((err) => setError(err.message || 'Failed to load')); }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [id]);
+  function changed(msg) { setSub(null); load(); onChanged(msg); }
+  async function archiveToggle() {
+    if (!window.confirm(p.archived ? `Restore ${p.title}?` : `Archive ${p.title}? It will be hidden from the list (nothing is deleted, and it can be restored).`)) return;
+    setBusy(true); setError('');
+    try { p.archived ? await api.restorePolicy(id) : await api.archivePolicy(id); changed(`${p.title} ${p.archived ? 'restored' : 'archived'}.`); }
+    catch (err) { setError(err.message || 'Failed'); } finally { setBusy(false); }
+  }
+  async function withdraw(v) {
+    if (!window.confirm(`Withdraw version ${v.label || ''}? It won't be published.`)) return;
+    try { await api.policyVersionAction(v.id, 'withdraw'); changed(`Version ${v.label || ''} withdrawn.`); } catch (err) { setError(err.message || 'Failed'); }
+  }
+  const pending = p?.versions?.find((v) => v.status === 'PENDING');
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 900 }}>
+        <div className="modal-header"><h2>{p ? p.title : 'Policy'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        {!p ? <div className="muted">Loading…</div> : (
+          <>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', marginBottom: 10 }}>
+              {pending ? <span className="badge badge-amber">Version {pending.label || ''} awaiting approval</span> : null}
+              {p.currentVersion ? <span className="badge badge-green">Published: version {p.currentVersion.label || '—'}</span> : <span className="badge badge-grey">Not yet approved</span>}
+              {p.archived && <span className="badge badge-grey">Archived</span>}
+              <span style={{ marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {p.currentVersion && <button className="btn btn-primary btn-sm" onClick={() => openPolicyVersion(p.currentVersion.id)}>Open current version</button>}
+                {!p.archived && !pending && <button className="btn btn-ghost btn-sm" onClick={() => setSub('version')}>Upload new version</button>}
+                {!p.archived && <button className="btn btn-ghost btn-sm" onClick={() => setSub('edit')}>Edit details</button>}
+                {isAdminUser && !p.archived && p.currentVersion && <button className="btn btn-ghost btn-sm" onClick={() => setSub('reviewed')}>Reviewed — no changes</button>}
+                {isAdminUser && <button className="btn btn-ghost btn-sm" onClick={archiveToggle} disabled={busy}>{p.archived ? 'Restore' : 'Archive'}</button>}
+              </span>
+            </div>
+            <div className="form-grid" style={{ marginBottom: 6 }}>
+              <div><div className="muted" style={{ fontSize: 12 }}>Reference</div>{p.reference || '—'}</div>
+              <div><div className="muted" style={{ fontSize: 12 }}>Category</div>{p.category || '—'}</div>
+              <div><div className="muted" style={{ fontSize: 12 }}>Owner</div>{p.ownerName || '—'}</div>
+              <div><div className="muted" style={{ fontSize: 12 }}>Review every</div>{p.reviewMonths} month{p.reviewMonths === 1 ? '' : 's'}</div>
+              <div><div className="muted" style={{ fontSize: 12 }}>Next review</div>{reviewBadge(p)}</div>
+              <div><div className="muted" style={{ fontSize: 12 }}>Approved</div>{p.currentVersion ? `${fmtShort(p.currentVersion.approvedAt)} by ${p.currentVersion.approvedByName || '—'}` : '—'}</div>
+            </div>
+            {p.description && <p style={{ marginTop: 6 }}>{p.description}</p>}
+
+            <div className="settings-section-title">Versions</div>
+            <div style={{ overflowX: 'auto', marginBottom: 12 }}><table className="table">
+              <thead><tr><th>Version</th><th>Status</th><th>Uploaded</th><th>Decision</th><th></th></tr></thead>
+              <tbody>
+                <Paged items={p.versions} table>{(pageItems) => pageItems.map((v) => (
+                  <tr key={v.id}>
+                    <td><strong>{v.label || '—'}</strong><div className="muted" style={{ fontSize: 12 }}>{v.fileName}</div>{v.changeSummary && <div style={{ fontSize: 12 }}>{v.changeSummary}</div>}</td>
+                    <td><span className={'badge ' + (POLICY_VERSION_BADGE[v.status] || 'badge-grey')}>{v.statusLabel}</span></td>
+                    <td style={{ whiteSpace: 'nowrap' }}>{fmtShort(v.uploadedAt)}<div className="muted" style={{ fontSize: 12 }}>{v.uploadedByName || '—'}</div></td>
+                    <td>{v.decidedAt ? <span>{fmtShort(v.decidedAt)} · {v.decidedByName || '—'}{v.decisionNote && <div className="muted" style={{ fontSize: 12 }}>{v.decisionNote}</div>}</span> : <span className="muted">—</span>}</td>
+                    <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
+                      <button className="btn btn-ghost btn-sm" onClick={() => openPolicyVersion(v.id)}>Open</button>{' '}
+                      {v.status === 'PENDING' && isAdminUser && v.uploadedById !== user?.id && <>
+                        <button className="btn btn-primary btn-sm" onClick={() => setSub({ decide: 'approve', version: v })}>Approve</button>{' '}
+                        <button className="btn btn-danger btn-sm" onClick={() => setSub({ decide: 'reject', version: v })}>Reject</button>{' '}
+                      </>}
+                      {v.status === 'PENDING' && isAdminUser && v.uploadedById === user?.id && <span className="muted" style={{ fontSize: 12 }}>Another admin approves{' '}</span>}
+                      {v.status === 'PENDING' && (v.uploadedById === user?.id || isAdminUser) && <button className="btn btn-ghost btn-sm" onClick={() => withdraw(v)}>Withdraw</button>}
+                    </td>
+                  </tr>
+                ))}</Paged>
+              </tbody>
+            </table></div>
+
+            {p.incidents.length > 0 && <>
+              <div className="settings-section-title">Linked incidents</div>
+              <div style={{ marginBottom: 12, display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                {p.incidents.map((i) => <span key={i.id} className="badge badge-blue">{i.ref}{i.status === 'CLOSED' ? ' (closed)' : ''}</span>)}
+              </div>
+            </>}
+
+            <div className="settings-section-title">History</div>
+            <div style={{ maxHeight: 220, overflowY: 'auto' }}>
+              {p.history.map((h, i) => (
+                <div key={i} style={{ fontSize: 13, padding: '4px 0', borderBottom: '1px solid var(--border)' }}>
+                  <span className="muted" style={{ whiteSpace: 'nowrap' }}>{new Date(h.at).toLocaleString('en-GB')}</span> · {h.details}
+                </div>
+              ))}
+            </div>
+          </>
+        )}
+        {sub === 'version' && <PolicyVersionModal policy={p} onClose={() => setSub(null)} onSaved={() => changed(`New version of ${p.title} sent for approval.`)} />}
+        {sub === 'edit' && <PolicyEditModal policy={p} categories={categories} isAdminUser={isAdminUser} onClose={() => setSub(null)} onSaved={() => changed(`${p.title} updated.`)} />}
+        {sub === 'reviewed' && <PolicyDecisionModal policy={p} mode="reviewed" onClose={() => setSub(null)} onSaved={(m) => changed(m)} />}
+        {sub && sub.decide && <PolicyDecisionModal policy={p} mode={sub.decide} version={sub.version} onClose={() => setSub(null)} onSaved={(m) => changed(m)} />}
+      </div>
+    </div>
+  );
+}
+
+function PolicyVersionModal({ policy, onClose, onSaved }) {
+  const [label, setLabel] = useState('');
+  const [summary, setSummary] = useState('');
+  const [file, setFile] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function submit(e) {
+    e.preventDefault(); setError('');
+    if (!file) { setError('Choose the new document.'); return; }
+    setBusy(true);
+    try { const fd = new FormData(); fd.append('versionLabel', label); fd.append('changeSummary', summary); fd.append('file', file); await api.uploadPolicyVersion(policy.id, fd); onSaved(); }
+    catch (err) { setError(err.message || 'Upload failed'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose} style={{ zIndex: 1100 }}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 520 }}>
+        <div className="modal-header"><h2>New version — {policy.title}</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>The current version{policy.currentVersion ? ` (${policy.currentVersion.label})` : ''} stays published until an admin approves this one.</div>
+        <div className="form-grid">
+          <div className="form-field"><label>Version number <span style={{ color: 'var(--red)' }}>*</span></label><input value={label} onChange={(e) => setLabel(e.target.value)} required autoFocus placeholder="e.g. 2.0" /></div>
+          <div className="form-field"><label>Document <span style={{ color: 'var(--red)' }}>*</span></label><input type="file" accept=".pdf,.doc,.docx,.odt,.rtf" onChange={(e) => setFile(e.target.files[0] || null)} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>What changed</label><textarea rows={2} value={summary} onChange={(e) => setSummary(e.target.value)} /></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? <><Spinner /> Uploading…</> : 'Send for approval'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function PolicyEditModal({ policy, categories, isAdminUser, onClose, onSaved }) {
+  const staff = useStaffOptions();
+  const [f, setF] = useState({ title: policy.title, reference: policy.reference || '', category: policy.category || '', description: policy.description || '', ownerId: policy.ownerId || '', reviewMonths: String(policy.reviewMonths || 12), nextReviewDate: policy.nextReviewDate || '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function submit(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    const body = { ...f };
+    if (!isAdminUser || !f.nextReviewDate || f.nextReviewDate === policy.nextReviewDate) delete body.nextReviewDate;
+    try { await api.updatePolicy(policy.id, body); onSaved(); } catch (err) { setError(err.message || 'Failed to save'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose} style={{ zIndex: 1100 }}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 600 }}>
+        <div className="modal-header"><h2>Edit details — {policy.title}</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Policy title</label><input value={f.title} onChange={set('title')} required /></div>
+          <div className="form-field"><label>Reference</label><input value={f.reference} onChange={set('reference')} /></div>
+          <div className="form-field"><label>Category</label><input value={f.category} onChange={set('category')} list="policy-categories-edit" />
+            <datalist id="policy-categories-edit">{[...new Set([...categories, ...POLICY_CATEGORY_SUGGESTIONS])].map((c) => <option key={c} value={c} />)}</datalist></div>
+          <div className="form-field"><label>Policy owner</label>
+            <select value={f.ownerId} onChange={set('ownerId')}><option value="">Choose…</option>{staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+          <div className="form-field"><label>Review every (months)</label><input type="number" min="1" max="60" value={f.reviewMonths} onChange={set('reviewMonths')} /></div>
+          {isAdminUser && policy.currentVersion && <div className="form-field"><label>Next review date (admins)</label><input type="date" value={f.nextReviewDate} onChange={set('nextReviewDate')} /></div>}
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>What the policy covers</label><textarea rows={3} value={f.description} onChange={set('description')} /></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function addMonthsISO(months) {
+  const d = new Date(); d.setMonth(d.getMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+function PolicyDecisionModal({ policy, mode, version, onClose, onSaved }) {
+  const [note, setNote] = useState('');
+  const [nextReview, setNextReview] = useState(addMonthsISO(policy.reviewMonths || 12));
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const title = mode === 'approve' ? `Approve version ${version?.label || ''}` : mode === 'reject' ? `Reject version ${version?.label || ''}` : 'Reviewed — no changes needed';
+  async function submit(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    try {
+      if (mode === 'reviewed') { await api.policyReviewed(policy.id, { note, nextReviewDate: nextReview }); onSaved(`Review of ${policy.title} signed off. Next review ${fmtShort(nextReview)}.`); }
+      else if (mode === 'approve') { await api.policyVersionAction(version.id, 'approve', { note, nextReviewDate: nextReview }); onSaved(`Version ${version.label || ''} of ${policy.title} approved and published.`); }
+      else { await api.policyVersionAction(version.id, 'reject', { note }); onSaved(`Version ${version.label || ''} of ${policy.title} rejected.`); }
+    } catch (err) { setError(err.message || 'Failed'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={busy ? undefined : onClose} style={{ zIndex: 1100 }}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 500 }}>
+        <div className="modal-header"><h2>{title}</h2><button type="button" className="modal-close" onClick={onClose} disabled={busy}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
+          {mode === 'approve' && <>Open and read the document first. Approving publishes it as the current version{policy.currentVersion ? ` (replacing ${policy.currentVersion.label})` : ''}.</>}
+          {mode === 'reject' && <>Say what needs changing. The uploader can then upload a corrected version.</>}
+          {mode === 'reviewed' && <>Use this when the policy has been reviewed and still stands as it is. It moves the next review date on.</>}
+        </div>
+        {mode === 'approve' && version && <button type="button" className="btn btn-ghost btn-sm" style={{ marginBottom: 10 }} onClick={() => openPolicyVersion(version.id)}>Open the document</button>}
+        <div className="form-grid">
+          {mode !== 'reject' && <div className="form-field"><label>Next review date</label><input type="date" value={nextReview} onChange={(e) => setNextReview(e.target.value)} required /></div>}
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>{mode === 'reject' ? 'Reason' : 'Note (optional)'}{mode === 'reject' && <span style={{ color: 'var(--red)' }}> *</span>}</label>
+            <textarea rows={2} value={note} onChange={(e) => setNote(e.target.value)} required={mode === 'reject'} /></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className={'btn ' + (mode === 'reject' ? 'btn-danger' : 'btn-primary')} disabled={busy}>{busy ? 'Saving…' : mode === 'approve' ? 'Approve and publish' : mode === 'reject' ? 'Reject' : 'Sign off review'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+// On an incident: policies linked to it (needs the Policy Centre section).
+function IncidentPolicies({ incidentId, canEdit }) {
+  const { user } = useAuth();
+  const allowed = canUse(user, 'policies');
+  const [links, setLinks] = useState(null);
+  const [options, setOptions] = useState([]);
+  const [pick, setPick] = useState('');
+  const [error, setError] = useState('');
+  function load() { api.listIncidentPolicies(incidentId).then(setLinks).catch((e) => setError(e.message || 'Could not load linked policies')); }
+  useEffect(() => {
+    if (!allowed) return;
+    load();
+    if (canEdit) api.listPolicies().then(setOptions).catch(() => {});
+    // eslint-disable-next-line
+  }, [incidentId, allowed, canEdit]);
+  if (!allowed) return null;
+  async function add() {
+    if (!pick) return; setError('');
+    try { await api.linkIncidentPolicy(incidentId, Number(pick)); setPick(''); load(); } catch (e) { setError(e.message || 'Could not link'); }
+  }
+  async function remove(l) {
+    setError('');
+    try { await api.unlinkIncidentPolicy(incidentId, l.policyId); load(); } catch (e) { setError(e.message || 'Could not unlink'); }
+  }
+  const linkedIds = new Set((links || []).map((l) => l.policyId));
+  return (
+    <div>
+      <div className="settings-section-title settings-section-spaced">Related policies</div>
+      {error && <div className="error-banner">{error}</div>}
+      {!links ? <div className="muted">Loading…</div> : links.length ? (
+        <div className="kpi-list" style={{ marginBottom: 10 }}>
+          {links.map((l) => (
+            <div key={l.id} className="kpi-list-row">
+              <span><strong>{l.title}</strong>{l.reference ? <span className="muted"> · {l.reference}</span> : null}{l.archived ? <span className="muted"> · archived</span> : null}</span>
+              <span className="muted">{l.versionLabel ? `Version ${l.versionLabel}` : 'Not yet approved'}</span>
+              <span style={{ display: 'flex', gap: 6 }}>
+                {l.currentVersionId && <button type="button" className="btn btn-ghost btn-sm" onClick={() => openPolicyVersion(l.currentVersionId)}>Open</button>}
+                {canEdit && <button type="button" className="btn btn-ghost btn-sm" onClick={() => remove(l)}>Unlink</button>}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : <div className="muted" style={{ marginBottom: 8 }}>No policies linked.</div>}
+      {canEdit && (
+        <div style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+          <select value={pick} onChange={(e) => setPick(e.target.value)} style={{ maxWidth: 360 }}>
+            <option value="">Link a policy…</option>
+            {options.filter((o) => !linkedIds.has(o.id)).map((o) => <option key={o.id} value={o.id}>{o.title}{o.reference ? ` (${o.reference})` : ''}</option>)}
+          </select>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={add} disabled={!pick}>Link</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// Dashboard card: policy reviews and approvals (Policy Centre users only).
+function PolicyReviewPanel() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [s, setS] = useState(null);
+  useEffect(() => { if (canUse(user, 'policies')) api.getPolicySummary().then(setS).catch(() => {}); /* eslint-disable-next-line */ }, []);
+  if (!s || !s.total) return null;
+  const items = [
+    ...s.overdue.map((p) => ({ key: 'o' + p.id, text: p.title, badge: <span className="badge badge-red">Review overdue {fmtShort(p.nextReviewDate)}</span> })),
+    ...s.pending.map((v) => ({ key: 'p' + v.versionId, text: `${v.title}${v.label ? ' v' + v.label : ''}`, badge: <span className="badge badge-amber">Awaiting approval</span> })),
+    ...s.dueSoon.map((p) => ({ key: 'd' + p.id, text: p.title, badge: <span className="badge badge-amber">Review due {fmtShort(p.nextReviewDate)}</span> })),
+  ];
+  return (
+    <div className="card" style={{ padding: '12px 16px', margin: '16px 0', cursor: 'pointer' }} onClick={() => navigate('/policies')} title="Open the Policy Centre">
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: items.length ? 6 : 0 }}>
+        <strong>📚 Policy Centre</strong>
+        <span className="muted" style={{ fontSize: 13 }}>{s.published} published · {s.overdue.length} overdue · {s.pending.length} awaiting approval · {s.dueSoon.length} due in 30 days</span>
+      </div>
+      {items.slice(0, 6).map((i) => <div key={i.key} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '4px 0', borderTop: '1px solid var(--border)', fontSize: 14 }}><span>{i.text}</span>{i.badge}</div>)}
+      {items.length > 6 && <div className="muted" style={{ fontSize: 13, paddingTop: 4 }}>and {items.length - 6} more…</div>}
+    </div>
+  );
+}
+
 // Shows long lists 50 lines at a time with a page selector underneath
 // (same selector as the Audit Log). Children is a function given the
 // current page's items. In a table, the selector sits in a last full-width row.
@@ -5924,6 +6425,7 @@ function Dashboard() {
             <p>No sections have been switched on for your account yet. Ask an admin to give you access to the sections you need.</p>
           )}
         </div>
+        <div style={{ maxWidth: 620 }}><PolicyReviewPanel /></div>
       </div>
     );
   }
@@ -6000,6 +6502,7 @@ function Dashboard() {
         <h1>Dashboard</h1>
       </div>
       {user?.role === 'ADMIN' && <AdminHealthStrip />}
+      <PolicyReviewPanel />
 
       <div className="kpi-grid">
         <div className="kpi-card">
@@ -10339,6 +10842,7 @@ function AppRoutes() {
                 <Route path="/meetings/:type/:id" element={<AdminRoute section="meetings"><MeetingEditor /></AdminRoute>} />
                 <Route path="/staff" element={<AdminRoute section="resources"><Staff /></AdminRoute>} />
                 <Route path="/case-notes" element={<AdminRoute section="resources"><CaseNotes /></AdminRoute>} />
+                <Route path="/policies" element={<AdminRoute section="policies"><PolicyCentre /></AdminRoute>} />
                 <Route path="/datix" element={<AdminRoute section="datix"><DatixDocuments /></AdminRoute>} />
                 <Route path="/datix-dashboard" element={<AdminRoute section="datix"><DatixDashboard /></AdminRoute>} />
                 <Route path="/settings" element={<Settings />} />

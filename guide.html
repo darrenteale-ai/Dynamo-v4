@@ -51,13 +51,13 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 3.5, 1 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 3.6, 1 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
 <main>
 <h2 id="sec-1-introduction">1. Introduction</h2>
-<blockquote><p><strong>New in December 2026:</strong> Dynamo's own address (dynamo.medicalemergencysolutions.co.uk); hover over the <strong>?</strong> at the top of any page for help on that page; long lists show 50 lines per page; the incident list updates itself; vehicle mileage on the Fleet page; printable incident QR posters and stickers; and importing the medication store from a spreadsheet, with "Expiry to confirm" for stock whose expiry hasn't been checked yet.</p></blockquote>
+<blockquote><p><strong>New in December 2026:</strong> Dynamo's own address (dynamo.medicalemergencysolutions.co.uk); hover over the <strong>?</strong> at the top of any page for help on that page; long lists show 50 lines per page; the incident list updates itself; vehicle mileage on the Fleet page; printable incident QR posters and stickers; importing the medication store from a spreadsheet, with "Expiry to confirm" for stock whose expiry hasn't been checked yet; and the <strong>Policy Centre</strong> for company policies, with approval, review dates and links to incidents.</p></blockquote>
 <p>Dynamo is where we record, investigate and learn from incidents, near misses, complaints and safety concerns. It also keeps track of our legal reporting duties (duty of candour, RIDDOR and CQC notifications), runs vehicle daily checks, tracks drug bags and medication stock, and stores documents we receive from NHS trusts' Datix systems.</p>
 <p>There are two ways people use Dynamo:</p>
 <div class="tbl"><table>
@@ -103,7 +103,7 @@ hr { display:none; }
 <p><strong>Running low on recovery codes:</strong> go to Settings → Two-factor sign-in and enter a code from your app to get 10 new ones (the old ones stop working).</p>
 <p>After 5 wrong codes, the code step is locked for 15 minutes.</p>
 <h3 id="sec-finding-your-way-around">Finding your way around</h3>
-<p>The sidebar on the left has these pages. <strong>Dashboard</strong> is always at the top. The other pages are grouped into sections (Safety &amp; Compliance, Managers' Meetings, Medication, Datix, Fleet, Resources, Account). Click a section name to fold it open or shut. The section you're working in opens automatically, and Dynamo remembers which sections you left open on that computer.</p>
+<p>The sidebar on the left has these pages. <strong>Dashboard</strong> is always at the top. The other pages are grouped into sections (Safety &amp; Compliance, Managers' Meetings, Medication, Datix, Fleet, Resources, Policy Centre, Account). Click a section name to fold it open or shut. The section you're working in opens automatically, and Dynamo remembers which sections you left open on that computer.</p>
 <p><strong>Help on any page:</strong> hover over the round <strong>?</strong> button at the top right, next to your name. The help for the page you're on pops up straight away, without leaving the page. Move the mouse into the pop-up to scroll it; move away or press Esc to close it. On a tablet or phone, tap the <strong>?</strong> to open and close it. There's a <strong>Full user guide</strong> link at the bottom of the pop-up if you want the whole guide.</p>
 <p><strong>Long lists:</strong> any list with more than 50 lines (incidents, actions, staff, vehicles, checks, defects, drug bags, medication stock and movements, the controlled drugs register, Datix documents, meetings, case notes, safety alerts, backups and the audit log) shows 50 at a time. Use the page buttons underneath (<strong>First</strong>, <strong>Previous</strong>, page numbers, <strong>Next</strong>, <strong>Last</strong>). Searching or filtering goes back to page 1.</p>
 <ul>
@@ -535,6 +535,17 @@ hr { display:none; }
 <li><strong>Delete</strong> it (admins with Datix access only). This removes the file permanently.</li>
 </ul>
 <p>These documents often contain patient information. Only open them when you need to, don't download copies you don't need, and never forward them outside the company. Datix documents are included in the data protection tools (section 10).</p>
+<h3 id="sec-policy-centre">Policy Centre</h3>
+<p>The <strong>Policy Centre</strong> (its own section in the sidebar) holds the company's policies. For now it's for managers and admins only; crew access will come later. Admins see it automatically; a manager needs the <strong>Policy Centre</strong> section switched on for them on the Staff page.</p>
+<ul>
+<li><strong>+ Add policy</strong>: enter the title, reference, category, the <strong>policy owner</strong> (from the staff list), how often it must be reviewed (default every 12 months) and a version number, then choose the document (PDF or Word, up to 25 MB). It goes to an admin for approval; it isn't published yet.</li>
+<li><strong>Approval before publishing</strong>: a new policy or new version shows <strong>Awaiting approval</strong>. Admins see it in the <strong>Awaiting approval</strong> panel at the top of the page. Click <strong>Review</strong>, open and read the document, then <strong>Approve and publish</strong> (choose the next review date; it defaults to the review period from today) or <strong>Reject</strong> with a reason. The person who uploaded a version can't approve it, even an admin: another admin has to. The uploader (or an admin) can <strong>Withdraw</strong> a version before it's decided.</li>
+<li><strong>Versions</strong>: click a policy to see every version with who uploaded and approved it. <strong>Upload new version</strong> sends a replacement for approval; the current version stays published until the new one is approved, and older versions are kept as <strong>Superseded</strong>. Click <strong>Open</strong> to read any version.</li>
+<li><strong>Review dates and reminders</strong>: each published policy has a next review date. Overdue reviews show in red, and those due within 30 days in amber, on the Policy Centre page, the <strong>Dashboard</strong>, <strong>System Health</strong> and the Monday weekly summary email. When a policy has been reviewed and still stands, an admin clicks <strong>Reviewed — no changes</strong> to move the date on. If it needs changing, upload a new version instead.</li>
+<li><strong>Linking to incidents</strong>: on an incident, the <strong>Related policies</strong> section lists linked policies (click <strong>Open</strong> to read one). Admins and managers can link or unlink a policy while the incident is open. You need both the Safety &amp; Compliance and Policy Centre sections to see it. A policy's page lists the incidents linked to it.</li>
+<li><strong>Archive</strong> (admins) hides a policy that's no longer in use. Nothing is deleted, and it can be restored; tick <strong>Show archived</strong> to see archived policies.</li>
+<li>Every step (upload, approval, rejection, review, link, edit, archive) is listed in the policy's <strong>History</strong> with who did it and when.</li>
+</ul>
 <h3 id="sec-fleet-management">Fleet management</h3>
 <p><strong>Fleet Management</strong> has three tabs:</p>
 <ul>
@@ -659,6 +670,7 @@ hr { display:none; }
 <li><strong>Data protection settings:</strong> retention periods not entered (Data protection tools → Retention tab) or privacy contact details missing (ask Claude to set them).</li>
 <li><strong>Backups:</strong> no backup in the last day or no restore test in the last month (Admin → Backups → Take backup now / Test).</li>
 <li><strong>Database:</strong> over 70% full; ask Claude to grow the storage before it fills.</li>
+<li><strong>Policy Centre:</strong> one or more policy reviews are overdue (open the Policy Centre and review them).</li>
 </ul>
 <p></p>
 <h3 id="sec-backups">Backups (admins only)</h3>

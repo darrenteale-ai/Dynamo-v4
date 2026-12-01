@@ -4,6 +4,7 @@
 
 ## Update — 1 December 2026
 
+- **Policy Centre (managers and admins only).** New tables `policies`, `policy_versions`, `policy_events`, `incident_policies`; documents in the EU bucket under `policies/`. Personal data: staff account ids of the owner, uploader, approver and whoever links a policy (names shown from the staff account, so anonymising the account covers them), plus free-text history/decision notes (anonymised with the person). Included in subject access exports (`policyRecords`) and backups. No automatic deletion: policies are governance records kept while in use and then archived. Privacy notice updated. Policy documents themselves shouldn't contain patient data.
 - **Medication Store spreadsheet import (admins only).** Reads only the stock summary (medicine, reorder level, stock, pack size, temperatures) and batch numbers/expiries. The per-drug sheets also hold staff and witness names: these are **not read or stored**. The uploaded file isn't kept. Each import is logged in `audit_log` (MED_STORE_IMPORT). Expiry confirmations record who confirmed (same as other stock movements, covered by the "Medication records" retention setting). No new personal data, no new outside service (the reader runs inside Dynamo).
 
 ## Update — 30 November 2026
@@ -135,6 +136,7 @@ Remaining clean-up:
 | `account_links` | which staff account a one-time invite/reset link belongs to, who made it, when (hash of the link only) | Added 30 Nov; deleted with the account |
 | Bucket `backups/` | full-database JSON snapshots (all tables above, incl. audit log) | Automatic daily; deleted after the backup retention period (default 30 days) |
 | `backup_jobs` | name of the admin who ran each backup/restore task | Added 30 Nov |
+| `policies`, `policy_versions`, `policy_events`, `incident_policies` (+ files in EU bucket under `policies/`) | staff account ids of policy owner, uploader, approver, archiver and who linked a policy; names in history notes | Added 1 Dec; in subject access exports; history anonymised with the person; kept as governance records |
 
 ## 2. Organisational work still needed (can't be done in code)
 
