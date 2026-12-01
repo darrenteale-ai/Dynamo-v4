@@ -110,7 +110,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v2.8) | `/guide` | Everyone, linked from Settings |
+| User guide (v2.9) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
