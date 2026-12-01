@@ -3304,7 +3304,7 @@ function DatixDocuments() {
               </tr>
             </thead>
             <tbody>
-              {docs.map((d) => (
+              <Paged items={docs} table>{(pageItems) => pageItems.map((d) => (
                 <tr key={d.id}>
                   <td>
                     {canOpen
@@ -3328,7 +3328,7 @@ function DatixDocuments() {
                     {isAdminUser && canOpen && <button type="button" className="btn btn-ghost btn-sm" onClick={() => removeDoc(d)}>Delete</button>}
                   </td>
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         )}
@@ -3626,7 +3626,7 @@ function DatixDashboard() {
               </tr>
             </thead>
             <tbody>
-              {shownTrusts.map((tr) => (
+              <Paged items={shownTrusts} table>{(pageItems) => pageItems.map((tr) => (
                 <tr key={tr.id}>
                   <td>
                     <div style={{ fontWeight: 600 }}>{tr.name}</div>
@@ -3648,7 +3648,7 @@ function DatixDashboard() {
                     <button type="button" className="btn btn-ghost btn-sm" onClick={() => setEditingTrust(tr)}>Edit</button>
                   </td>
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         )}
@@ -3744,13 +3744,13 @@ function DatixHistoryModal({ doc, onClose }) {
           <table className="table">
             <thead><tr><th>When</th><th>What</th><th>Who</th></tr></thead>
             <tbody>
-              {rows.map((r) => (
+              <Paged items={rows} table>{(pageItems) => pageItems.map((r) => (
                 <tr key={r.id}>
                   <td>{new Date(r.createdAt).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</td>
                   <td>{label[r.action] || r.action}</td>
                   <td>{r.actorName || '—'}</td>
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         )}
@@ -3870,7 +3870,7 @@ function Staff() {
                 </tr>
               </thead>
               <tbody>
-                {removed.map((s) => (
+                <Paged items={removed} table>{(pageItems) => pageItems.map((s) => (
                   <tr key={s.id}>
                     <td>{s.name}</td>
                     <td>{s.anonymisedAt ? '—' : s.email}</td>
@@ -3883,7 +3883,7 @@ function Staff() {
                       )}
                     </td>
                   </tr>
-                ))}
+                ))}</Paged>
               </tbody>
             </table>
           )}
@@ -3912,7 +3912,7 @@ function Staff() {
               </tr>
             </thead>
             <tbody>
-              {staff.map((s) => (
+              <Paged items={staff} table>{(pageItems) => pageItems.map((s) => (
                 <tr key={s.id} className="row-clickable" onClick={() => setEditing(s)}>
                   <td>{s.name}</td>
                   <td>{s.email}</td>
@@ -3961,7 +3961,7 @@ function Staff() {
                     </button>
                   </td>
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         )}
@@ -4212,9 +4212,9 @@ function Backups() {
         <table className="table">
           <thead><tr><th>Taken</th><th>Size</th><th>File</th><th /></tr></thead>
           <tbody>
-            {(d?.backups || []).map((b, i) => (
+            <Paged items={(d?.backups || [])} table>{(pageItems) => pageItems.map((b, i) => (
               <tr key={b.key}>
-                <td style={{ whiteSpace: 'nowrap' }}>{fmt(b.takenAt)}{i === 0 && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Latest</span>}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmt(b.takenAt)}{b === (d?.backups || [])[0] && <span className="badge badge-blue" style={{ marginLeft: 6 }}>Latest</span>}</td>
                 <td>{fmtBytes(b.size)}</td>
                 <td className="muted" style={{ fontSize: 12 }}>{b.key.replace('backups/', '')}</td>
                 <td className="actions-cell" style={{ whiteSpace: 'nowrap' }}>
@@ -4223,7 +4223,7 @@ function Backups() {
                   <button type="button" className="btn btn-ghost btn-sm" style={{ color: '#b91c1c' }} disabled={!!busy} onClick={() => { setRestoreKey(b); setConfirmText(''); }}>Restore…</button>
                 </td>
               </tr>
-            ))}
+            ))}</Paged>
             {!d?.backups?.length && <tr><td colSpan={4} className="muted" style={{ textAlign: 'center', padding: 16 }}>No backups yet. Click <strong>Take backup now</strong>.</td></tr>}
           </tbody>
         </table>
@@ -4234,7 +4234,7 @@ function Backups() {
         <table className="table">
           <thead><tr><th>When</th><th>Task</th><th>Started by</th><th>Result</th><th>Details</th></tr></thead>
           <tbody>
-            {(d?.jobs || []).map((j) => (
+            <Paged items={(d?.jobs || [])} table>{(pageItems) => pageItems.map((j) => (
               <tr key={j.id}>
                 <td style={{ whiteSpace: 'nowrap' }}>{fmt(j.startedAt)}</td>
                 <td>{JOB_LABELS[j.kind] || j.kind}{j.trigger !== 'manual' ? <span className="muted" style={{ fontSize: 12 }}> · {j.trigger === 'scheduled' ? 'automatic' : j.trigger}</span> : null}</td>
@@ -4242,7 +4242,7 @@ function Backups() {
                 <td><TrafficLight light={j.status === 'OK' ? 'green' : j.status === 'FAILED' ? 'red' : 'amber'} /></td>
                 <td className="muted" style={{ fontSize: 13 }}>{j.details}{j.size ? ` · ${fmtBytes(j.size)}` : ''}</td>
               </tr>
-            ))}
+            ))}</Paged>
             {!d?.jobs?.length && <tr><td colSpan={5} className="muted" style={{ textAlign: 'center', padding: 16 }}>No backup tasks yet.</td></tr>}
           </tbody>
         </table>
@@ -4284,6 +4284,38 @@ function auditWhat(r) {
   const t = (r.recordType || '').replace('public/', 'QR form: ').replace(/-/g, ' ');
   return t ? `${t}${r.recordId ? ' #' + r.recordId : ''}` : (r.path || '');
 }
+// Shows long lists 50 lines at a time with a page selector underneath
+// (same selector as the Audit Log). Children is a function given the
+// current page's items. In a table, the selector sits in a last full-width row.
+function Paged({ items, size = 50, table, children }) {
+  const list = items || [];
+  const [page, setPage] = useState(1);
+  const ref = useRef(null);
+  const pages = Math.max(1, Math.ceil(list.length / size));
+  useEffect(() => { setPage(1); }, [list.length]);
+  const cur = Math.min(page, pages);
+  const slice = pages > 1 ? list.slice((cur - 1) * size, cur * size) : list;
+  function go(n) {
+    setPage(n);
+    const host = ref.current && (ref.current.closest('table') || ref.current.parentElement);
+    if (host) host.scrollIntoView({ block: 'start' });
+  }
+  const bar = pages > 1 ? (
+    <div ref={ref} className="no-print">
+      <div className="muted" style={{ textAlign: 'center', fontSize: 13, marginTop: 10 }}>
+        Showing {((cur - 1) * size + 1).toLocaleString('en-GB')}–{Math.min(cur * size, list.length).toLocaleString('en-GB')} of {list.length.toLocaleString('en-GB')} · page {cur} of {pages}
+      </div>
+      <Pager page={cur} pages={pages} onGo={go} />
+    </div>
+  ) : null;
+  return (
+    <>
+      {children(slice)}
+      {bar && (table ? <tr className="pager-row"><td colSpan={100} style={{ background: 'transparent', borderBottom: 0 }}>{bar}</td></tr> : bar)}
+    </>
+  );
+}
+
 // Page selector: First / Previous / numbered pages (with … gaps) / Next / Last.
 function Pager({ page, pages, onGo, disabled }) {
   const nums = [];
@@ -5174,7 +5206,7 @@ function Incidents() {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((i) => (
+              <Paged items={filtered} table>{(pageItems) => pageItems.map((i) => (
                 <tr key={i.id} className="row-clickable" onClick={() => requestOpen(i)}>
                   <td><span className="ref-link">{i.ref}</span></td>
                   <td>{fmtDate(i.occurredAt)} {fmtTime(i.occurredAt)}</td>
@@ -5196,7 +5228,7 @@ function Incidents() {
                   {isAdmin && <td>{i.investigatorName || <span className="muted">—</span>}</td>}
                   {isAdmin && <td>{i.isAnonymous ? 'Anonymous' : (i.reporterName || i.notifiedBy || '—')}</td>}
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         )}
@@ -6084,7 +6116,7 @@ function CaseNotes() {
         <div className="card table-card"><div className="empty">No case notes yet.</div></div>
       ) : (
         <div className="case-notes-list">
-          {notes.map((n) => (
+          <Paged items={notes}>{(pageItems) => pageItems.map((n) => (
             <div key={n.id} className="card case-note-card">
               <div className="case-note-header">
                 <h3>{n.title}</h3>
@@ -6102,7 +6134,7 @@ function CaseNotes() {
                 ))}
               </div>
             </div>
-          ))}
+          ))}</Paged>
         </div>
       )}
 
@@ -6283,7 +6315,7 @@ function Actions() {
               </tr>
             </thead>
             <tbody>
-              {actions.map((a) => (
+              <Paged items={actions} table>{(pageItems) => pageItems.map((a) => (
                 <tr key={a.id}>
                   <td><span className="ref-link">{a.incidentRef}</span></td>
                   <td>{a.description}</td>
@@ -6299,7 +6331,7 @@ function Actions() {
                     </select>
                   </td>
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         )}
@@ -6376,7 +6408,7 @@ function SafetyAlerts() {
           <div className="empty">No active safety alerts.</div>
         ) : (
           <div className="kpi-list">
-            {alerts.map((a) => (
+            <Paged items={alerts}>{(pageItems) => pageItems.map((a) => (
               <div key={a.id} className="kpi-list-row" style={{ alignItems: 'flex-start', flexWrap: 'wrap' }}>
                 <div style={{ flex: '1 1 320px' }}>
                   <div style={{ fontWeight: 600 }}>{a.title}</div>
@@ -6402,7 +6434,7 @@ function SafetyAlerts() {
                   )}
                 </div>
               </div>
-            ))}
+            ))}</Paged>
           </div>
         )}
       </div>
@@ -6969,7 +7001,7 @@ function Medication() {
                   </tr>
                 </thead>
                 <tbody>
-                  {bags.map((b) => (
+                  <Paged items={bags} table>{(pageItems) => pageItems.map((b) => (
                     <tr key={b.id} className="row-clickable" onClick={() => setEditing(b)} style={b.active ? undefined : { opacity: 0.55 }}>
                       <td>
                         <div className="ref-link">{b.bagNumber}</div>
@@ -6998,7 +7030,7 @@ function Medication() {
                         )}
                       </td>
                     </tr>
-                  ))}
+                  ))}</Paged>
                 </tbody>
               </table>
             </div>
@@ -7016,7 +7048,7 @@ function Medication() {
                 <tr><th>Bag</th><th>Signed out to</th><th>For</th><th>Vehicle / call sign</th><th>Seal out</th><th>Signed out</th><th></th></tr>
               </thead>
               <tbody>
-                {out.map((b) => (
+                <Paged items={out} table>{(pageItems) => pageItems.map((b) => (
                   <tr key={b.id}>
                     <td><span className="ref-link">{b.bagNumber}</span></td>
                     <td>{b.current.signedOutTo}{b.current.secondCrew ? <div className="muted" style={{ fontSize: 12 }}>& {b.current.secondCrew}</div> : null}</td>
@@ -7029,7 +7061,7 @@ function Medication() {
                     </td>
                     <td style={{ textAlign: 'right' }}><button className="btn btn-primary btn-sm" onClick={() => setReturning(b)}>Sign in</button></td>
                   </tr>
-                ))}
+                ))}</Paged>
               </tbody>
             </table>
           )}
@@ -7047,7 +7079,7 @@ function Medication() {
                   <tr><th>Bag</th><th>Signed out</th><th>To</th><th>For</th><th>Vehicle</th><th>Seal out / in</th><th>Returned</th><th>Result</th></tr>
                 </thead>
                 <tbody>
-                  {movements.map((mv) => (
+                  <Paged items={movements} table>{(pageItems) => pageItems.map((mv) => (
                     <tr key={mv.id}>
                       <td><span className="ref-link">{mv.bagNumber}</span></td>
                       <td>{fmtDate(mv.signedOutAt)} {fmtTime(mv.signedOutAt)}<div className="muted" style={{ fontSize: 12 }}>by {mv.issuedByName || 'QR form'}</div></td>
@@ -7068,7 +7100,7 @@ function Medication() {
                         {mv.returnNotes && <div className="muted" style={{ fontSize: 12, maxWidth: 260 }}>{mv.returnNotes}</div>}
                       </td>
                     </tr>
-                  ))}
+                  ))}</Paged>
                 </tbody>
               </table>
             </div>
@@ -7965,7 +7997,7 @@ function CdRegister() {
           <table className="table cd-table">
             <thead><tr><th>#</th><th>Date / time</th><th>Entry</th><th>Details</th><th style={{ textAlign: 'right' }}>In</th><th style={{ textAlign: 'right' }}>Out</th><th style={{ textAlign: 'right' }}>Balance</th><th>Made by</th><th>Witness</th></tr></thead>
             <tbody>
-              {entries.map((e) => (
+              <Paged items={entries} table>{(pageItems) => pageItems.map((e) => (
                 <tr key={e.id} style={e.discrepancy ? { background: '#fef2f2' } : undefined}>
                   <td className="muted">{e.id}</td>
                   <td style={{ whiteSpace: 'nowrap' }}>
@@ -7987,7 +8019,7 @@ function CdRegister() {
                     <div style={{ fontSize: 11 }} className="muted">{e.witnessVerified ? '✓ Password confirmed' : 'Named witness'}</div>
                   </td>
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         </div>
@@ -8144,7 +8176,7 @@ function MedicationStore() {
                   <tr><th>Medicine</th><th>In stock</th><th>Min qty</th><th>Earliest expiry</th><th>Status</th><th></th></tr>
                 </thead>
                 <tbody>
-                  {shown.map((i) => (
+                  <Paged items={shown} table>{(pageItems) => pageItems.map((i) => (
                     <tr key={i.id} className="row-clickable" onClick={() => setViewing(i)} style={i.active ? undefined : { opacity: 0.55 }}>
                       <td>
                         <div className="ref-link">{i.name}{i.strength ? ` ${i.strength}` : ''}</div>
@@ -8163,7 +8195,7 @@ function MedicationStore() {
                         {i.active && <button className="btn btn-primary btn-sm" onClick={() => setIssuing(i)} disabled={!i.usableQty}>Issue</button>}
                       </td>
                     </tr>
-                  ))}
+                  ))}</Paged>
                 </tbody>
               </table>
             </div>
@@ -8347,7 +8379,7 @@ function MedMovementsTable({ movements, showItem }) {
             <tr><th>Date</th>{showItem && <th>Medicine</th>}<th>Movement</th><th>Qty</th><th>Batch / expiry</th><th>Balance</th><th>Reason / reference</th><th>By</th></tr>
           </thead>
           <tbody>
-            {movements.map((m) => (
+            <Paged items={movements} table>{(pageItems) => pageItems.map((m) => (
               <tr key={m.id}>
                 <td style={{ whiteSpace: 'nowrap' }}>{fmtShort(m.createdAt)} {fmtTime(m.createdAt)}</td>
                 {showItem && <td>{m.itemName}{m.itemStrength ? ` ${m.itemStrength}` : ''}</td>}
@@ -8358,7 +8390,7 @@ function MedMovementsTable({ movements, showItem }) {
                 <td>{m.reason || '—'}{m.reference ? <div className="muted" style={{ fontSize: 12 }}>{m.reference}</div> : null}</td>
                 <td>{m.actorName || '—'}</td>
               </tr>
-            ))}
+            ))}</Paged>
           </tbody>
         </table>
       </div>
@@ -9075,7 +9107,7 @@ function MeetingsList() {
           <table className="table">
             <thead><tr><th>Date</th><th>Chair</th><th>Attendees</th><th>Actions</th><th>Status</th></tr></thead>
             <tbody>
-              {data.meetings.map((m) => (
+              <Paged items={data.meetings} table>{(pageItems) => pageItems.map((m) => (
                 <tr key={m.id} className="row-clickable" onClick={() => navigate(`/meetings/${type}/${m.id}`)}>
                   <td><span className="ref-link">{meetingDateLabel(m.meetingDate)}</span></td>
                   <td>{m.chair || '—'}</td>
@@ -9083,7 +9115,7 @@ function MeetingsList() {
                   <td>{m.totalActions ? `${m.totalActions} (${m.openActions} open)` : '—'}</td>
                   <td>{m.status === 'FINAL' ? <span className="badge badge-green">Finalised</span> : <span className="badge badge-amber">Draft</span>}</td>
                 </tr>
-              ))}
+              ))}</Paged>
             </tbody>
           </table>
         )}
@@ -9514,7 +9546,7 @@ function FleetManagement() {
                   </tr>
                 </thead>
                 <tbody>
-                  {vehicles.map((v) => (
+                  <Paged items={vehicles} table>{(pageItems) => pageItems.map((v) => (
                     <tr key={v.id} className="row-clickable" onClick={() => setEditing(v)} style={v.active ? undefined : { opacity: 0.55 }}>
                       <td>
                         <div className="ref-link">{v.reg}</div>
@@ -9536,7 +9568,7 @@ function FleetManagement() {
                       <td>{v.openDefects ? <span className="badge badge-red">{v.openDefects}</span> : <span className="muted">None</span>}</td>
                       {DUE_FIELDS.map((f) => <td key={f.key}><DueCell date={v[f.key]} status={v[f.status]} /></td>)}
                     </tr>
-                  ))}
+                  ))}</Paged>
                 </tbody>
               </table>
             </div>
@@ -9566,7 +9598,7 @@ function FleetManagement() {
                 </tr>
               </thead>
               <tbody>
-                {checks.map((c) => (
+                <Paged items={checks} table>{(pageItems) => pageItems.map((c) => (
                   <tr key={c.id} className="row-clickable" onClick={() => setViewingCheck(c)}>
                     <td>{fmtDate(c.createdAt)} {fmtTime(c.createdAt)}</td>
                     <td><span className="ref-link">{c.vehicleReg}</span>{c.callSign ? <span className="muted"> · {c.callSign}</span> : null}</td>
@@ -9578,7 +9610,7 @@ function FleetManagement() {
                         : <span className="badge badge-green">Passed</span>}
                     </td>
                   </tr>
-                ))}
+                ))}</Paged>
               </tbody>
             </table>
           )}
@@ -9608,7 +9640,7 @@ function FleetManagement() {
                 </tr>
               </thead>
               <tbody>
-                {defects.map((d) => (
+                <Paged items={defects} table>{(pageItems) => pageItems.map((d) => (
                   <tr key={d.id}>
                     <td>
                       {shortDateStr(d.reportedAt)}
@@ -9631,7 +9663,7 @@ function FleetManagement() {
                         : <button type="button" className="btn btn-ghost btn-sm" onClick={() => reopenDefect(d)}>Reopen</button>}
                     </td>
                   </tr>
-                ))}
+                ))}</Paged>
               </tbody>
             </table>
           )}
