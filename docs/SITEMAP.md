@@ -31,7 +31,8 @@ Empty since 30 Nov 2026 (no services, volumes or buckets). The project itself ca
 | Needed | `DATABASE_URL`, `JWT_SECRET`, `MFA_ENCRYPTION_KEY`, `BUCKET_ACCESS_KEY_ID`, `BUCKET_SECRET_ACCESS_KEY`, `BUCKET_NAME`, `BUCKET_ENDPOINT`, `BUCKET_REGION`, `SEED_ADMIN_EMAIL` | **Never change or delete `MFA_ENCRYPTION_KEY`.** |
 | Microsoft sign-in (set 30 Nov) | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET` (sealed; expires about Nov 2028, see MyGlue) | Entra app "Dynamo" in tenant Medical Event Solutions; only members of Entra group "Dynamo Users" can sign in; Conditional Access "Dynamo – require MFA". |
 | Email (to set once Total Group has done their part) | `MAIL_FROM` (the Dynamo mailbox address), optional `MAIL_FROM_NAME` | Sends through Microsoft 365 using the `MS_*` app above; no new secret. |
-| Not set yet (optional) | `DIGEST_SECRET`, `PUBLIC_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_DPO_NAME`, `PRIVACY_CONTROLLER`, `PRIVACY_HOSTING_LOCATION`, `PRIVACY_LAST_UPDATED` | Without `DIGEST_SECRET` the weekly digest and scheduled retention trigger can't be called. |
+| Privacy notice (set 1 Dec) | `PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_LAST_UPDATED` | Shown on `/privacy`. `PRIVACY_DPO_NAME` still blank (no named lead yet). |
+| Not set yet (optional) | `DIGEST_SECRET`, `PUBLIC_URL`, `RESEND_API_KEY`, `RESEND_FROM_EMAIL`, `PRIVACY_DPO_NAME`, `PRIVACY_CONTROLLER`, `PRIVACY_HOSTING_LOCATION` | Without `DIGEST_SECRET` the weekly digest and scheduled retention trigger can't be called. |
 | Emergency switches (not set; leave unset) | `MFA_REQUIRED`, `MFA_RESET_EMAIL` | Only for emergencies. |
 | Leftovers to remove | `SEED_ADMIN_PASSWORD`, `RESET_ADMIN_HASH`, `SNAPSHOT_ON_BOOT`, `PURGE_SNAPSHOTS`, `APP_CODE_*` (9), `APP_NEXT_*` (4), `DUMP_FRONTEND`, `DYNAMO_DEPLOY_TRIGGER`, `FRONTEND_B64_*` (3), `FRONTEND_SHA256`, `DYNAMO_HTML_B64_*` (about 60) | See SEED.md to-do 2 and 5. |
 
@@ -110,7 +111,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v3.0; the **?** button at the top of every signed-in page and on `/gdpr` opens it at that page's section) | `/guide` | Everyone, linked from Settings |
+| User guide (v3.1; the **?** button at the top of every signed-in page and on `/gdpr` opens it at that page's section) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -213,3 +214,4 @@ Rota, Policy Centre, Newsroom, Documents, Events, Onboarding, Company Assets (6 
 | 1 Dec 2026 | Printable incident-report QR (`/report/qr`: A4 poster or 9 stickers, Print button in the Show QR code window). QR now drawn by Dynamo itself (`/report/qr.svg`); outside service api.qrserver.com no longer used. QR sheets keep their colours when printed. Guide v2.8. | Claude for Darren |
 | 1 Dec 2026 | Medication Store: **Import from spreadsheet** (admins only, `POST /api/med-store/import`, preview with `?preview=1`; .xlsx read with the `fflate` unzip library, values only, size-capped; controlled drugs and existing items skipped; staff names in the drug sheets are never read). Batches can now have no expiry (**Expiry to confirm**, `med_batches.expiry_date` nullable): counted as usable, issued after dated stock, KPI card and amber label. **Confirm expiry** (`POST /api/med-store/batches/:id/confirm-expiry`) splits it into real batches; movement type `EXPIRY_CONFIRMED`. Audit action `MED_STORE_IMPORT`. Live_Drugs_Store.xlsx tested: 45 medicines, 1,515 units, 3 CDs left out. Guide v2.9. No new personal data. | Claude for Darren |
 | 1 Dec 2026 | **? help button** in the top bar of every signed-in page (and on `/gdpr`): opens `/guide#<section>` for the current page in one reusable tab (`HELP_TOPICS` in `frontend.html`; keep in step with guide section ids). Guide highlights the section it opens at. **Fixed:** `/guide` had been returning an error since the 30 Nov security change (the guide-loading lines were removed by mistake); restored. Guide v3.0. | Claude for Darren |
+| 1 Dec 2026 | Audit Log: 50 entries per page with a page selector (First / Previous / numbers / Next / Last) instead of "Load more". Uses the existing `limit`/`offset` on `/api/audit`. Guide v3.1. Privacy contact email and address set in Railway (`PRIVACY_CONTACT_EMAIL`, `PRIVACY_CONTACT_ADDRESS`, `PRIVACY_LAST_UPDATED`); retention periods entered by Darren on `/gdpr`. | Claude for Darren |

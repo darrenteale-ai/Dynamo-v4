@@ -4284,6 +4284,32 @@ function auditWhat(r) {
   const t = (r.recordType || '').replace('public/', 'QR form: ').replace(/-/g, ' ');
   return t ? `${t}${r.recordId ? ' #' + r.recordId : ''}` : (r.path || '');
 }
+// Page selector: First / Previous / numbered pages (with … gaps) / Next / Last.
+function Pager({ page, pages, onGo, disabled }) {
+  const nums = [];
+  const add = (n) => { if (n >= 1 && n <= pages && !nums.includes(n)) nums.push(n); };
+  [1, 2, page - 2, page - 1, page, page + 1, page + 2, pages - 1, pages].forEach(add);
+  nums.sort((a, b) => a - b);
+  const items = [];
+  nums.forEach((n, i) => { if (i && n - nums[i - 1] > 1) items.push('gap' + n); items.push(n); });
+  const btn = (label, n, opts = {}) => (
+    <button key={opts.key || label} type="button" className={'btn btn-sm ' + (opts.current ? 'btn-primary' : 'btn-ghost')}
+      onClick={() => onGo(n)} disabled={disabled || opts.off || opts.current} aria-current={opts.current ? 'page' : undefined}
+      aria-label={opts.aria} style={{ minWidth: 36, ...(opts.current ? { opacity: 1, cursor: 'default' } : {}) }}>{label}</button>
+  );
+  return (
+    <nav className="no-print" aria-label="Pages" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, justifyContent: 'center', alignItems: 'center', margin: '14px 0' }}>
+      {btn('« First', 1, { off: page === 1, aria: 'First page' })}
+      {btn('‹ Previous', page - 1, { off: page === 1, aria: 'Previous page' })}
+      {items.map((n) => typeof n === 'string'
+        ? <span key={n} className="muted" style={{ padding: '0 2px' }}>…</span>
+        : btn(String(n), n, { key: 'p' + n, current: n === page, aria: `Page ${n}` }))}
+      {btn('Next ›', page + 1, { off: page === pages, aria: 'Next page' })}
+      {btn('Last »', pages, { off: page === pages, aria: 'Last page' })}
+    </nav>
+  );
+}
+
 function AuditLog() {
   const [staff, setStaff] = useState([]);
   const [f, setF] = useState({ actorId: '', section: '', action: '', from: '', to: '', q: '' });
@@ -4292,16 +4318,21 @@ function AuditLog() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => { api.listStaff().then(setStaff).catch(() => {}); }, []);
-  async function load(offset = 0) {
+  const PAGE_SIZE = 50;
+  const [page, setPage] = useState(1);
+  const topRef = useRef(null);
+  async function load(toPage = 1, scroll) {
     setLoading(true); setError('');
     try {
-      const params = { ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '')), limit: 100, offset };
+      const params = { ...Object.fromEntries(Object.entries(f).filter(([, v]) => v !== '')), limit: PAGE_SIZE, offset: (toPage - 1) * PAGE_SIZE };
       const r = await api.listAudit(params);
-      setRows(offset ? [...rows, ...r.rows] : r.rows); setTotal(r.total);
+      setRows(r.rows); setTotal(r.total); setPage(toPage);
+      if (scroll && topRef.current) topRef.current.scrollIntoView({ block: 'start' });
     } catch (e) { setError(e.message || 'Could not load the audit log'); }
     finally { setLoading(false); }
   }
-  useEffect(() => { load(0); /* eslint-disable-next-line */ }, []);
+  useEffect(() => { load(1); /* eslint-disable-next-line */ }, []);
+  const pages = Math.max(1, Math.ceil(total / PAGE_SIZE));
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   return (
     <div className="page">
@@ -4321,11 +4352,13 @@ function AuditLog() {
         </div>
         <div className="settings-footer" style={{ gap: 8 }}>
           <button type="button" className="btn btn-ghost" onClick={() => api.exportAudit(f).catch((e) => alert(e.message))}>Download CSV</button>
-          <button type="button" className="btn btn-primary" onClick={() => load(0)} disabled={loading}>{loading ? 'Loading…' : 'Search'}</button>
+          <button type="button" className="btn btn-primary" onClick={() => load(1)} disabled={loading}>{loading ? 'Loading…' : 'Search'}</button>
         </div>
       </div>
       {error && <div className="error-banner">{error}</div>}
-      <div className="muted" style={{ marginBottom: 6 }}>{total} entr{total === 1 ? 'y' : 'ies'}{rows.length < total ? `, showing ${rows.length}` : ''}</div>
+      <div ref={topRef} className="muted" style={{ marginBottom: 6, scrollMarginTop: 80 }}>
+        {total.toLocaleString('en-GB')} entr{total === 1 ? 'y' : 'ies'}{total > PAGE_SIZE ? ` · showing ${((page - 1) * PAGE_SIZE + 1).toLocaleString('en-GB')}–${Math.min(page * PAGE_SIZE, total).toLocaleString('en-GB')} · page ${page} of ${pages}` : ''}
+      </div>
       <div className="card" style={{ padding: 0, overflowX: 'auto' }}>
         <table className="table">
           <thead><tr><th>When</th><th>Who</th><th>What they did</th><th>Section</th><th>Record</th><th>Result</th><th>From</th></tr></thead>
@@ -4345,7 +4378,7 @@ function AuditLog() {
           </tbody>
         </table>
       </div>
-      {rows.length < total && <div style={{ textAlign: 'center', margin: 12 }}><button type="button" className="btn btn-ghost" onClick={() => load(rows.length)} disabled={loading}>Load more</button></div>}
+      {pages > 1 && <Pager page={page} pages={pages} disabled={loading} onGo={(n) => load(n, true)} />}
     </div>
   );
 }
