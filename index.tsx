@@ -1525,7 +1525,7 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   if (path === "/api/staff" && method === "GET" && url.searchParams.get("removed") !== "1") return null;
   if (path.startsWith("/api/staff") || path.startsWith("/api/case-notes")) return ["resources"];
   // Datix documents can be linked to an incident, so the Datix page reads the incident list.
-  if (path === "/api/incidents" && method === "GET") return ["safety", "datix"];
+  if ((path === "/api/incidents" || path === "/api/incidents/changes") && method === "GET") return ["safety", "datix"];
   if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
   if (path.startsWith("/api/meetings")) return ["meetings"];
   // Drug bag sign-out picks a vehicle.
@@ -3245,7 +3245,9 @@ async function findAccountLink(token: string) {
 
 // ---- Audit log (30 Nov 2026) ----
 const AUDIT_RETENTION_YEARS = 6;
-const AUDIT_SKIP = new Set(["/api/health", "/api/auth/me"]);
+// /api/incidents/changes is a background "anything new?" check (counts only, no
+// personal data), polled by open incident lists, so it would flood the log.
+const AUDIT_SKIP = new Set(["/api/health", "/api/auth/me", "/api/incidents/changes"]);
 function auditSection(path: string, method: string, url: URL): string {
   const secs = sectionsForRequest(path, method, url);
   if (secs) return secs[0];
@@ -8105,6 +8107,17 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       return json({ ok: true });
     }
 
+    // Cheap change marker for open incident lists: they poll this and only
+    // reload the full list when it changes. Counts and ids only.
+    if (path === "/api/incidents/changes" && method === "GET") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      const [r] = await sql`
+        SELECT (SELECT COUNT(*) FROM incidents)::int AS n, (SELECT COALESCE(MAX(id), 0) FROM incidents)::int AS max_id,
+          (SELECT COALESCE(MAX(id), 0) FROM incident_audit_log)::int AS max_log
+      `;
+      return json({ marker: `${r.n}-${r.max_id}-${r.max_log}` });
+    }
     if (path === "/api/incidents" && method === "GET") {
       const auth = await getAuth(req);
       if (!auth) return json({ error: "Unauthorized" }, 401);

@@ -637,6 +637,7 @@ const api = {
   useAccountLink: (token, password) => request('/account-link', { method: 'POST', body: { token, password } }),
   getStaffProfile: (id) => request(`/staff/${id}`),
   listIncidents: () => request('/incidents'),
+  incidentChanges: () => request('/incidents/changes'),
   listDatix: (params) => request('/datix', { params }),
   getDatixDashboard: () => request('/datix/dashboard'),
   getDatixAuthorised: () => request('/datix/authorised'),
@@ -5131,6 +5132,32 @@ function Incidents() {
     setLoading(true);
     return api.listIncidents().then(setIncidents).finally(() => setLoading(false));
   }
+
+  // Keep the list up to date without refreshing the page: every 20 seconds
+  // (while the tab is visible) and whenever you come back to the tab, ask the
+  // server whether anything changed, and if so reload the list quietly.
+  const changeMarker = useRef(null);
+  useEffect(() => {
+    let stopped = false;
+    async function check() {
+      if (stopped || document.hidden) return;
+      try {
+        const { marker } = await api.incidentChanges();
+        if (changeMarker.current === null) { changeMarker.current = marker; return; }
+        if (marker !== changeMarker.current) {
+          changeMarker.current = marker;
+          const rows = await api.listIncidents();
+          if (!stopped) setIncidents(rows);
+        }
+      } catch { /* offline or signed out: try again next time */ }
+    }
+    check();
+    const timer = setInterval(check, 20000);
+    const onVisible = () => { if (!document.hidden) check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    window.addEventListener('focus', onVisible);
+    return () => { stopped = true; clearInterval(timer); document.removeEventListener('visibilitychange', onVisible); window.removeEventListener('focus', onVisible); };
+  }, []);
 
   useEffect(() => {
     load();
