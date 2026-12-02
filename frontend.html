@@ -351,6 +351,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 .modal-footer-right { display: flex; gap: 10px; margin-left: auto; }
 
 .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
+.kpi-grid.kpi-grid-5 { grid-template-columns: repeat(5, 1fr); }
 .kpi-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 18px; border-left: 4px solid var(--border); }
 .kpi-card-green { border-left-color: #16a34a; }
 .kpi-card-amber { border-left-color: #d97706; }
@@ -369,7 +370,7 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 }
 .kpi-list-row:last-child { border-bottom: none; }
 @media (max-width: 1100px) {
-  .kpi-grid { grid-template-columns: repeat(2, 1fr); }
+  .kpi-grid, .kpi-grid.kpi-grid-5 { grid-template-columns: repeat(2, 1fr); }
   .kpi-panels { grid-template-columns: 1fr; }
 }
 
@@ -775,6 +776,13 @@ const api = {
   updateDefect: (id, data) => request(`/fleet/defects/${id}`, { method: 'PUT', body: data }),
   getVdiSetup: () => request('/public/vdi/setup'),
   submitVdi: (data) => request('/public/vdi', { method: 'POST', body: data }),
+  submitShiftDefect: (formData) => uploadRequest('/public/vdi/defect', formData),
+  submitOos: (data) => request('/public/vdi/oos', { method: 'POST', body: data }),
+  listOos: (params) => request('/fleet/oos', { params }),
+  createOos: (data) => request('/fleet/oos', { method: 'POST', body: data }),
+  updateOos: (id, data) => request(`/fleet/oos/${id}`, { method: 'PUT', body: data }),
+  deleteOos: (id) => request(`/fleet/oos/${id}`, { method: 'DELETE' }),
+  defectPhoto: (id, n) => request(`/fleet/defects/${id}/photos/${n}`),
 };
 
 async function downloadBlob(path) {
@@ -10573,9 +10581,13 @@ function MeetingFigures({ k, snap }) {
     );
   } else if (k === 'fleet') {
     const f = snap.fleet;
+    const oosNow = (f.oos || []).filter((o) => o.open);
+    const oosDone = (f.oos || []).filter((o) => !o.open);
     body = (
       <>
-        <div><strong>{f.offRoad.length}</strong> of {f.vehicles} off road · <strong>{f.openDefects}</strong> open defects{snap.periodHours <= 24 ? <> · <strong>{f.notChecked.length}</strong> not checked today</> : null}</div>
+        <div><strong>{f.offRoad.length}</strong> of {f.vehicles} off road · <strong>{f.openDefects}</strong> open defects{f.unsafeDefects ? <> (<strong>{f.unsafeDefects}</strong> not safe)</> : null} · <strong>{oosNow.length}</strong> out of service now{snap.periodHours <= 24 ? <> · <strong>{f.notChecked.length}</strong> not checked today</> : null}</div>
+        {oosNow.length > 0 && <div style={{ marginTop: 4 }}>Out of service now:{list(oosNow, (o) => `${o.vehicle}: ${o.reason} (since ${fmtDayTime(o.startedAt)})`)}</div>}
+        {oosDone.length > 0 && <div style={{ marginTop: 4 }}>Out of service in the {snap.periodHours <= 24 ? 'last 24 hours' : 'period'}: {fmtMins(oosDone.reduce((n, o) => n + o.minutes, 0))} across {oosDone.length} period{oosDone.length === 1 ? '' : 's'}</div>}
         {list(f.offRoad, (v) => `${v.callSign ? v.callSign + ' — ' : ''}${v.reg}: ${v.status.replace('_', ' ').toLowerCase()}`)}
         {snap.periodHours <= 24 && f.notChecked.length > 0 && <div style={{ marginTop: 4 }}>No daily check yet: {f.notChecked.join(', ')}</div>}
         {snap.periodHours > 24 && f.due.length > 0 && <div style={{ marginTop: 4 }}>Due / overdue:{list(f.due, (x) => x)}</div>}
@@ -10815,6 +10827,166 @@ function MeetingEditor() {
   );
 }
 
+const OOS_REASON_OPTIONS = [
+  'Vehicle defect or breakdown', 'Road traffic collision', 'Restocking or drug bags', 'Cleaning or decontamination',
+  'Equipment failure', 'Crew welfare or rest break', 'Crew injury or illness', 'Staffing', 'Fuel', 'Other',
+];
+
+function OosTab({ oos, vehicles, filter, setFilter, onOpen }) {
+  const set = (k) => (e) => setFilter({ ...filter, [k]: e.target.value });
+  const total = oos.reduce((n, o) => n + o.minutes, 0);
+  const byVehicle = {}, byReason = {};
+  oos.forEach((o) => {
+    const v = o.vehicleCallSign ? `${o.vehicleCallSign} (${o.vehicleReg})` : o.vehicleReg;
+    byVehicle[v] = (byVehicle[v] || 0) + o.minutes;
+    byReason[o.reason] = (byReason[o.reason] || 0) + o.minutes;
+  });
+  const top = (m) => Object.entries(m).sort((a, b) => b[1] - a[1]);
+  const csv = () => {
+    const rows = [['Vehicle', 'Call sign', 'Crew', 'Reason', 'Details', 'Location', 'Out of service', 'Back in service', 'Minutes']]
+      .concat(oos.map((o) => [o.vehicleReg, o.callSign || '', o.crewNames || '', o.reason, o.details || '', o.location || '',
+        new Date(o.startedAt).toLocaleString('en-GB'), o.endedAt ? new Date(o.endedAt).toLocaleString('en-GB') : 'Still out of service', o.minutes]));
+    const text = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' }));
+    a.download = 'out-of-service.csv';
+    a.click();
+  };
+  return (
+    <div className="card table-card">
+      <div style={{ padding: '10px 16px', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+        <select value={filter.vehicleId} onChange={set('vehicleId')}>
+          <option value="">All vehicles</option>
+          {vehicles.map((v) => <option key={v.id} value={v.id}>{v.reg}{v.callSign ? ` — ${v.callSign}` : ''}</option>)}
+        </select>
+        <label style={{ fontSize: 13 }}>From <input type="date" value={filter.from} onChange={set('from')} /></label>
+        <label style={{ fontSize: 13 }}>To <input type="date" value={filter.to} onChange={set('to')} /></label>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 8 }}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={csv} disabled={!oos.length}>Download CSV</button>
+          <button type="button" className="btn btn-primary btn-sm" onClick={() => onOpen('new')}>+ Log out of service</button>
+        </div>
+      </div>
+      {oos.length > 0 && (
+        <div style={{ padding: '0 16px 10px', fontSize: 13, display: 'flex', gap: 24, flexWrap: 'wrap' }}>
+          <div><strong>{fmtMins(total)}</strong> out of service across {oos.length} period{oos.length === 1 ? '' : 's'}{filter.from || filter.to ? '' : ' (all time)'}</div>
+          <div>By vehicle: {top(byVehicle).slice(0, 4).map(([k, m]) => `${k} ${fmtMins(m)}`).join(' · ')}</div>
+          <div>By reason: {top(byReason).slice(0, 4).map(([k, m]) => `${k} ${fmtMins(m)}`).join(' · ')}</div>
+        </div>
+      )}
+      {oos.length === 0 ? (
+        <div className="empty">No out of service time recorded{filter.from || filter.to || filter.vehicleId ? ' for this filter' : ' yet'}.</div>
+      ) : (
+        <table className="table">
+          <thead>
+            <tr><th>Out of service</th><th>Back in service</th><th>Time</th><th>Vehicle</th><th>Crew</th><th>Reason</th></tr>
+          </thead>
+          <tbody>
+            <Paged items={oos} table>{(pageItems) => pageItems.map((o) => (
+              <tr key={o.id} className="row-clickable" onClick={() => onOpen(o)}>
+                <td style={{ whiteSpace: 'nowrap' }}>{fmtDayTime(o.startedAt)}</td>
+                <td style={{ whiteSpace: 'nowrap' }}>{o.open ? <span className="badge badge-amber">Still out of service</span> : fmtDayTime(o.endedAt)}</td>
+                <td style={{ whiteSpace: 'nowrap', fontWeight: 600 }}>{fmtMins(o.minutes)}</td>
+                <td><span className="ref-link">{o.vehicleReg}</span>{(o.callSign || o.vehicleCallSign) ? <span className="muted"> · {o.callSign || o.vehicleCallSign}</span> : null}</td>
+                <td style={{ fontSize: 13 }}>{o.crewNames || '—'}</td>
+                <td>
+                  <div>{o.reason}</div>
+                  {o.details && <div className="muted" style={{ fontSize: 12, whiteSpace: 'pre-wrap' }}>{o.details}</div>}
+                </td>
+              </tr>
+            ))}</Paged>
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
+
+function OosModal({ record, vehicles, isAdmin, onClose, onSaved }) {
+  const local = (d) => (d ? localDateTimeValue(new Date(d)) : '');
+  const [f, setF] = useState({
+    vehicleId: record?.vehicleId || vehicles[0]?.id || '',
+    callSign: record?.callSign || '',
+    crewNames: record?.crewNames || '',
+    reason: record?.reason || '',
+    details: record?.details || '',
+    location: record?.location || '',
+    startedAt: local(record?.startedAt) || localDateTimeValue(new Date()),
+    endedAt: local(record?.endedAt),
+    managerNotes: record?.managerNotes || '',
+  });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true); setError('');
+    try {
+      const data = { ...f, vehicleId: Number(f.vehicleId), startedAt: isoFromLocal(f.startedAt), endedAt: isoFromLocal(f.endedAt) };
+      if (record) await api.updateOos(record.id, data); else await api.createOos(data);
+      onSaved();
+    } catch (err) { setError(err.message || 'Could not save'); } finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!confirm('Delete this out of service record? This cannot be undone.')) return;
+    setBusy(true);
+    try { await api.deleteOos(record.id); onSaved(); } catch (err) { setError(err.message || 'Could not delete'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 620 }}>
+        <div className="modal-header">
+          <h2>{record ? `Out of service — ${record.vehicleReg}` : 'Log out of service'}</h2>
+          <button type="button" className="modal-close" onClick={onClose}>✕</button>
+        </div>
+        {error && <div className="error-banner">{error}</div>}
+        {record && (
+          <div className="muted" style={{ fontStyle: 'normal', fontSize: 12 }}>
+            {record.source === 'QR' ? 'Logged by the crew on the QR form' : 'Added by a manager'}
+            {record.endedByName ? ` · back in service logged by ${record.endedByName}` : ''}
+            {record.updatedByName ? ` · last changed by ${record.updatedByName}` : ''}
+            {record.defectId ? ' · linked to a defect report' : ''}
+          </div>
+        )}
+        <div className="form-grid">
+          {!record && (
+            <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+              <label>Vehicle</label>
+              <select value={f.vehicleId} onChange={set('vehicleId')} required>
+                {vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}
+              </select>
+            </div>
+          )}
+          <div className="form-field"><label>Crew</label><input value={f.crewNames} onChange={set('crewNames')} placeholder="e.g. A. Smith, B. Jones" /></div>
+          <div className="form-field"><label>Call sign</label><input value={f.callSign} onChange={set('callSign')} /></div>
+          <div className="form-field">
+            <label>Reason</label>
+            <select value={f.reason} onChange={set('reason')} required>
+              <option value="" disabled>Choose</option>
+              {OOS_REASON_OPTIONS.map((r) => <option key={r} value={r}>{r}</option>)}
+            </select>
+          </div>
+          <div className="form-field"><label>Location</label><input value={f.location} onChange={set('location')} /></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Details</label><textarea rows={3} value={f.details} onChange={set('details')} /></div>
+          <div className="form-field"><label>Out of service from</label><input type="datetime-local" value={f.startedAt} onChange={set('startedAt')} required /></div>
+          <div className="form-field">
+            <label>Back in service at</label>
+            <input type="datetime-local" value={f.endedAt} onChange={set('endedAt')} />
+            <small className="muted">Leave blank if still out of service.</small>
+          </div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Manager notes</label><textarea rows={2} value={f.managerNotes} onChange={set('managerNotes')} /></div>
+        </div>
+        <div className="modal-footer">
+          <div>{record && isAdmin && <button type="button" className="btn btn-danger" onClick={remove} disabled={busy}>Delete</button>}</div>
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function FleetManagement() {
   const [tab, setTab] = useState('vehicles');
   const [summary, setSummary] = useState(null);
@@ -10830,9 +11002,13 @@ function FleetManagement() {
   const [viewingCheck, setViewingCheck] = useState(null);
   const [resolving, setResolving] = useState(null);
   const [addingDefect, setAddingDefect] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState('');
+  const { user } = useAuth();
+  const [oos, setOos] = useState([]);
+  const [oosFilter, setOosFilter] = useState({ vehicleId: '', from: '', to: '' });
+  const [editingOos, setEditingOos] = useState(null); // record or 'new'
 
-  const checkFormUrl = `${window.location.origin}/vdi`;
+  const origin = window.location.origin;
 
   function loadAll() {
     setError('');
@@ -10841,6 +11017,7 @@ function FleetManagement() {
       api.listVehicles(showArchived).then(setVehicles),
       api.listVdiChecks(checkVehicle || undefined).then(setChecks),
       api.listDefects(defectFilter || undefined).then(setDefects),
+      api.listOos(oosFilter).then(setOos),
     ])
       .catch((err) => setError(err.message || 'Failed to load fleet data'))
       .finally(() => setLoading(false));
@@ -10849,7 +11026,7 @@ function FleetManagement() {
   useEffect(() => {
     loadAll();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [showArchived, defectFilter, checkVehicle]);
+  }, [showArchived, defectFilter, checkVehicle, oosFilter]);
 
   async function reopenDefect(d) {
     try {
@@ -10860,10 +11037,10 @@ function FleetManagement() {
     }
   }
 
-  function copyLink() {
-    navigator.clipboard?.writeText(checkFormUrl).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+  function copyLink(path) {
+    navigator.clipboard?.writeText(origin + path).then(() => {
+      setCopied(path);
+      setTimeout(() => setCopied(''), 2000);
     });
   }
 
@@ -10876,7 +11053,7 @@ function FleetManagement() {
       <div className="page-header">
         <div>
           <h1>Fleet Management</h1>
-          <div className="page-sub">Vehicles, key dates and crew daily inspections</div>
+          <div className="page-sub">Vehicles, key dates, daily checks, defects and out of service time</div>
         </div>
         <div className="page-header-actions">
           <button className="btn btn-ghost" onClick={() => setAddingDefect(true)} disabled={!activeVehicles.length}>Report defect</button>
@@ -10887,7 +11064,12 @@ function FleetManagement() {
       {error && <div className="error-banner" style={{ marginBottom: 12 }}>{error}</div>}
 
       {summary && (
-        <div className="kpi-grid">
+        <div className="kpi-grid kpi-grid-5">
+          <div className={'kpi-card ' + (summary.oosOpen ? 'kpi-card-amber' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={() => setTab('oos')}>
+            <div className="kpi-value">{summary.oosOpen}</div>
+            <div className="kpi-label">Out of service now</div>
+            <div className="kpi-sub">{fmtMins(summary.oosMinutes30)} out of service in the last 30 days</div>
+          </div>
           <div className={'kpi-card ' + (summary.offRoad ? 'kpi-card-amber' : 'kpi-card-green')}>
             <div className="kpi-value">{summary.available}/{summary.vehicles}</div>
             <div className="kpi-label">Vehicles available</div>
@@ -10896,7 +11078,7 @@ function FleetManagement() {
           <div className={'kpi-card ' + (summary.openDefects ? 'kpi-card-red' : 'kpi-card-green')}>
             <div className="kpi-value">{summary.openDefects}</div>
             <div className="kpi-label">Open defects</div>
-            <div className="kpi-sub">Reported on checks or by managers</div>
+            <div className="kpi-sub">{summary.unsafeDefects ? <strong style={{ color: 'var(--red)' }}>{summary.unsafeDefects} reported not safe · </strong> : null}From checks, crews on shift or managers</div>
           </div>
           <div className={'kpi-card ' + (summary.notCheckedToday ? 'kpi-card-amber' : 'kpi-card-green')}>
             <div className="kpi-value">{summary.checksToday}</div>
@@ -10911,19 +11093,29 @@ function FleetManagement() {
         </div>
       )}
 
-      <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ fontWeight: 700 }}>Crew daily check form</div>
-          <div className="muted" style={{ fontStyle: 'normal', fontSize: 13 }}>
-            Crews open this link (no login) to complete a vehicle daily inspection. Use Print QR codes to make a code for each vehicle; scanning it opens the form with that vehicle already selected.
+      <div className="card">
+        <div style={{ fontWeight: 700 }}>Crew QR forms</div>
+        <div className="muted" style={{ fontStyle: 'normal', fontSize: 13, marginBottom: 8 }}>
+          Crews open these (no login). Print QR codes makes a code for each vehicle; scanning it opens the form with that vehicle already chosen.
+        </div>
+        {[
+          ['/vdi', 'Vehicle daily check', 'Start of every shift', '/fleet/qr'],
+          ['/defect', 'Vehicle defect', 'A fault found while out on shift', '/fleet/qr/defect'],
+          ['/oos', 'Out of service (OOS)', 'Start and finish time and reason when the crew can’t be operational', '/fleet/qr/oos'],
+        ].map(([path, label, hint, qr]) => (
+          <div key={path} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap', padding: '8px 0', borderTop: '1px solid var(--border)' }}>
+            <div>
+              <div style={{ fontWeight: 600 }}>{label}</div>
+              <div className="muted" style={{ fontStyle: 'normal', fontSize: 12 }}>{hint}</div>
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+              <code style={{ background: '#f1f5f9', border: '1px solid var(--border)', borderRadius: 4, padding: '4px 8px', fontSize: 13 }}>{origin + path}</code>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyLink(path)}>{copied === path ? 'Copied' : 'Copy link'}</button>
+              <a className="btn btn-ghost btn-sm" href={path} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open</a>
+              <a className="btn btn-primary btn-sm" href={qr} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR codes</a>
+            </div>
           </div>
-        </div>
-        <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
-          <code style={{ background: '#f1f5f9', border: '1px solid var(--border)', borderRadius: 4, padding: '4px 8px', fontSize: 13 }}>{checkFormUrl}</code>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={copyLink}>{copied ? 'Copied' : 'Copy link'}</button>
-          <a className="btn btn-ghost btn-sm" href="/vdi" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open</a>
-          <a className="btn btn-primary btn-sm" href="/fleet/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR codes</a>
-        </div>
+        ))}
       </div>
 
       <div className="tabs">
@@ -10931,6 +11123,9 @@ function FleetManagement() {
         <button className={'tab-btn' + (tab === 'checks' ? ' active' : '')} onClick={() => setTab('checks')}>Daily checks</button>
         <button className={'tab-btn' + (tab === 'defects' ? ' active' : '')} onClick={() => setTab('defects')}>
           Defects{summary?.openDefects ? ` (${summary.openDefects})` : ''}
+        </button>
+        <button className={'tab-btn' + (tab === 'oos' ? ' active' : '')} onClick={() => setTab('oos')}>
+          Out of service{summary?.oosOpen ? ` (${summary.oosOpen} now)` : ''}
         </button>
       </div>
 
@@ -11055,13 +11250,24 @@ function FleetManagement() {
                 <Paged items={defects} table>{(pageItems) => pageItems.map((d) => (
                   <tr key={d.id}>
                     <td>
-                      {shortDateStr(d.reportedAt)}
+                      {shortDateStr(d.reportedAt)}{d.source === 'SHIFT' ? ` ${fmtTime(d.reportedAt)}` : ''}
                       <div className="muted" style={{ fontSize: 12 }}>{d.reportedBy || ''}</div>
+                      <div className="muted" style={{ fontSize: 11 }}>{{ SHIFT: 'On shift (QR)', VDI: 'Daily check', MANAGER: 'Manager' }[d.source] || ''}</div>
                     </td>
-                    <td><span className="ref-link">{d.vehicleReg}</span>{d.callSign ? <span className="muted"> · {d.callSign}</span> : null}</td>
+                    <td><span className="ref-link">{d.vehicleReg}</span>{(d.reportedCallSign || d.callSign) ? <span className="muted"> · {d.reportedCallSign || d.callSign}</span> : null}</td>
                     <td>
-                      <div style={{ fontWeight: 600 }}>{d.item}</div>
+                      <div style={{ fontWeight: 600 }}>{d.item}{d.unsafe && <span className="badge badge-red" style={{ marginLeft: 6 }}>Not safe to continue</span>}</div>
                       {d.description && <div style={{ fontSize: 13, marginTop: 2 }}>{d.description}</div>}
+                      {(d.location || d.mileage != null) && (
+                        <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>{[d.location, d.mileage != null ? `${Number(d.mileage).toLocaleString('en-GB')} miles` : null].filter(Boolean).join(' · ')}</div>
+                      )}
+                      {d.photoCount > 0 && (
+                        <div style={{ display: 'flex', gap: 4, marginTop: 4, flexWrap: 'wrap' }}>
+                          {Array.from({ length: d.photoCount }, (_, n) => (
+                            <button key={n} type="button" className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.defectPhoto(d.id, n))}>Photo {n + 1}</button>
+                          ))}
+                        </div>
+                      )}
                       {d.status === 'RESOLVED' && (
                         <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>
                           Resolved {shortDateStr(d.resolvedAt)}{d.resolvedByName ? ` by ${d.resolvedByName}` : ''}{d.resolutionNotes ? ` — ${d.resolutionNotes}` : ''}
@@ -11080,6 +11286,17 @@ function FleetManagement() {
             </table>
           )}
         </div>
+      )}
+
+      {tab === 'oos' && <OosTab oos={oos} vehicles={vehicles} filter={oosFilter} setFilter={setOosFilter} onOpen={setEditingOos} />}
+      {editingOos && (
+        <OosModal
+          record={editingOos === 'new' ? null : editingOos}
+          vehicles={activeVehicles}
+          isAdmin={user?.role === 'ADMIN'}
+          onClose={() => setEditingOos(null)}
+          onSaved={() => { setEditingOos(null); loadAll(); }}
+        />
       )}
 
       {editing && (
@@ -11161,6 +11378,390 @@ function SetPassword() {
             <PasswordInput value={pw2} onChange={(e) => setPw2(e.target.value)} autoComplete="new-password" required />
             <small className="muted">At least 12 characters, not a common password, and not containing your email name.</small>
             <button className="btn btn-primary" type="submit" disabled={busy} style={{ marginTop: 12 }}>{busy ? 'Saving…' : 'Set password'}</button>
+          </>
+        )}
+      </form>
+    </div>
+  );
+}
+
+// ---- Crew QR forms: defect found on shift, and Out of Service (OOS) ----
+// Times are typed in the crew's own local time and sent as ISO strings.
+function localDateTimeValue(d) {
+  return `${localDateStr(d)}T${localTimeStr(d)}`;
+}
+function isoFromLocal(v) {
+  if (!v) return null;
+  const d = new Date(v);
+  return isNaN(d.getTime()) ? null : d.toISOString();
+}
+function fmtMins(m) {
+  if (m == null) return '—';
+  const h = Math.floor(m / 60), mm = m % 60;
+  return h ? `${h}h ${String(mm).padStart(2, '0')}m` : `${mm}m`;
+}
+function fmtDayTime(d) {
+  return d ? new Date(d).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+}
+function vehicleFromQuery(vehicles) {
+  const reg = (new URLSearchParams(window.location.search).get('reg') || '').replace(/\s/g, '').toUpperCase();
+  const match = reg && vehicles.find((v) => v.reg.replace(/\s/g, '').toUpperCase() === reg);
+  return match ? String(match.id) : '';
+}
+const CrewBrand = () => (
+  <div className="public-report-brand">
+    <div className="brand-icon brand-icon-light"><span className="brand-icon-letter">D</span><span className="brand-icon-dot"></span></div>
+    DYNAMO
+  </div>
+);
+
+function PublicDefect() {
+  const [setup, setSetup] = useState(null);
+  const [vehicleId, setVehicleId] = useState('');
+  const [reportedBy, setReportedBy] = useState('');
+  const [callSign, setCallSign] = useState('');
+  const [category, setCategory] = useState('');
+  const [description, setDescription] = useState('');
+  const [unsafe, setUnsafe] = useState('');
+  const [mileage, setMileage] = useState('');
+  const [location, setLocation] = useState('');
+  const [photos, setPhotos] = useState([]);
+  const [processing, setProcessing] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(null);
+  const MAX = 4;
+
+  useEffect(() => {
+    api.getVdiSetup().then((s) => { setSetup(s); setVehicleId(vehicleFromQuery(s.vehicles)); })
+      .catch((err) => setError(err.message || 'Could not load the form'));
+  }, []);
+  useEffect(() => {
+    const v = setup?.vehicles.find((x) => String(x.id) === vehicleId);
+    if (v && !callSign) setCallSign(v.callSign || '');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vehicleId, setup]);
+
+  async function addPhotos(e) {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!picked.length) return;
+    setProcessing(true);
+    try {
+      const shrunk = await Promise.all(picked.map(compressPhoto));
+      setPhotos((cur) => {
+        const all = [...cur, ...shrunk];
+        if (all.length > MAX) { setError(`You can attach up to ${MAX} photos`); return all.slice(0, MAX); }
+        return all;
+      });
+    } finally { setProcessing(false); }
+  }
+
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    if (!unsafe) { setError('Please say whether the vehicle is safe to continue.'); return; }
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      Object.entries({ vehicleId, reportedBy, callSign, category, description, unsafe, mileage, location }).forEach(([k, v]) => fd.append(k, v));
+      photos.forEach((p) => fd.append('photos', p, p.name));
+      setDone(await api.submitShiftDefect(fd));
+    } catch (err) {
+      setError(err.message || 'Failed to send the defect report');
+    } finally { setBusy(false); }
+  }
+
+  if (done) {
+    const v = setup.vehicles.find((x) => String(x.id) === vehicleId);
+    return (
+      <div className="public-report-page">
+        <div className="public-report-card">
+          <CrewBrand />
+          <h1>Defect reported</h1>
+          {done.unsafe ? (
+            <div className="error-banner" style={{ marginTop: 10 }}>
+              Managers have been told the vehicle is <strong>not safe to continue</strong>. Do not drive it. Call the on-call manager now.
+            </div>
+          ) : (
+            <div className="success-banner" style={{ marginTop: 10 }}>Thank you. The defect on {done.vehicleReg} has been sent to managers.</div>
+          )}
+          <p>If you can't carry on working while this is sorted, log the vehicle out of service.</p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <a className="btn btn-primary" href={`/oos?reg=${encodeURIComponent((v?.reg || '').replace(/\s/g, ''))}&defect=${done.id}`} style={{ textDecoration: 'none' }}>Log out of service</a>
+            <button type="button" className="btn btn-ghost" onClick={() => { setDone(null); setCategory(''); setDescription(''); setUnsafe(''); setPhotos([]); }}>Report another defect</button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="public-report-page">
+      <form className="public-report-card" onSubmit={submit}>
+        <CrewBrand />
+        <h1>Vehicle Defect</h1>
+        <div className="page-sub">Report a fault found while out on shift</div>
+        {error && <div className="error-banner" style={{ marginTop: 10 }}>{error}</div>}
+        {!setup ? (
+          <div className="page-loading">Loading…</div>
+        ) : setup.vehicles.length === 0 ? (
+          <div className="warning-banner" style={{ marginTop: 10 }}>No vehicles have been set up yet. Please speak to a manager.</div>
+        ) : (
+          <>
+            <div className="form-grid">
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Vehicle</label>
+                <select value={vehicleId} onChange={(e) => { setVehicleId(e.target.value); setCallSign(''); }} required>
+                  <option value="" disabled>Choose the vehicle</option>
+                  {setup.vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}
+                </select>
+              </div>
+              <div className="form-field">
+                <label>Your name</label>
+                <input value={reportedBy} onChange={(e) => setReportedBy(e.target.value)} placeholder="e.g. A. Smith" required />
+              </div>
+              <div className="form-field">
+                <label>Call sign</label>
+                <input value={callSign} onChange={(e) => setCallSign(e.target.value)} placeholder="e.g. MES01" />
+              </div>
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>What is the defect with?</label>
+                <select value={category} onChange={(e) => setCategory(e.target.value)} required>
+                  <option value="" disabled>Choose one</option>
+                  {setup.defectCategories.map((c) => <option key={c} value={c}>{c}</option>)}
+                </select>
+              </div>
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Describe the fault</label>
+                <textarea rows={4} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="What happened, what you can see or hear, any warning lights" required />
+              </div>
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Is the vehicle safe to continue?</label>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className={'btn ' + (unsafe === 'no' ? 'btn-primary' : 'btn-ghost')} onClick={() => setUnsafe('no')}>Yes, safe for now</button>
+                  <button type="button" className={'btn ' + (unsafe === 'yes' ? 'btn-danger' : 'btn-ghost')} onClick={() => setUnsafe('yes')} style={unsafe === 'yes' ? { background: '#b4231c', color: '#fff' } : undefined}>No — not safe</button>
+                </div>
+                {unsafe === 'yes' && <small style={{ color: '#b4231c' }}>Don't drive it. Call the on-call manager as well as sending this.</small>}
+              </div>
+              <div className="form-field">
+                <label>Mileage <span className="muted">(optional)</span></label>
+                <input type="number" inputMode="numeric" min="0" value={mileage} onChange={(e) => setMileage(e.target.value)} placeholder="e.g. 45210" />
+              </div>
+              <div className="form-field">
+                <label>Where is the vehicle? <span className="muted">(optional)</span></label>
+                <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Luton & Dunstable A&E" />
+              </div>
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Photos <span className="muted">(optional, up to {MAX})</span></label>
+                <input type="file" accept="image/*" multiple onChange={addPhotos} disabled={photos.length >= MAX || processing} />
+                <small className="muted">{processing ? 'Preparing photos…' : 'Photograph the fault only, not people or patients.'}</small>
+                {photos.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                    {photos.map((p, i) => (
+                      <span key={i} className="badge badge-grey" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                        Photo {i + 1}
+                        <button type="button" onClick={() => setPhotos((cur) => cur.filter((_, j) => j !== i))} style={{ border: 0, background: 'none', cursor: 'pointer' }} aria-label="Remove photo">✕</button>
+                      </span>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+            <button type="submit" className="btn btn-primary" disabled={busy || processing} style={{ marginTop: 14, width: '100%' }}>{busy ? 'Sending…' : 'Send defect report'}</button>
+          </>
+        )}
+      </form>
+    </div>
+  );
+}
+
+function PublicOos() {
+  const [setup, setSetup] = useState(null);
+  const [vehicleId, setVehicleId] = useState('');
+  const [mode, setMode] = useState('start');
+  const [crew1, setCrew1] = useState('');
+  const [crew2, setCrew2] = useState('');
+  const [callSign, setCallSign] = useState('');
+  const [reason, setReason] = useState('');
+  const [details, setDetails] = useState('');
+  const [location, setLocation] = useState('');
+  const [startedAt, setStartedAt] = useState(localDateTimeValue(new Date()));
+  const [knowEnd, setKnowEnd] = useState(false);
+  const [endedAt, setEndedAt] = useState(localDateTimeValue(new Date()));
+  const [endedBy, setEndedBy] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(null);
+  const defectId = new URLSearchParams(window.location.search).get('defect') || '';
+
+  function load(keepVehicle) {
+    return api.getVdiSetup().then((s) => {
+      setSetup(s);
+      if (!keepVehicle) setVehicleId(vehicleFromQuery(s.vehicles));
+      if (defectId) setReason((r) => r || 'Vehicle defect or breakdown');
+    }).catch((err) => setError(err.message || 'Could not load the form'));
+  }
+  useEffect(() => { load(false); }, []);
+
+  const vehicle = setup?.vehicles.find((x) => String(x.id) === vehicleId);
+  const openOos = vehicle?.openOos || null;
+  useEffect(() => {
+    setMode(openOos ? 'end' : 'start');
+    if (vehicle) setCallSign(vehicle.callSign || '');
+    setEndedAt(localDateTimeValue(new Date()));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [vehicleId, openOos?.id]);
+
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    setBusy(true);
+    try {
+      const res = mode === 'end'
+        ? await api.submitOos({ action: 'end', vehicleId: Number(vehicleId), oosId: openOos.id, endedBy, endedAt: isoFromLocal(endedAt), details })
+        : await api.submitOos({
+            action: 'start', vehicleId: Number(vehicleId), crew1, crew2, callSign, reason, details, location, defectId,
+            startedAt: isoFromLocal(startedAt), endedAt: knowEnd ? isoFromLocal(endedAt) : null,
+          });
+      setDone({ ...res, mode });
+    } catch (err) {
+      setError(err.message || 'Failed to send');
+    } finally { setBusy(false); }
+  }
+
+  if (done) {
+    return (
+      <div className="public-report-page">
+        <div className="public-report-card">
+          <CrewBrand />
+          {done.mode === 'end' || done.endedAt ? (
+            <>
+              <h1>{done.mode === 'end' ? 'Back in service' : 'Out of service logged'}</h1>
+              <div className="success-banner" style={{ marginTop: 10 }}>
+                {done.vehicleReg} was out of service for <strong>{fmtMins(done.minutes)}</strong> ({fmtDayTime(done.startedAt)} to {fmtDayTime(done.endedAt)}). Managers have been told.
+              </div>
+            </>
+          ) : (
+            <>
+              <h1>Out of service</h1>
+              <div className="warning-banner" style={{ marginTop: 10 }}>
+                {done.vehicleReg} is logged out of service from {fmtDayTime(done.startedAt)}. Managers have been told.
+              </div>
+              <p><strong>When you're back in service</strong>, scan the same QR code again (or reopen this page). It will ask for the time you went back in service.</p>
+            </>
+          )}
+          <button type="button" className="btn btn-primary" onClick={() => { setDone(null); setDetails(''); setReason(''); setKnowEnd(false); setStartedAt(localDateTimeValue(new Date())); load(true); }}>Done</button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="public-report-page">
+      <form className="public-report-card" onSubmit={submit}>
+        <CrewBrand />
+        <h1>Out of Service (OOS)</h1>
+        <div className="page-sub">Log the time your crew can't be operational</div>
+        {error && <div className="error-banner" style={{ marginTop: 10 }}>{error}</div>}
+        {!setup ? (
+          <div className="page-loading">Loading…</div>
+        ) : setup.vehicles.length === 0 ? (
+          <div className="warning-banner" style={{ marginTop: 10 }}>No vehicles have been set up yet. Please speak to a manager.</div>
+        ) : (
+          <>
+            <div className="form-grid">
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Vehicle</label>
+                <select value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} required>
+                  <option value="" disabled>Choose the vehicle</option>
+                  {setup.vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}{v.openOos ? ' (out of service)' : ''}</option>)}
+                </select>
+              </div>
+            </div>
+
+            {openOos && (
+              <div className="warning-banner" style={{ marginTop: 10 }}>
+                Out of service since <strong>{fmtDayTime(openOos.startedAt)}</strong> — {openOos.reason}.
+                <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className={'btn btn-sm ' + (mode === 'end' ? 'btn-primary' : 'btn-ghost')} onClick={() => setMode('end')}>Back in service</button>
+                  <button type="button" className={'btn btn-sm ' + (mode === 'start' ? 'btn-primary' : 'btn-ghost')} onClick={() => { setMode('start'); setKnowEnd(true); }}>Log a different, finished period</button>
+                </div>
+              </div>
+            )}
+
+            {vehicleId && mode === 'end' && openOos && (
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Your name</label>
+                  <input value={endedBy} onChange={(e) => setEndedBy(e.target.value)} placeholder="e.g. A. Smith" required />
+                </div>
+                <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Back in service at</label>
+                  <input type="datetime-local" value={endedAt} onChange={(e) => setEndedAt(e.target.value)} required />
+                </div>
+                <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Anything to add? <span className="muted">(optional)</span></label>
+                  <textarea rows={2} value={details} onChange={(e) => setDetails(e.target.value)} placeholder="e.g. Tyre changed by recovery" />
+                </div>
+              </div>
+            )}
+
+            {vehicleId && mode === 'start' && (
+              <div className="form-grid">
+                <div className="form-field">
+                  <label>Your name</label>
+                  <input value={crew1} onChange={(e) => setCrew1(e.target.value)} placeholder="e.g. A. Smith" required />
+                </div>
+                <div className="form-field">
+                  <label>Crew mate <span className="muted">(optional)</span></label>
+                  <input value={crew2} onChange={(e) => setCrew2(e.target.value)} placeholder="e.g. B. Jones" />
+                </div>
+                <div className="form-field">
+                  <label>Call sign</label>
+                  <input value={callSign} onChange={(e) => setCallSign(e.target.value)} placeholder="e.g. MES01" />
+                </div>
+                <div className="form-field">
+                  <label>Where are you? <span className="muted">(optional)</span></label>
+                  <input value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Luton base" />
+                </div>
+                <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Reason</label>
+                  <select value={reason} onChange={(e) => setReason(e.target.value)} required>
+                    <option value="" disabled>Choose the reason</option>
+                    {setup.oosReasons.map((r) => <option key={r} value={r}>{r}</option>)}
+                  </select>
+                </div>
+                <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Details {reason === 'Other' ? '' : <span className="muted">(optional)</span>}</label>
+                  <textarea rows={3} value={details} onChange={(e) => setDetails(e.target.value)} placeholder="What's happened" required={reason === 'Other'} />
+                </div>
+                <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Out of service from</label>
+                  <input type="datetime-local" value={startedAt} onChange={(e) => setStartedAt(e.target.value)} required />
+                </div>
+                <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                  <label>Back in service at</label>
+                  {knowEnd ? (
+                    <>
+                      <input type="datetime-local" value={endedAt} onChange={(e) => setEndedAt(e.target.value)} required />
+                      <small><a href="#" onClick={(e) => { e.preventDefault(); setKnowEnd(false); }}>Still out of service</a></small>
+                    </>
+                  ) : (
+                    <>
+                      <div style={{ padding: '8px 0' }}>Still out of service</div>
+                      <small><a href="#" onClick={(e) => { e.preventDefault(); setKnowEnd(true); }}>We're already back — enter the finish time</a></small>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {vehicleId && (
+              <button type="submit" className="btn btn-primary" disabled={busy} style={{ marginTop: 14, width: '100%' }}>
+                {busy ? 'Sending…' : mode === 'end' ? 'Back in service' : knowEnd ? 'Log out of service period' : 'Go out of service'}
+              </button>
+            )}
           </>
         )}
       </form>
@@ -11612,6 +12213,8 @@ function AppRoutes() {
       <Route path="/report" element={<PublicReport />} />
       <Route path="/apply" element={<PublicApply />} />
       <Route path="/vdi" element={<PublicVdi />} />
+      <Route path="/defect" element={<PublicDefect />} />
+      <Route path="/oos" element={<PublicOos />} />
       <Route path="/drug-bag" element={<PublicDrugBag />} />
       <Route path="/set-password" element={<SetPassword />} />
       <Route

@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 2 December 2026
+
+- **Vehicle defect and Out of Service (OOS) QR forms (crew, no login).** New personal data: crew names (defect reporter; OOS crew names and who logged back in service), call sign, location and optional **defect photos** (EU bucket, `fleet-defects/`; form tells crews to photograph the fault only, not people or patients; only image files accepted). Names are left out of the alert emails. Covered by: subject access export (`vehicleDefectsReported`, new `vehicleOutOfService`), anonymise (names replaced), retention (crew names removed from finished OOS records and resolved shift defects after the "Vehicle checks" period; the vehicle history is kept), backups, privacy notice. Lawful basis as for vehicle checks (legitimate interests / health and safety of vehicles). No new outside service.
+
 ## Update — 1 December 2026
 
 - **Sign-in monitor (admins, System Health).** Uses the existing `audit_log` sign-in records; wrong passwords for a real account are now recorded against that account (previously only the typed email). Shows failed sign-ins per person, IP addresses and whether a correct password was followed by a wrong two-factor code (likely compromised password). Admins can lock a password (logged `PASSWORD_LOCKED`) and clear down the counter (logged `SECURITY_CLEARED`; no audit rows changed). Supports Art. 32 (detecting compromised credentials) and breach detection; covered by the staff-monitoring DPIA point already listed.
@@ -125,7 +129,7 @@ Remaining clean-up:
 | `incident_audit_log` | actor name + details (incl. reason for opening) | Accountability evidence |
 | `case_notes` / `case_note_entries` | free text, author | Check for patient data |
 | `vehicles` | none (registrations, due dates) | — |
-| `vdi_checks`, `vehicle_defects` | crew member name, defect notes | Low risk; retention setting available |
+| `vdi_checks`, `vehicle_defects`, `vehicle_oos` | crew member names, defect notes and photos, out of service reasons and times | Low risk; retention setting available (names removed) |
 | `drug_bags`, `drug_bag_movements`, `drug_bag_events` | crew names, crew mate, event attended, who signed in/out | Covered by export and anonymise; "Medication records" retention setting |
 | `med_items`, `med_batches`, `med_movements` | name of person making each stock movement | "Medication records" retention setting |
 | `cd_drugs`, `cd_entries` | person making each entry, witness name/role, administered by, patient record reference | Controlled drugs register (added 27 Nov): in subject-access exports; kept ≥ 2 years from last entry; not anonymised (Misuse of Drugs Regulations 2001, legal obligation) |

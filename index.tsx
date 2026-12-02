@@ -123,7 +123,7 @@ async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
     "safety_alerts", "safety_alert_acks", "app_settings", "case_notes", "case_note_entries", "gdpr_log",
-    "vehicles", "vdi_checks", "vehicle_defects", "assets", "asset_issues",
+    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "assets", "asset_issues",
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
@@ -282,7 +282,7 @@ async function runRestoreTest(key: string | null, auth: any) {
 const RESTORE_REPLACE = [
   "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
-  "case_note_entries", "vdi_checks", "vehicle_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
@@ -1186,6 +1186,36 @@ async function ensureSchema() {
       resolution_notes TEXT
     )
   `;
+
+  // Defects reported from the shift defect QR form (2 Dec 2026).
+  await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS source TEXT`;
+  await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS unsafe BOOLEAN NOT NULL DEFAULT FALSE`;
+  await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS reported_call_sign TEXT`;
+  await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS mileage INTEGER`;
+  await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS location TEXT`;
+  await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS photos JSONB NOT NULL DEFAULT '[]'::jsonb`;
+  // Out of service (OOS) periods logged by crews from the OOS QR form.
+  await sql`
+    CREATE TABLE IF NOT EXISTS vehicle_oos (
+      id SERIAL PRIMARY KEY,
+      vehicle_id INTEGER NOT NULL REFERENCES vehicles(id) ON DELETE CASCADE,
+      call_sign TEXT,
+      crew_names TEXT,
+      reason TEXT NOT NULL,
+      details TEXT,
+      location TEXT,
+      started_at TIMESTAMPTZ NOT NULL,
+      ended_at TIMESTAMPTZ,
+      ended_by_name TEXT,
+      defect_id INTEGER REFERENCES vehicle_defects(id) ON DELETE SET NULL,
+      source TEXT NOT NULL DEFAULT 'QR',
+      manager_notes TEXT,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS vehicle_oos_started ON vehicle_oos (started_at DESC)`;
 
   // ---- Medication: drug bags, sign-out / sign-in, history ----
   await sql`
@@ -3797,6 +3827,8 @@ async function renderPrivacyPage() {
 <li><strong>If you submit an incident report:</strong> your name, optionally your email address (so we can send you a reference), the vehicle registration, call sign, crew names, CAD reference, the date, time and place of the incident, your description, and any photos you attach. Near-miss reports can be made anonymously.</li>
 <li><strong>People mentioned in a report</strong> (for example patients, members of the public or colleagues): names and details that the reporter or investigating manager records. Reports about clinical care, safeguarding, medication or injuries may include <strong>information about a person's health</strong>, which is special category data.</li>
 <li><strong>If you complete a vehicle daily check:</strong> your name, the vehicle, its mileage, the check results and any defects you describe.</li>
+<li><strong>If you report a vehicle defect on shift:</strong> your name, the vehicle, call sign, mileage, where the vehicle is, the defect you describe and any photos you attach. Please photograph the fault only, not people or patients.</li>
+<li><strong>If you log a vehicle out of service:</strong> the names of the crew, the vehicle and call sign, where it is, the reason, and the times it went out of service and came back.</li>
 <li><strong>If you are mentioned in a document we receive from an NHS trust's Datix system</strong> (for example an incident report, feedback or a request for information about an incident involving our crews): whatever the trust has included, which may include names and information about a person's health. We store these documents so we can respond and investigate, and only four named senior staff can open them. We also keep the name and work email of our contact at each trust, if they give them to us.</li>
 <li><strong>If you make or witness a controlled drug register entry, or are named in one:</strong> your name, your role, the drug, quantity, date and time, and the patient record reference. We keep this because the Misuse of Drugs Regulations 2001 require a controlled drugs register.</li>
 <li><strong>If a drug bag is signed out to you or returned by you:</strong> your name, the bag number, the seal colour, whether it was for an event (and which event) or frontline work, the vehicle and call sign, when it was signed out and returned, and whether any items were used.</li>
@@ -3826,6 +3858,7 @@ async function renderPrivacyPage() {
 <li>Case notes: ${monthsLabel(r.caseNoteMonths, "in line with our records retention schedule")} after the last entry.</li>
 <li>Staff accounts: until ${monthsLabel(r.inactiveStaffMonths, "a reasonable period")} after the account is closed, then anonymised.</li>
 <li>Vehicle daily checks: ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after the check, unless a defect from it is still open.</li>
+<li>Vehicle defects and out of service records: the record of the fault or the out of service time is kept as vehicle history, but the names of the crew are removed ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after it (once a defect is resolved).</li>
 <li>Controlled drugs register entries: at least 2 years from the last entry in that register section, as the Misuse of Drugs Regulations 2001 require. Register entries can't be changed or anonymised, because the register must stay complete; this is a legal obligation (UK GDPR Article 6(1)(c)).</li>
 <li>Drug bag and medication stock records: ${monthsLabel(r.medMonths, "in line with our records retention schedule (at least 2 years)")} after the bag is returned or the stock movement is made, after which names and notes are removed. Bag numbers, dates and quantities are kept for medicines accountability.</li>
 <li>Documents received from NHS trusts' Datix systems: ${monthsLabel(r.datixMonths, "in line with our records retention schedule (at least 3 years)")} after they are uploaded, then deleted.</li>
@@ -3884,7 +3917,7 @@ const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="
 
   <section data-panel="person">
     <div class="card">
-      <p>Find everything Dynamo holds about one person (including vehicle checks they completed and equipment issued to them, matched by name), for a subject access request (copy of data) or an erasure request (anonymise).</p>
+      <p>Find everything Dynamo holds about one person (including vehicle checks, defect reports and out of service records they're named in, and equipment issued to them, matched by name), for a subject access request (copy of data) or an erasure request (anonymise).</p>
       <label>Staff account (if they have one)</label><select id="userId"><option value="">— not a staff member —</option></select>
       <div class="row">
         <div><label>Email address (e.g. a public reporter)</label><input id="email" type="email"/></div>
@@ -4110,10 +4143,11 @@ $("rPreview").onclick = async () => {
       list("Vehicle checks", p.vdiChecks, (r) => esc(r.vehicleReg) + " — " + esc(new Date(r.createdAt).toLocaleDateString("en-GB"))) +
       list("Drug bag sign-outs (names removed)", p.drugBagMovements, (r) => esc(r.bagNumber) + " — " + esc(new Date(r.signedOutAt).toLocaleDateString("en-GB"))) +
       "<p>Drug bag history entries: " + p.drugBagEventCount + " · Stock movements: " + p.medMovementCount + " (names removed)</p>" +
+      "<p>Shift defects and out of service records: " + (p.fleetNameCount || 0) + " (crew names removed)</p>" +
       list("Datix documents (deleted)", p.datixDocuments, (r) => esc(r.fileName) + " — " + esc(new Date(r.uploadedAt).toLocaleDateString("en-GB"))) +
       list("Job applicants (deleted)", p.applicants || [], (r) => esc(r.name) + " — " + esc(r.stage));
     $("rRunBox").hidden = !(p.incidents.length || p.caseNotes.length || p.staff.length || p.vdiChecks.length ||
-      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.datixDocuments.length || (p.applicants || []).length);
+      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.fleetNameCount || p.datixDocuments.length || (p.applicants || []).length);
   } catch (e) { $("rOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
 };
 $("rRun").onclick = async () => {
@@ -4280,6 +4314,13 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
         WHERE d.reported_by ILIKE ${like} ORDER BY d.reported_at ASC
       `
     : [];
+  const vehicleOutOfService = subject.name
+    ? await sql`
+        SELECT o.id, v.reg AS vehicle_reg, o.call_sign, o.crew_names, o.reason, o.details, o.location, o.started_at, o.ended_at, o.ended_by_name
+        FROM vehicle_oos o JOIN vehicles v ON v.id = o.vehicle_id
+        WHERE o.crew_names ILIKE ${like} OR o.ended_by_name ILIKE ${like} ORDER BY o.started_at ASC
+      `
+    : [];
   // Datix documents: only the details typed into Dynamo can be searched; the
   // files themselves must be checked by hand.
   const datixDocuments = like || subject.user
@@ -4397,6 +4438,7 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     caseNoteEntries,
     vehicleChecks,
     vehicleDefectsReported,
+    vehicleOutOfService,
     equipmentIssued,
     drugBagMovements,
     meetingMentions,
@@ -4487,6 +4529,12 @@ async function anonymiseSubject(
       WHERE reported_by ~* ${rx} RETURNING id
     `;
     summary.vehicleDefectsAnonymised = vd.length;
+    const vo = await sql`
+      UPDATE vehicle_oos SET crew_names = regexp_replace(crew_names, ${rx}, ${label}, 'gi'),
+        ended_by_name = regexp_replace(ended_by_name, ${rx}, ${label}, 'gi')
+      WHERE crew_names ~* ${rx} OR ended_by_name ~* ${rx} RETURNING id
+    `;
+    summary.outOfServiceAnonymised = vo.length;
     const ai = await sql`
       UPDATE asset_issues SET issued_to_name = regexp_replace(issued_to_name, ${rx}, ${label}, 'gi')
       WHERE issued_to_name ~* ${rx} RETURNING id
@@ -4704,7 +4752,18 @@ async function retentionCandidates() {
         ) ORDER BY since
       `
     : [];
-  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, datixDocs, applicants };
+  // Shift defects (once resolved) and out of service records still carrying crew names.
+  const [{ count: fleetNameCount }] = s.vdiMonths
+    ? await sql`
+        SELECT ((SELECT COUNT(*) FROM vehicle_oos
+                 WHERE COALESCE(ended_at, started_at) < now() - make_interval(months => ${s.vdiMonths})
+                   AND ended_at IS NOT NULL AND (crew_names IS NOT NULL OR ended_by_name IS NOT NULL))
+              + (SELECT COUNT(*) FROM vehicle_defects
+                 WHERE vdi_check_id IS NULL AND status = 'RESOLVED' AND reported_by IS NOT NULL
+                   AND reported_at < now() - make_interval(months => ${s.vdiMonths})))::int AS count
+      `
+    : [{ count: 0 }];
+  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, datixDocs, applicants, fleetNameCount };
 }
 
 async function runRetention(auth: any) {
@@ -4805,6 +4864,20 @@ async function runRetention(auth: any) {
       console.log(`Retention: failed to delete Datix document ${d.id}: ${err}`);
     }
   }
+  let fleetNamesRemoved = 0;
+  if (settings.vdiMonths) {
+    const a = await sql`
+      UPDATE vehicle_oos SET crew_names = NULL, ended_by_name = NULL
+      WHERE ended_at IS NOT NULL AND ended_at < now() - make_interval(months => ${settings.vdiMonths})
+        AND (crew_names IS NOT NULL OR ended_by_name IS NOT NULL) RETURNING id
+    `;
+    const b = await sql`
+      UPDATE vehicle_defects SET reported_by = NULL
+      WHERE vdi_check_id IS NULL AND status = 'RESOLVED' AND reported_by IS NOT NULL
+        AND reported_at < now() - make_interval(months => ${settings.vdiMonths}) RETURNING id
+    `;
+    fleetNamesRemoved = a.length + b.length;
+  }
   let applicantsDeleted = 0;
   for (const a of applicants as any[]) {
     try { await deleteCandidate(a.id); applicantsDeleted++; } catch (err) { console.log(`Retention: failed to delete applicant ${a.id}: ${err}`); }
@@ -4818,6 +4891,7 @@ async function runRetention(auth: any) {
     caseNotesDeleted: caseNotes.length,
     leaverAccountsAnonymised: staff.length,
     vehicleChecksDeleted: vdiChecks.length,
+    defectAndOutOfServiceNamesRemoved: fleetNamesRemoved,
     drugBagSignOutsAnonymised: drugBagMovements.length,
     drugBagHistoryAnonymised: drugBagEventsAnonymised,
     stockMovementsAnonymised: medMovementsAnonymised,
@@ -4996,6 +5070,7 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
       drugBagMovements: (c.drugBagMovements as any[]).map((r) => ({ id: r.id, bagNumber: r.bag_number, signedOutAt: r.signed_out_at })),
       drugBagEventCount: c.drugBagEventCount,
       medMovementCount: c.medMovementCount,
+      fleetNameCount: c.fleetNameCount,
       datixDocuments: (c.datixDocs as any[]).map((r) => ({ id: r.id, fileName: r.file_name, uploadedAt: r.uploaded_at })),
       applicants: (c.applicants as any[]).map((r) => ({ id: r.id, name: r.full_name, stage: r.stage, since: r.since })),
     });
@@ -5150,7 +5225,138 @@ function serializeDefect(row: any) {
     resolvedAt: row.resolved_at,
     resolvedByName: row.resolved_by_name,
     resolutionNotes: row.resolution_notes,
+    source: row.source || (row.vdi_check_id ? "VDI" : "MANAGER"),
+    unsafe: !!row.unsafe,
+    reportedCallSign: row.reported_call_sign ?? null,
+    mileage: row.mileage ?? null,
+    location: row.location ?? null,
+    photoCount: Array.isArray(row.photos) ? row.photos.length : 0,
   };
+}
+
+// ---- Shift defect and Out of Service (OOS) QR forms (2 Dec 2026) ----
+const DEFECT_CATEGORIES = [
+  "Tyres or wheels", "Lights or indicators", "Blue lights or sirens", "Brakes", "Engine or warning lights",
+  "Windscreen, wipers or mirrors", "Bodywork, doors or locks", "Stretcher, ramp or tail-lift", "Oxygen or suction",
+  "Defibrillator or monitor", "Heating, air con or electrics", "Radio, phone or sat nav", "Fuel or fuel card", "Other",
+];
+const OOS_REASONS = [
+  "Vehicle defect or breakdown", "Road traffic collision", "Restocking or drug bags", "Cleaning or decontamination",
+  "Equipment failure", "Crew welfare or rest break", "Crew injury or illness", "Staffing", "Fuel", "Other",
+];
+const DEFECT_MAX_PHOTOS = 4;
+const OOS_MAX_HOURS = 72;
+
+function serializeOos(row: any) {
+  const start = new Date(row.started_at).getTime();
+  const end = row.ended_at ? new Date(row.ended_at).getTime() : null;
+  return {
+    id: row.id,
+    vehicleId: row.vehicle_id,
+    vehicleReg: row.vehicle_reg,
+    vehicleCallSign: row.vehicle_call_sign,
+    callSign: row.call_sign,
+    crewNames: row.crew_names,
+    reason: row.reason,
+    details: row.details,
+    location: row.location,
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    endedByName: row.ended_by_name,
+    defectId: row.defect_id,
+    source: row.source,
+    managerNotes: row.manager_notes,
+    updatedByName: row.updated_by_name ?? null,
+    minutes: Math.max(0, Math.round(((end ?? Date.now()) - start) / 60000)),
+    open: !row.ended_at,
+  };
+}
+
+async function getOos(id: number) {
+  const [row] = await sql`
+    SELECT o.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign, u.name AS updated_by_name
+    FROM vehicle_oos o JOIN vehicles v ON v.id = o.vehicle_id LEFT JOIN users u ON u.id = o.updated_by
+    WHERE o.id = ${id}
+  `;
+  return row ? serializeOos(row) : null;
+}
+
+// Recognises common photo formats from the file's first bytes.
+function sniffImageType(b: Uint8Array): string | null {
+  if (b.length < 12) return null;
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "image/jpeg";
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return "image/png";
+  if (b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return "image/gif";
+  const ascii = (from: number, to: number) => String.fromCharCode(...b.slice(from, to));
+  if (ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP") return "image/webp";
+  if (ascii(4, 8) === "ftyp" && /^(heic|heix|hevc|mif1|msf1)/.test(ascii(8, 12))) return "image/heic";
+  return null;
+}
+// Accepts an ISO date-time from the browser (the crew's local time converted).
+function cleanDateTime(v: any): Date | null {
+  const s = String(v ?? "").trim();
+  if (!s) return null;
+  const d = new Date(s);
+  return Number.isFinite(d.getTime()) ? d : null;
+}
+function fmtUk(d: any): string {
+  return new Date(d).toLocaleString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+function fmtMinutes(m: number): string {
+  const h = Math.floor(m / 60), mm = m % 60;
+  return h ? `${h}h ${String(mm).padStart(2, "0")}m` : `${mm}m`;
+}
+// Checks a crew-entered OOS period. Returns an error message or null.
+function oosTimesError(start: Date | null, end: Date | null): string | null {
+  if (!start) return "Please enter the time you went out of service.";
+  const now = Date.now();
+  if (start.getTime() > now + 10 * 60000) return "The out of service time can't be in the future.";
+  if (start.getTime() < now - 14 * 86400000) return "That start time is more than 14 days ago. Please ask a manager to add it in Dynamo.";
+  if (end) {
+    if (end.getTime() > now + 10 * 60000) return "The back in service time can't be in the future.";
+    if (end.getTime() <= start.getTime()) return "The back in service time must be after the out of service time.";
+    if (end.getTime() - start.getTime() > OOS_MAX_HOURS * 3600000) return `That's more than ${OOS_MAX_HOURS} hours. Please check the dates, or ask a manager to record it.`;
+  }
+  return null;
+}
+
+async function notifyShiftDefect(v: any, d: { category: string; description: string; unsafe: boolean; callSign: string | null; location: string | null; photos: number }) {
+  const emails = await getMgrAndAdminEmails();
+  const label = (d.callSign || v.call_sign) ? `${v.reg} (${d.callSign || v.call_sign})` : v.reg;
+  const urgent = d.unsafe ? "URGENT: " : "";
+  const lines = [
+    `${d.category}: ${d.description}`,
+    d.unsafe ? "The crew say the vehicle is NOT safe to continue." : "The crew say the vehicle is safe to continue for now.",
+    d.location ? `Location: ${d.location}` : "",
+    d.photos ? `${d.photos} photo${d.photos === 1 ? "" : "s"} attached in Dynamo.` : "",
+  ].filter(Boolean);
+  await sendAlertEmail(
+    emails,
+    `${urgent}Vehicle defect reported on shift — ${label}`,
+    `A crew has reported a defect on ${label}:\n\n${lines.join("\n")}\n\nPlease review it under Fleet Management → Defects in Dynamo.`,
+    `<p>A crew has reported a defect on <strong>${escapeHtml(label)}</strong>:</p>` +
+      `<ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>` +
+      `<p>Please review it under Fleet Management → Defects in Dynamo.</p>`
+  );
+}
+
+async function notifyOos(o: any, kind: "START" | "END") {
+  const emails = await getMgrAndAdminEmails();
+  const cs = o.callSign || o.vehicleCallSign;
+  const label = cs ? `${cs} (${o.vehicleReg})` : o.vehicleReg;
+  // Crew names are deliberately left out of the email.
+  const lines = kind === "START"
+    ? [`Reason: ${o.reason}`, o.details ? `Details: ${o.details}` : "", `Out of service from ${fmtUk(o.startedAt)}`, o.endedAt ? `Back in service ${fmtUk(o.endedAt)} (${fmtMinutes(o.minutes)})` : "Still out of service.", o.location ? `Location: ${o.location}` : ""]
+    : [`Back in service ${fmtUk(o.endedAt)}`, `Out of service for ${fmtMinutes(o.minutes)} (${o.reason})`];
+  const subject = kind === "START"
+    ? (o.endedAt ? `Out of service logged — ${label}` : `Out of service — ${label}`)
+    : `Back in service — ${label}`;
+  await sendAlertEmail(
+    emails, subject,
+    `${subject}\n\n${lines.filter(Boolean).join("\n")}\n\nSee Fleet Management → Out of service in Dynamo.`,
+    `<p><strong>${escapeHtml(subject)}</strong></p><ul>${lines.filter(Boolean).map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul>` +
+      `<p>See Fleet Management → Out of service in Dynamo.</p>`
+  );
 }
 
 async function listVehicles(includeArchived: boolean) {
@@ -7097,6 +7303,24 @@ const DRUG_BAG_QR_PAGE = FLEET_QR_PAGE
   .replace('tag("VEHICLE DAILY CHECK", "Any vehicle", "Choose the vehicle on the form", d.generalSvg, " general")', 'tag("DRUG BAG SIGN OUT / IN", "Any bag", "Choose the bag on the form", d.generalSvg, " general")')
   .replace("No vehicles yet — add them in Fleet Management to get a code for each one.", "No drug bags yet — add them in Drug Bag Sign In / Sign Out to get a code for each one.");
 
+// Print pages for the shift defect and Out of Service QR codes: the vehicle
+// check print page with different wording, reading /api/fleet/qr?kind=…
+function fleetFormQrPage(kind: "defect" | "oos") {
+  const t = kind === "defect"
+    ? { title: "Vehicle defect QR codes", head: "VEHICLE DEFECT", how: "Fault on shift? Scan to report · no login" }
+    : { title: "Out of service QR codes", head: "OUT OF SERVICE (OOS)", how: "Scan to log out of service / back in service · no login" };
+  return FLEET_QR_PAGE
+    .replace("<title>Vehicle check QR codes</title>", `<title>${t.title}</title>`)
+    .replace("<h1>Vehicle check QR codes</h1>", `<h1>${t.title}</h1>`)
+    .replace('fetch("/api/fleet/qr"', `fetch("/api/fleet/qr?kind=${kind}"`)
+    .replace("Scan before every shift · no login", t.how)
+    .replace('tag("VEHICLE DAILY CHECK", v.reg,', `tag("${t.head}", v.reg,`)
+    .replace('tag("VEHICLE DAILY CHECK", "Any vehicle",', `tag("${t.head}", "Any vehicle",`)
+    .replace("#b4231c; color: #fff; font-weight: 700", kind === "defect" ? "#c2410c; color: #fff; font-weight: 700" : "#1d4ed8; color: #fff; font-weight: 700");
+}
+const DEFECT_QR_PAGE = fleetFormQrPage("defect");
+const OOS_QR_PAGE = fleetFormQrPage("oos");
+
 async function handleMedicationRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
   if (!path.startsWith("/api/medication")) return null;
   const auth = await getAuth(req);
@@ -7565,6 +7789,15 @@ async function buildMeetingSnapshot(type: string) {
   const fleetDue = vehicles.flatMap((v) => dueKeys.filter(([k]) => v[k] === "OVERDUE" || v[k] === "DUE_SOON")
     .map(([k, l]) => `${v.reg}: ${l} ${v[k] === "OVERDUE" ? "overdue" : "due within 30 days"}`));
   const openDefects = vehicles.reduce((n, v) => n + v.openDefects, 0);
+  const oosRows = await sql`
+    SELECT o.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign FROM vehicle_oos o JOIN vehicles v ON v.id = o.vehicle_id
+    WHERE o.ended_at IS NULL OR o.ended_at >= to_timestamp(${since / 1000}) ORDER BY o.started_at
+  `;
+  const oos = (oosRows as any[]).map(serializeOos).map((o) => ({
+    vehicle: (o.callSign || o.vehicleCallSign) ? `${o.callSign || o.vehicleCallSign} (${o.vehicleReg})` : o.vehicleReg,
+    reason: o.reason, open: o.open, minutes: o.minutes, startedAt: o.startedAt,
+  }));
+  const [{ n: unsafeDefects }] = await sql`SELECT COUNT(*)::int AS n FROM vehicle_defects WHERE status = 'OPEN' AND unsafe = TRUE`;
 
   const bags = ((await listDrugBags(false)) as any[]).map(serializeDrugBag);
   const bagsOut = bags.filter((b) => b.current).map((b) => ({
@@ -7599,7 +7832,7 @@ async function buildMeetingSnapshot(type: string) {
       overdue: (overdueActions as any[]).map((a) => ({ ref: a.ref, description: a.description, owner: a.owner, dueDate: toDateStr(a.due_date) })),
       completed: Number(actionsDone),
     },
-    fleet: { vehicles: vehicles.length, offRoad, openDefects, notChecked, due: fleetDue },
+    fleet: { vehicles: vehicles.length, offRoad, openDefects, notChecked, due: fleetDue, oos, unsafeDefects },
     medication: {
       bagsOut, bagsRestock, bagsExpired, lowStock,
       expiredBatches: store.expiredBatches, expiringSoonBatches: store.expiringSoonBatches,
@@ -8541,10 +8774,136 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
     const rows = await sql`
       SELECT id, reg, call_sign FROM vehicles WHERE active = TRUE ORDER BY call_sign NULLS LAST, reg
     `;
+    const open = await sql`SELECT id, vehicle_id, reason, started_at, call_sign FROM vehicle_oos WHERE ended_at IS NULL`;
+    const openBy = new Map((open as any[]).map((o) => [o.vehicle_id, { id: o.id, reason: o.reason, startedAt: o.started_at, callSign: o.call_sign }]));
     return json({
-      vehicles: (rows as any[]).map((r) => ({ id: r.id, reg: r.reg, callSign: r.call_sign })),
+      vehicles: (rows as any[]).map((r) => ({ id: r.id, reg: r.reg, callSign: r.call_sign, openOos: openBy.get(r.id) || null })),
       checklist: VDI_CHECKLIST,
+      defectCategories: DEFECT_CATEGORIES,
+      oosReasons: OOS_REASONS,
     });
+  }
+
+  // ---- Public (no login): defect found on shift ----
+  if (path === "/api/public/vdi/defect" && method === "POST") {
+    const key = `public-vdi:${ip}`;
+    if (recentAttempts(key, PUBLIC_VDI_WINDOW_MS).length >= PUBLIC_VDI_MAX_PER_IP) {
+      return json({ error: "Too many forms submitted from this connection. Please try again later." }, 429);
+    }
+    recordAttempt(key);
+    let form: FormData;
+    try { form = await req.formData(); } catch { return json({ error: "Could not read the form. Please try again." }, 400); }
+    const field = (k: string) => { const v = form.get(k); return typeof v === "string" ? v : ""; };
+    const vehicleId = Number(field("vehicleId"));
+    const reportedBy = cleanText(field("reportedBy"), 120);
+    const category = DEFECT_CATEGORIES.includes(field("category")) ? field("category") : null;
+    const description = cleanText(field("description"), 2000);
+    const unsafeVal = field("unsafe");
+    if (!Number.isInteger(vehicleId) || !reportedBy) return json({ error: "Please choose the vehicle and enter your name." }, 400);
+    if (!category) return json({ error: "Please choose what the defect is with." }, 400);
+    if (!description) return json({ error: "Please describe the defect." }, 400);
+    if (unsafeVal !== "yes" && unsafeVal !== "no") return json({ error: "Please say whether the vehicle is safe to continue." }, 400);
+    const [vehicle] = await sql`SELECT id, reg, call_sign FROM vehicles WHERE id = ${vehicleId} AND active = TRUE`;
+    if (!vehicle) return json({ error: "That vehicle isn't available — please choose another." }, 400);
+    const mileageRaw = field("mileage").trim();
+    const mileage = mileageRaw === "" ? null : Math.round(Number(mileageRaw));
+    if (mileage !== null && (!Number.isFinite(mileage) || mileage < 0 || mileage > 2000000)) {
+      return json({ error: "Mileage doesn't look right — please check it." }, 400);
+    }
+    const files = form.getAll("photos").filter((v): v is File => typeof v !== "string" && v.size > 0);
+    if (files.length > DEFECT_MAX_PHOTOS) return json({ error: `Up to ${DEFECT_MAX_PHOTOS} photos are allowed.` }, 400);
+    const photoBufs: { buf: Uint8Array; type: string; name: string }[] = [];
+    for (const f of files) {
+      if (f.size > 20 * 1024 * 1024) return json({ error: `"${f.name}" is too large (20MB max per photo).` }, 400);
+      const buf = new Uint8Array(await f.arrayBuffer());
+      const type = sniffImageType(buf);
+      if (!type) return json({ error: `"${f.name}" isn't a photo. Please attach pictures only.` }, 400);
+      photoBufs.push({ buf, type, name: f.name });
+    }
+    const unsafe = unsafeVal === "yes";
+    const callSign = cleanText(field("callSign"), 40);
+    const location = cleanText(field("location"), 200);
+    const [row] = await sql`
+      INSERT INTO vehicle_defects (vehicle_id, item, description, reported_by, source, unsafe, reported_call_sign, mileage, location)
+      VALUES (${vehicleId}, ${category}, ${description}, ${reportedBy}, 'SHIFT', ${unsafe}, ${callSign}, ${mileage}, ${location})
+      RETURNING id, reported_at
+    `;
+    const photos: any[] = [];
+    for (const [i, p] of photoBufs.entries()) {
+      const ext = p.type === "image/png" ? "png" : p.type === "image/webp" ? "webp" : p.type === "image/gif" ? "gif" : p.type === "image/heic" ? "heic" : "jpg";
+      const fileKey = `fleet-defects/${row.id}/${Date.now()}-${i + 1}.${ext}`;
+      await s3.file(fileKey).write(p.buf, { type: p.type });
+      photos.push({ key: fileKey, name: sanitizeFileName(p.name), type: p.type, size: p.buf.length });
+    }
+    if (photos.length) await sql`UPDATE vehicle_defects SET photos = ${JSON.stringify(photos)}::text::jsonb WHERE id = ${row.id}`;
+    notifyShiftDefect(vehicle, { category, description, unsafe, callSign, location, photos: photos.length }).catch((err) =>
+      console.log(`Shift defect notify failed for vehicle ${vehicleId}: ${err}`)
+    );
+    return json({ id: row.id, vehicleReg: vehicle.reg, unsafe, reportedAt: row.reported_at }, 201);
+  }
+
+  // ---- Public (no login): Out of Service (OOS) periods ----
+  if (path === "/api/public/vdi/oos" && method === "POST") {
+    const key = `public-vdi:${ip}`;
+    if (recentAttempts(key, PUBLIC_VDI_WINDOW_MS).length >= PUBLIC_VDI_MAX_PER_IP) {
+      return json({ error: "Too many forms submitted from this connection. Please try again later." }, 429);
+    }
+    recordAttempt(key);
+    const body = await req.json().catch(() => ({}));
+    const vehicleId = Number(body.vehicleId);
+    const [vehicle] = Number.isInteger(vehicleId) ? await sql`SELECT id, reg, call_sign FROM vehicles WHERE id = ${vehicleId} AND active = TRUE` : [];
+    if (!vehicle) return json({ error: "Please choose the vehicle." }, 400);
+    const [openRow] = await sql`SELECT id, started_at FROM vehicle_oos WHERE vehicle_id = ${vehicleId} AND ended_at IS NULL ORDER BY started_at DESC LIMIT 1`;
+
+    if (body.action === "end") {
+      if (!openRow || Number(body.oosId) !== openRow.id) return json({ error: "This vehicle isn't showing as out of service any more. Please refresh the page." }, 400);
+      const endedBy = cleanText(body.endedBy, 120);
+      if (!endedBy) return json({ error: "Please enter your name." }, 400);
+      const end = cleanDateTime(body.endedAt);
+      if (!end) return json({ error: "Please enter the time you went back in service." }, 400);
+      const err = oosTimesError(new Date(openRow.started_at), end);
+      if (err) return json({ error: err }, 400);
+      const extra = cleanText(body.details, 1000);
+      const [cur] = await sql`SELECT details FROM vehicle_oos WHERE id = ${openRow.id}`;
+      const details = extra ? [cur.details, `Back in service: ${extra}`].filter(Boolean).join("\n").slice(0, 3000) : cur.details;
+      await sql`
+        UPDATE vehicle_oos SET ended_at = ${end}, ended_by_name = ${endedBy}, details = ${details}, updated_at = now()
+        WHERE id = ${openRow.id}
+      `;
+      const o = await getOos(openRow.id);
+      notifyOos(o, "END").catch((e) => console.log(`OOS notify failed: ${e}`));
+      return json(o);
+    }
+
+    const crew1 = cleanText(body.crew1, 120);
+    const crew2 = cleanText(body.crew2, 120);
+    if (!crew1) return json({ error: "Please enter your name." }, 400);
+    const reason = OOS_REASONS.includes(body.reason) ? body.reason : null;
+    if (!reason) return json({ error: "Please choose the reason." }, 400);
+    const details = cleanText(body.details, 2000);
+    if (reason === "Other" && !details) return json({ error: "Please say what the reason is." }, 400);
+    const start = cleanDateTime(body.startedAt);
+    const end = cleanDateTime(body.endedAt);
+    const err = oosTimesError(start, end);
+    if (err) return json({ error: err }, 400);
+    if (openRow && !end) {
+      return json({ error: `This vehicle is already out of service since ${fmtUk(openRow.started_at)}. Use "Back in service" to close that first.` }, 400);
+    }
+    let defectId: number | null = Number(body.defectId) || null;
+    if (defectId) {
+      const [d] = await sql`SELECT id FROM vehicle_defects WHERE id = ${defectId} AND vehicle_id = ${vehicleId}`;
+      if (!d) defectId = null;
+    }
+    const crewNames = [crew1, crew2].filter(Boolean).join(", ");
+    const [row] = await sql`
+      INSERT INTO vehicle_oos (vehicle_id, call_sign, crew_names, reason, details, location, started_at, ended_at, ended_by_name, defect_id, source)
+      VALUES (${vehicleId}, ${cleanText(body.callSign, 40)}, ${crewNames}, ${reason}, ${details}, ${cleanText(body.location, 200)},
+        ${start}, ${end}, ${end ? crew1 : null}, ${defectId}, 'QR')
+      RETURNING id
+    `;
+    const o = await getOos(row.id);
+    notifyOos(o, "START").catch((e) => console.log(`OOS notify failed: ${e}`));
+    return json(o, 201);
   }
 
   if (path === "/api/public/vdi" && method === "POST") {
@@ -8609,14 +8968,16 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
   if (path === "/api/fleet/qr" && method === "GET") {
     const origin = publicOrigin(req);
     const qr = (text: string) => QRCode.toString(text, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
-    const generalUrl = `${origin}/vdi`;
+    const kind = url.searchParams.get("kind");
+    const form = kind === "defect" ? "defect" : kind === "oos" ? "oos" : "vdi";
+    const generalUrl = `${origin}/${form}`;
     const vehicles = ((await listVehicles(false)) as any[]).map(serializeVehicle);
     return json({
       generalUrl,
       generalSvg: await qr(generalUrl),
       vehicles: await Promise.all(
         vehicles.map(async (v) => {
-          const vUrl = `${origin}/vdi?reg=${encodeURIComponent(v.reg.replace(/\s+/g, ""))}`;
+          const vUrl = `${origin}/${form}?reg=${encodeURIComponent(v.reg.replace(/\s+/g, ""))}`;
           return { id: v.id, reg: v.reg, callSign: v.callSign, vehicleType: v.vehicleType, url: vUrl, svg: await qr(vUrl) };
         })
       ),
@@ -8630,7 +8991,17 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
     const [{ count: checksToday }] = await sql`
       SELECT COUNT(*) AS count FROM vdi_checks WHERE created_at >= ${today}::date
     `;
+    const [oos] = await sql`
+      SELECT COUNT(*) FILTER (WHERE ended_at IS NULL)::int AS open,
+        COALESCE(SUM(EXTRACT(EPOCH FROM (LEAST(COALESCE(ended_at, now()), now()) - GREATEST(started_at, now() - interval '30 days'))) / 60)
+          FILTER (WHERE COALESCE(ended_at, now()) > now() - interval '30 days'), 0)::int AS minutes30
+      FROM vehicle_oos
+    `;
+    const [{ n: unsafeOpen }] = await sql`SELECT COUNT(*)::int AS n FROM vehicle_defects WHERE status = 'OPEN' AND unsafe = TRUE`;
     return json({
+      oosOpen: oos.open,
+      oosMinutes30: oos.minutes30,
+      unsafeDefects: unsafeOpen,
       vehicles: vehicles.length,
       available: vehicles.filter((v) => v.status === "AVAILABLE").length,
       offRoad: vehicles.filter((v) => v.status !== "AVAILABLE").length,
@@ -8722,14 +9093,97 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
     const [v] = await sql`SELECT id FROM vehicles WHERE id = ${vehicleId}`;
     if (!v) return json({ error: "Vehicle not found" }, 404);
     const [row] = await sql`
-      INSERT INTO vehicle_defects (vehicle_id, item, description, reported_by)
-      VALUES (${vehicleId}, ${item}, ${description}, ${auth.name}) RETURNING id
+      INSERT INTO vehicle_defects (vehicle_id, item, description, reported_by, source)
+      VALUES (${vehicleId}, ${item}, ${description}, ${auth.name}, 'MANAGER') RETURNING id
     `;
     const [full] = await sql`
       SELECT d.*, v.reg AS vehicle_reg, v.call_sign, NULL AS resolved_by_name FROM vehicle_defects d
       JOIN vehicles v ON v.id = d.vehicle_id WHERE d.id = ${row.id}
     `;
     return json(serializeDefect(full), 201);
+  }
+
+  const photoMatch = path.match(/^\/api\/fleet\/defects\/(\d+)\/photos\/(\d+)$/);
+  if (photoMatch && method === "GET") {
+    const [d] = await sql`SELECT photos FROM vehicle_defects WHERE id = ${Number(photoMatch[1])}`;
+    const p = d && Array.isArray(d.photos) ? d.photos[Number(photoMatch[2])] : null;
+    if (!p) return json({ error: "Photo not found" }, 404);
+    return json({ url: await storagePresign(p.key), fileName: p.name });
+  }
+
+  // ---- Out of service periods ----
+  if (path === "/api/fleet/oos" && method === "GET") {
+    const from = cleanDate(url.searchParams.get("from"));
+    const to = cleanDate(url.searchParams.get("to"));
+    const vid = Number(url.searchParams.get("vehicleId")) || null;
+    const rows = await sql`
+      SELECT o.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign, u.name AS updated_by_name
+      FROM vehicle_oos o JOIN vehicles v ON v.id = o.vehicle_id LEFT JOIN users u ON u.id = o.updated_by
+      WHERE (${vid}::int IS NULL OR o.vehicle_id = ${vid})
+        AND (${from}::date IS NULL OR COALESCE(o.ended_at, now()) >= ${from}::date)
+        AND (${to}::date IS NULL OR o.started_at < ${to}::date + 1)
+      ORDER BY (o.ended_at IS NULL) DESC, o.started_at DESC LIMIT 1000
+    `;
+    return json((rows as any[]).map(serializeOos));
+  }
+
+  if (path === "/api/fleet/oos" && method === "POST") {
+    const body = await req.json().catch(() => ({}));
+    const vehicleId = Number(body.vehicleId);
+    const [v] = Number.isInteger(vehicleId) ? await sql`SELECT id FROM vehicles WHERE id = ${vehicleId}` : [];
+    if (!v) return json({ error: "Please choose the vehicle." }, 400);
+    const reason = OOS_REASONS.includes(body.reason) ? body.reason : null;
+    if (!reason) return json({ error: "Please choose the reason." }, 400);
+    const start = cleanDateTime(body.startedAt);
+    const end = cleanDateTime(body.endedAt);
+    if (!start) return json({ error: "Please enter the start time." }, 400);
+    if (end && end.getTime() <= start.getTime()) return json({ error: "The finish time must be after the start time." }, 400);
+    if (!end) {
+      const [o] = await sql`SELECT id FROM vehicle_oos WHERE vehicle_id = ${vehicleId} AND ended_at IS NULL`;
+      if (o) return json({ error: "This vehicle already has an open out of service period. Finish that one first." }, 400);
+    }
+    const [row] = await sql`
+      INSERT INTO vehicle_oos (vehicle_id, call_sign, crew_names, reason, details, location, started_at, ended_at, source, manager_notes, updated_by)
+      VALUES (${vehicleId}, ${cleanText(body.callSign, 40)}, ${cleanText(body.crewNames, 250)}, ${reason}, ${cleanText(body.details, 2000)},
+        ${cleanText(body.location, 200)}, ${start}, ${end}, 'MANAGER', ${cleanText(body.managerNotes, 2000)}, ${auth.sub})
+      RETURNING id
+    `;
+    return json(await getOos(row.id), 201);
+  }
+
+  const oosMatch = path.match(/^\/api\/fleet\/oos\/(\d+)$/);
+  if (oosMatch && method === "PUT") {
+    const id = Number(oosMatch[1]);
+    const cur = await getOos(id);
+    if (!cur) return json({ error: "Not found" }, 404);
+    const body = await req.json().catch(() => ({}));
+    const reason = body.reason === undefined ? cur.reason : OOS_REASONS.includes(body.reason) ? body.reason : null;
+    if (!reason) return json({ error: "Please choose the reason." }, 400);
+    const start = body.startedAt === undefined ? new Date(cur.startedAt) : cleanDateTime(body.startedAt);
+    const end = body.endedAt === undefined ? (cur.endedAt ? new Date(cur.endedAt) : null) : cleanDateTime(body.endedAt);
+    if (!start) return json({ error: "Please enter the start time." }, 400);
+    if (end && end.getTime() <= start.getTime()) return json({ error: "The finish time must be after the start time." }, 400);
+    if (!end && cur.endedAt) {
+      const [o] = await sql`SELECT id FROM vehicle_oos WHERE vehicle_id = ${cur.vehicleId} AND ended_at IS NULL AND id <> ${id}`;
+      if (o) return json({ error: "This vehicle already has another open out of service period." }, 400);
+    }
+    const keep = (k: string, max: number, curVal: any) => (body[k] === undefined ? curVal : cleanText(body[k], max));
+    await sql`
+      UPDATE vehicle_oos SET reason = ${reason}, started_at = ${start}, ended_at = ${end},
+        ended_by_name = ${end ? (cur.endedByName || auth.name) : null},
+        call_sign = ${keep("callSign", 40, cur.callSign)}, crew_names = ${keep("crewNames", 250, cur.crewNames)},
+        details = ${keep("details", 2000, cur.details)}, location = ${keep("location", 200, cur.location)},
+        manager_notes = ${keep("managerNotes", 2000, cur.managerNotes)},
+        updated_by = ${auth.sub}, updated_at = now()
+      WHERE id = ${id}
+    `;
+    return json(await getOos(id));
+  }
+  if (oosMatch && method === "DELETE") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can delete an out of service record." }, 403);
+    const [row] = await sql`DELETE FROM vehicle_oos WHERE id = ${Number(oosMatch[1])} RETURNING id`;
+    if (!row) return json({ error: "Not found" }, 404);
+    return json({ ok: true });
   }
 
   const defectIdMatch = path.match(/^\/api\/fleet\/defects\/(\d+)$/);
@@ -8867,6 +9321,11 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     }
     if (path === "/medication/qr" && method === "GET") {
       return new Response(DRUG_BAG_QR_PAGE, {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    if ((path === "/fleet/qr/defect" || path === "/fleet/qr/oos") && method === "GET") {
+      return new Response(path.endsWith("defect") ? DEFECT_QR_PAGE : OOS_QR_PAGE, {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     }
