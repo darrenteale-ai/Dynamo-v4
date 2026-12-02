@@ -7949,7 +7949,9 @@ function VehicleModal({ vehicle, onClose, onSaved }) {
     taxDue: vehicle?.taxDue || '',
     notes: vehicle?.notes || '',
     active: vehicle ? vehicle.active : true,
+    mileage: vehicle?.lastMileage != null ? String(vehicle.lastMileage) : '',
   });
+  const startMileage = vehicle?.lastMileage != null ? String(vehicle.lastMileage) : '';
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -7962,6 +7964,8 @@ function VehicleModal({ vehicle, onClose, onSaved }) {
     setBusy(true);
     try {
       const data = { ...form, ...(overrides || {}) };
+      // Only send mileage when it was typed or changed, so a later daily check isn't overwritten.
+      if (String(data.mileage).trim() === startMileage) delete data.mileage;
       if (vehicle) await api.updateVehicle(vehicle.id, data);
       else await api.createVehicle(data);
       onSaved();
@@ -8005,7 +8009,16 @@ function VehicleModal({ vehicle, onClose, onSaved }) {
               {Object.entries(VEHICLE_STATUS_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
             </select>
           </div>
-          <div className="form-field" />
+          <div className="form-field">
+            <label>Mileage</label>
+            <input type="number" inputMode="numeric" min="0" step="1" value={form.mileage} onChange={set('mileage')} placeholder="e.g. 45210" />
+            {vehicle?.lastMileage != null && (
+              <small className="muted">
+                Last recorded {new Date(vehicle.lastMileageAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}
+                {vehicle.lastMileageSource === 'CHECK' ? ' from a daily check' : vehicle.lastMileageBy ? ` by ${vehicle.lastMileageBy}` : ''}
+              </small>
+            )}
+          </div>
           <div className="form-field">
             <label>MOT due</label>
             <input type="date" value={form.motDue} onChange={set('motDue')} />
@@ -11171,7 +11184,7 @@ function FleetManagement() {
                         {v.lastMileage != null ? (
                           <>
                             <div style={{ fontWeight: 600 }}>{Number(v.lastMileage).toLocaleString('en-GB')} miles</div>
-                            <div className="muted" style={{ fontSize: 12 }}>as of {new Date(v.lastMileageAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}</div>
+                            <div className="muted" style={{ fontSize: 12 }}>as of {new Date(v.lastMileageAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })}{v.lastMileageSource === 'MANAGER' ? ' (entered)' : ''}</div>
                           </>
                         ) : <span className="muted">Not recorded</span>}
                       </td>

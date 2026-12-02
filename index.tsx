@@ -1188,6 +1188,10 @@ async function ensureSchema() {
   `;
 
   // Defects reported from the shift defect QR form (2 Dec 2026).
+  // Mileage entered by a manager on Add / Edit vehicle (2 Dec 2026).
+  await sql`ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS mileage INTEGER`;
+  await sql`ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS mileage_at TIMESTAMPTZ`;
+  await sql`ALTER TABLE vehicles ADD COLUMN IF NOT EXISTS mileage_by TEXT`;
   await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS source TEXT`;
   await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS unsafe BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`ALTER TABLE vehicle_defects ADD COLUMN IF NOT EXISTS reported_call_sign TEXT`;
@@ -5189,10 +5193,19 @@ function serializeVehicle(row: any) {
     active: row.active,
     lastCheckAt: row.last_check_at ?? null,
     lastCheckDefects: row.last_check_defects ?? null,
-    lastMileage: row.last_mileage ?? null,
-    lastMileageAt: row.last_mileage_at ?? null,
+    // Latest mileage: whichever is newer, the manager's entry or the last daily check.
+    ...latestMileage(row),
     openDefects: row.open_defects !== undefined ? Number(row.open_defects) : 0,
   };
+}
+
+function latestMileage(row: any) {
+  const checkAt = row.last_mileage_at ? new Date(row.last_mileage_at).getTime() : null;
+  const manualAt = row.mileage_at ? new Date(row.mileage_at).getTime() : null;
+  if (row.mileage != null && manualAt !== null && (checkAt === null || row.last_mileage == null || manualAt >= checkAt)) {
+    return { lastMileage: row.mileage, lastMileageAt: row.mileage_at, lastMileageSource: "MANAGER", lastMileageBy: row.mileage_by ?? null };
+  }
+  return { lastMileage: row.last_mileage ?? null, lastMileageAt: row.last_mileage_at ?? null, lastMileageSource: row.last_mileage != null ? "CHECK" : null, lastMileageBy: null };
 }
 
 function serializeVdiCheck(row: any) {
@@ -9082,15 +9095,28 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
     return json((rows as any[]).map(serializeVehicle));
   }
 
+  // Mileage typed on Add / Edit vehicle. undefined = not changed.
+  const parseVehicleMileage = (v: any): { ok: boolean; value?: number | null } => {
+    if (v === undefined) return { ok: true };
+    if (v === null || String(v).trim() === "") return { ok: true, value: null };
+    const n = Math.round(Number(String(v).replace(/[,\s]/g, "")));
+    if (!Number.isFinite(n) || n < 0 || n > 2000000) return { ok: false };
+    return { ok: true, value: n };
+  };
+
   if (path === "/api/fleet/vehicles" && method === "POST") {
     const body = await req.json().catch(() => ({}));
     const f = vehicleFields(body);
     if (!f.reg) return json({ error: "Registration is required" }, 400);
+    const mil = parseVehicleMileage(body.mileage);
+    if (!mil.ok) return json({ error: "Mileage doesn't look right — please check it." }, 400);
     if (await regTaken(f.reg, null)) return json({ error: "A vehicle with that registration already exists" }, 400);
     try {
       const [row] = await sql`
-        INSERT INTO vehicles (reg, call_sign, vehicle_type, make_model, status, mot_due, service_due, insurance_due, tax_due, notes)
-        VALUES (${f.reg}, ${f.callSign}, ${f.vehicleType}, ${f.makeModel}, ${f.status}, ${f.motDue}, ${f.serviceDue}, ${f.insuranceDue}, ${f.taxDue}, ${f.notes})
+        INSERT INTO vehicles (reg, call_sign, vehicle_type, make_model, status, mot_due, service_due, insurance_due, tax_due, notes,
+          mileage, mileage_at, mileage_by)
+        VALUES (${f.reg}, ${f.callSign}, ${f.vehicleType}, ${f.makeModel}, ${f.status}, ${f.motDue}, ${f.serviceDue}, ${f.insuranceDue}, ${f.taxDue}, ${f.notes},
+          ${mil.value ?? null}, ${mil.value != null ? new Date() : null}, ${mil.value != null ? auth.name : null})
         RETURNING *
       `;
       return json(serializeVehicle(row), 201);
@@ -9108,6 +9134,11 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
     if (!f.reg) return json({ error: "Registration is required" }, 400);
     const active = body.active === false ? false : true;
     if (await regTaken(f.reg, id)) return json({ error: "A vehicle with that registration already exists" }, 400);
+    const mil = parseVehicleMileage(body.mileage);
+    if (!mil.ok) return json({ error: "Mileage doesn't look right — please check it." }, 400);
+    if (mil.value != null) {
+      await sql`UPDATE vehicles SET mileage = ${mil.value}, mileage_at = now(), mileage_by = ${auth.name} WHERE id = ${id}`;
+    }
     try {
       const [row] = await sql`
         UPDATE vehicles SET reg = ${f.reg}, call_sign = ${f.callSign}, vehicle_type = ${f.vehicleType},
