@@ -6961,6 +6961,79 @@ document.querySelectorAll('input[name=layout]').forEach((r) => r.onchange = () =
 </script></body></html>`;
 }
 
+// One A4 sheet per vehicle with all four crew QR codes: that vehicle's daily
+// check, vehicle defect, Out of Service and incident report.
+const VEHICLE_SHEET_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
+<meta name="robots" content="noindex"/><title>Vehicle QR sheets</title><style>
+  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1b; background: #f4f4f2; }
+  .bar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 14px 16px; background: #fff; border-bottom: 1px solid #e2e1dc; position: sticky; top: 0; z-index: 2; }
+  .bar h1 { font-size: 18px; margin: 0 auto 0 0; }
+  select, button { font: inherit; padding: 7px 10px; border-radius: 7px; }
+  select { border: 1px solid #c9c8c2; background: #fff; }
+  button { border: 0; background: #b4231c; color: #fff; padding: 8px 14px; cursor: pointer; }
+  .msg { padding: 24px 16px; max-width: 640px; }
+  .page { background: #fff; width: 210mm; min-height: 297mm; margin: 16px auto; padding: 12mm; box-shadow: 0 1px 4px rgba(0,0,0,.15); display: flex; flex-direction: column; }
+  .top { display: flex; align-items: center; justify-content: space-between; border-bottom: 3px solid #1d1d1b; padding-bottom: 4mm; margin-bottom: 6mm; }
+  .reg { font-size: 34px; font-weight: 800; letter-spacing: .06em; }
+  .cs { font-size: 16px; color: #5f5f5a; }
+  .brand { font-weight: 800; letter-spacing: .12em; font-size: 14px; color: #5f5f5a; text-align: right; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6mm; flex: 1; }
+  .code { border: 2px solid #ddd; border-radius: 10px; padding: 4mm; text-align: center; display: flex; flex-direction: column; break-inside: avoid; }
+  .code .head { color: #fff; font-weight: 800; border-radius: 6px; padding: 2.5mm; font-size: 18px; letter-spacing: .03em; }
+  .code svg { width: 100%; max-width: 68mm; height: auto; display: block; margin: 4mm auto 3mm; }
+  .code .when { font-size: 14px; font-weight: 700; }
+  .code .sub { font-size: 12px; color: #5f5f5a; margin-top: 1mm; }
+  .foot { text-align: center; font-size: 12px; color: #5f5f5a; margin-top: 5mm; }
+  @media print {
+    @page { size: A4; margin: 0; }
+    body { background: #fff; } .bar { display: none; }
+    .page { margin: 0; box-shadow: none; width: 210mm; height: 297mm; min-height: 0; page-break-after: always; break-after: page; }
+    .page:last-child { page-break-after: auto; break-after: auto; }
+  }
+</style></head><body>
+<div class="bar">
+  <h1>Vehicle QR sheets</h1>
+  <label>Vehicle <select id="pick"><option value="all">All vehicles (one page each)</option></select></label>
+  <button onclick="window.print()">Print</button>
+</div>
+<div id="out" class="msg">Loading…</div>
+<script>
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+(async () => {
+  const out = document.getElementById("out");
+  let token = null;
+  try { token = localStorage.getItem("dynamo_token"); } catch {}
+  if (!token) { out.innerHTML = 'Please <a href="/">sign in to Dynamo</a> as a manager, then open Fleet Management → Print vehicle sheets again.'; return; }
+  const res = await fetch("/api/fleet/qr", { headers: { Authorization: "Bearer " + token } });
+  if (res.status === 401 || res.status === 403) { out.innerHTML = 'Your session has expired or you are not a manager. <a href="/">Sign in to Dynamo</a> and try again.'; return; }
+  if (!res.ok) { out.textContent = "Could not load vehicles (" + res.status + ")."; return; }
+  const d = await res.json();
+  if (!d.vehicles.length) { out.textContent = "No vehicles yet — add them in Fleet Management first."; return; }
+  const pick = document.getElementById("pick");
+  d.vehicles.forEach((v) => { const o = document.createElement("option"); o.value = v.id; o.textContent = v.reg + (v.callSign ? " — " + v.callSign : ""); pick.appendChild(o); });
+  const want = new URLSearchParams(location.search).get("vehicle");
+  if (want && d.vehicles.some((v) => String(v.id) === want)) pick.value = want;
+  const code = (head, colour, svg, when, sub) =>
+    '<div class="code" style="border-color:' + colour + '"><div class="head" style="background:' + colour + '">' + head + '</div>' + svg +
+    '<div class="when">' + when + '</div><div class="sub">' + sub + '</div></div>';
+  const sheet = (v) => '<div class="page">' +
+    '<div class="top"><div><div class="reg">' + esc(v.reg) + '</div><div class="cs">' + esc([v.callSign, v.vehicleType].filter(Boolean).join(" · ")) + '</div></div>' +
+    '<div class="brand">DYNAMO<br/>Medical Emergency Solutions</div></div>' +
+    '<div class="grid">' +
+      code("VEHICLE DAILY CHECK (VDI)", "#b4231c", v.svg, "Start of every shift", "This vehicle is already chosen") +
+      code("VEHICLE DEFECT", "#c2410c", d.shared.defect.svg, "Fault found on shift", "Choose " + esc(v.reg) + " from the list") +
+      code("OUT OF SERVICE (OOS)", "#1d4ed8", d.shared.oos.svg, "Can't be operational", "Scan again when back in service") +
+      code("REPORT AN INCIDENT", "#1d1d1b", d.shared.report.svg, "Incidents and near misses", "Safety concerns too") +
+    '</div><div class="foot">Scan with your phone camera · no login needed</div></div>';
+  const render = () => {
+    const list = pick.value === "all" ? d.vehicles : d.vehicles.filter((v) => String(v.id) === pick.value);
+    out.className = ""; out.innerHTML = list.map(sheet).join("");
+  };
+  pick.onchange = render; render();
+})().catch((e) => { document.getElementById("out").textContent = "Something went wrong: " + e.message; });
+</script></body></html>`;
+
 const FLEET_QR_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
 <meta name="robots" content="noindex"/><title>Vehicle check QR codes</title><style>
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -8958,9 +9031,14 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
     const form = "vdi";
     const generalUrl = `${origin}/${form}`;
     const vehicles = ((await listVehicles(false)) as any[]).map(serializeVehicle);
+    const shared = await Promise.all(["defect", "oos", "report"].map(async (f) => {
+      const u = `${origin}/${f}`;
+      return [f, { url: u, svg: await qr(u) }];
+    }));
     return json({
       generalUrl,
       generalSvg: await qr(generalUrl),
+      shared: Object.fromEntries(shared),
       vehicles: await Promise.all(
         vehicles.map(async (v) => {
           const vUrl = `${origin}/${form}?reg=${encodeURIComponent(v.reg.replace(/\s+/g, ""))}`;
@@ -9321,6 +9399,11 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         ? { title: "Vehicle defect QR code", head: "VEHICLE DEFECT", sub: "Fault on shift? Choose your vehicle on the form", colour: "#c2410c" }
         : { title: "Out of service QR code", head: "OUT OF SERVICE (OOS)", sub: "Log out of service and back in service", colour: "#1d4ed8" };
       return new Response(renderReportQrPage(formUrl, svg, opts), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
+    if (path === "/fleet/qr/sheet" && method === "GET") {
+      return new Response(VEHICLE_SHEET_PAGE, {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     }

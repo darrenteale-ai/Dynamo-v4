@@ -11094,7 +11094,10 @@ function FleetManagement() {
       )}
 
       <div className="card">
-        <div style={{ fontWeight: 700 }}>Crew QR forms</div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <div style={{ fontWeight: 700 }}>Crew QR forms</div>
+          <a className="btn btn-primary btn-sm" href="/fleet/qr/sheet" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print vehicle sheets (all 4 codes on one A4 page)</a>
+        </div>
         <div className="muted" style={{ fontStyle: 'normal', fontSize: 13, marginBottom: 8 }}>
           Crews open these (no login). The daily check has a code for each vehicle. The defect and out of service forms have one code for all vehicles: the crew choose the registration from the list on the form.
         </div>
