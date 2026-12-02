@@ -11096,7 +11096,7 @@ function FleetManagement() {
       <div className="card">
         <div style={{ fontWeight: 700 }}>Crew QR forms</div>
         <div className="muted" style={{ fontStyle: 'normal', fontSize: 13, marginBottom: 8 }}>
-          Crews open these (no login). Print QR codes makes a code for each vehicle; scanning it opens the form with that vehicle already chosen.
+          Crews open these (no login). The daily check has a code for each vehicle. The defect and out of service forms have one code for all vehicles: the crew choose the registration from the list on the form.
         </div>
         {[
           ['/vdi', 'Vehicle daily check', 'Start of every shift', '/fleet/qr'],
@@ -11112,7 +11112,7 @@ function FleetManagement() {
               <code style={{ background: '#f1f5f9', border: '1px solid var(--border)', borderRadius: 4, padding: '4px 8px', fontSize: 13 }}>{origin + path}</code>
               <button type="button" className="btn btn-ghost btn-sm" onClick={() => copyLink(path)}>{copied === path ? 'Copied' : 'Copy link'}</button>
               <a className="btn btn-ghost btn-sm" href={path} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open</a>
-              <a className="btn btn-primary btn-sm" href={qr} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR codes</a>
+              <a className="btn btn-primary btn-sm" href={qr} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>{path === '/vdi' ? 'Print QR codes' : 'Print QR code'}</a>
             </div>
           </div>
         ))}

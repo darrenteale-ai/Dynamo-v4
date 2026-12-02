@@ -51,7 +51,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 3.9, 2 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 4.0, 2 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -580,7 +580,7 @@ hr { display:none; }
 <li><strong>Out of service</strong> — every period a crew couldn't be operational: when it started and finished, how long, the vehicle and call sign, the crew, and the reason. Periods still open say <em>Still out of service</em>. Filter by vehicle and dates; the line above the list totals the time by vehicle and by reason. <strong>Download CSV</strong> gives you the list for a spreadsheet. Click a row to correct the times, reason or details, add manager notes, or finish an open period. <strong>+ Log out of service</strong> adds one yourself. Only admins can delete a record.</li>
 </ul>
 <p>The <strong>Out of service now</strong> card at the top shows how many vehicles are out of service right now and the total time in the last 30 days. Daily and weekly meeting snapshots also show vehicles out of service and the time lost.</p>
-<p><strong>Crew QR forms:</strong> the box near the top has the three crew forms: <strong>Vehicle daily check</strong>, <strong>Vehicle defect</strong> and <strong>Out of service (OOS)</strong>. Each has <strong>Print QR codes</strong>, which prints one code per vehicle (scanning it opens the form with that vehicle chosen) plus a general one. The codes are colour-coded: red for the daily check, orange for defects, blue for out of service. Put all three in each vehicle.</p>
+<p><strong>Crew QR forms:</strong> the box near the top has the three crew forms: <strong>Vehicle daily check</strong>, <strong>Vehicle defect</strong> and <strong>Out of service (OOS)</strong>. The daily check's <strong>Print QR codes</strong> prints one code per vehicle (scanning it opens the form with that vehicle chosen) plus a general one. The defect and out of service forms have <strong>one code each for all vehicles</strong>: <strong>Print QR code</strong> gives an A4 poster or a sheet of 9 stickers, and the crew choose the registration from the list on the form. The codes are colour-coded: red for the daily check, orange for defects, blue for out of service. Put all three in each vehicle.</p>
 <h3 id="sec-vehicle-daily-inspection-crew">Vehicle daily inspection (crew)</h3>
 <p>At the start of every shift, crew scan the vehicle's QR code (no login):</p>
 <ol>
@@ -592,7 +592,7 @@ hr { display:none; }
 <h3 id="sec-vehicle-defect-crew">Vehicle defect on shift (crew)</h3>
 <p>If a fault appears while the vehicle is out on shift, crew scan the orange <strong>Vehicle defect</strong> QR code (no login):</p>
 <ol>
-<li>Check the vehicle, enter your name and call sign.</li>
+<li>Choose your vehicle's registration from the list, enter your name and call sign.</li>
 <li>Choose what the defect is with (tyres, lights, brakes, stretcher, oxygen and so on) and describe the fault.</li>
 <li>Say whether the vehicle is <strong>safe to continue</strong>. If you say no, managers get an email marked <strong>URGENT</strong>. Don't drive it, and call the on-call manager as well.</li>
 <li>Optionally add the mileage, where the vehicle is, and up to 4 photos. Photograph the fault only, not people or patients.</li>
@@ -602,8 +602,8 @@ hr { display:none; }
 <h3 id="sec-out-of-service-crew">Out of service (OOS) (crew)</h3>
 <p>When the crew can't be operational, they scan the blue <strong>Out of service</strong> QR code (no login):</p>
 <ol>
-<li><strong>Going out of service:</strong> check the vehicle, enter both crew names and the call sign, choose the reason (for example vehicle defect, collision, restocking, cleaning, equipment failure, crew welfare, staffing) and add details. The start time is filled in with the current time; change it if you went out of service earlier. Leave <em>Still out of service</em> and tap <strong>Go out of service</strong>. Managers are emailed.</li>
-<li><strong>Back in service:</strong> scan the same code again. The form shows that the vehicle is out of service and since when. Enter your name and the time you went back in service, and tap <strong>Back in service</strong>. Dynamo works out how long you were out of service, and managers are emailed.</li>
+<li><strong>Going out of service:</strong> choose your vehicle's registration from the list, enter both crew names and the call sign, choose the reason (for example vehicle defect, collision, restocking, cleaning, equipment failure, crew welfare, staffing) and add details. The start time is filled in with the current time; change it if you went out of service earlier. Leave <em>Still out of service</em> and tap <strong>Go out of service</strong>. Managers are emailed.</li>
+<li><strong>Back in service:</strong> scan the same code again and choose the same vehicle. The form shows that the vehicle is out of service and since when. Enter your name and the time you went back in service, and tap <strong>Back in service</strong>. Dynamo works out how long you were out of service, and managers are emailed.</li>
 <li><strong>Already back?</strong> If you're logging it after the event, tap <em>We're already back — enter the finish time</em> and fill in both times.</li>
 </ol>
 <p>A vehicle can only have one open out of service period at a time. Times can't be in the future, the finish must be after the start, and a single period can't be longer than 72 hours (a manager can record longer ones in Dynamo). Periods more than 14 days ago need to be added by a manager.</p>

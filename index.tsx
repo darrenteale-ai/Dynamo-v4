@@ -6909,11 +6909,16 @@ function publicOrigin(req: Request): string {
   return `${proto.split(",")[0].trim()}://${host}`;
 }
 
-function renderReportQrPage(reportUrl: string, svg: string) {
+// One QR code for a public form, as an A4 poster or a sheet of 9 stickers.
+// Used for the incident report, vehicle defect and Out of Service forms.
+type SingleQrOpts = { title: string; head: string; sub: string; colour: string };
+function renderReportQrPage(reportUrl: string, svg: string, o: SingleQrOpts = {
+  title: "Incident report QR code", head: "REPORT AN INCIDENT", sub: "Incidents, near misses and safety concerns", colour: "#b4231c",
+}) {
   const u = escapeHtml(reportUrl);
-  const tag = (cls: string) => `<div class="${cls}"><div class="head">REPORT AN INCIDENT</div>${svg}<div class="how">Scan with your phone camera · no login needed</div><div class="sub">Incidents, near misses and safety concerns</div><div class="url">${u}</div></div>`;
+  const tag = (cls: string) => `<div class="${cls}"><div class="head">${escapeHtml(o.head)}</div>${svg}<div class="how">Scan with your phone camera · no login needed</div><div class="sub">${escapeHtml(o.sub)}</div><div class="url">${u}</div></div>`;
   return `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
-<meta name="robots" content="noindex"/><title>Incident report QR code</title><style>
+<meta name="robots" content="noindex"/><title>${escapeHtml(o.title)}</title><style>
   * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1b; background: #f4f4f2; }
   .bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 16px; background: #fff; border-bottom: 1px solid #e2e1dc; position: sticky; top: 0; }
@@ -6922,14 +6927,14 @@ function renderReportQrPage(reportUrl: string, svg: string) {
   button { font: inherit; padding: 8px 14px; border-radius: 7px; border: 0; background: #b4231c; color: #fff; cursor: pointer; }
   .wrap { padding: 20px 16px; }
   .poster { background: #fff; border: 2px dashed #c9c8c2; border-radius: 14px; padding: 32px; text-align: center; max-width: 560px; margin: 0 auto; }
-  .poster .head { background: #b4231c; color: #fff; font-weight: 800; border-radius: 8px; padding: 12px; font-size: 30px; letter-spacing: .03em; }
+  .poster .head { background: ${o.colour}; color: #fff; font-weight: 800; border-radius: 8px; padding: 12px; font-size: 30px; letter-spacing: .03em; }
   .poster svg { width: 100%; max-width: 380px; height: auto; display: block; margin: 22px auto 14px; }
   .poster .how { font-size: 22px; font-weight: 700; }
   .poster .sub { font-size: 17px; color: #5f5f5a; margin-top: 6px; }
   .poster .url { font-size: 14px; color: #5f5f5a; margin-top: 14px; word-break: break-all; }
   .sheet { display: none; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
   .tag { background: #fff; border: 2px dashed #c9c8c2; border-radius: 10px; padding: 12px; text-align: center; break-inside: avoid; page-break-inside: avoid; }
-  .tag .head { background: #b4231c; color: #fff; font-weight: 700; border-radius: 6px; padding: 5px 8px; font-size: 13px; letter-spacing: .02em; }
+  .tag .head { background: ${o.colour}; color: #fff; font-weight: 700; border-radius: 6px; padding: 5px 8px; font-size: 13px; letter-spacing: .02em; }
   .tag svg { width: 100%; max-width: 170px; height: auto; display: block; margin: 8px auto 6px; }
   .tag .how { font-size: 12px; font-weight: 600; } .tag .sub { font-size: 11px; color: #5f5f5a; } .tag .url { display: none; }
   body.stickers .poster { display: none; } body.stickers .sheet { display: grid; }
@@ -6942,7 +6947,7 @@ function renderReportQrPage(reportUrl: string, svg: string) {
   }
 </style></head><body>
 <div class="bar">
-  <h1>Incident report QR code</h1>
+  <h1>${escapeHtml(o.title)}</h1>
   <label><input type="radio" name="layout" value="poster" checked/> A4 poster</label>
   <label><input type="radio" name="layout" value="stickers"/> Stickers (9 per page)</label>
   <button onclick="window.print()">Print</button>
@@ -7302,24 +7307,6 @@ const DRUG_BAG_QR_PAGE = FLEET_QR_PAGE
   .replace('tag("VEHICLE DAILY CHECK", v.reg, [v.callSign, v.vehicleType].filter(Boolean).join(" · "), v.svg, "")', 'tag("DRUG BAG", v.reg, v.vehicleType || "", v.svg, "")')
   .replace('tag("VEHICLE DAILY CHECK", "Any vehicle", "Choose the vehicle on the form", d.generalSvg, " general")', 'tag("DRUG BAG SIGN OUT / IN", "Any bag", "Choose the bag on the form", d.generalSvg, " general")')
   .replace("No vehicles yet — add them in Fleet Management to get a code for each one.", "No drug bags yet — add them in Drug Bag Sign In / Sign Out to get a code for each one.");
-
-// Print pages for the shift defect and Out of Service QR codes: the vehicle
-// check print page with different wording, reading /api/fleet/qr?kind=…
-function fleetFormQrPage(kind: "defect" | "oos") {
-  const t = kind === "defect"
-    ? { title: "Vehicle defect QR codes", head: "VEHICLE DEFECT", how: "Fault on shift? Scan to report · no login" }
-    : { title: "Out of service QR codes", head: "OUT OF SERVICE (OOS)", how: "Scan to log out of service / back in service · no login" };
-  return FLEET_QR_PAGE
-    .replace("<title>Vehicle check QR codes</title>", `<title>${t.title}</title>`)
-    .replace("<h1>Vehicle check QR codes</h1>", `<h1>${t.title}</h1>`)
-    .replace('fetch("/api/fleet/qr"', `fetch("/api/fleet/qr?kind=${kind}"`)
-    .replace("Scan before every shift · no login", t.how)
-    .replace('tag("VEHICLE DAILY CHECK", v.reg,', `tag("${t.head}", v.reg,`)
-    .replace('tag("VEHICLE DAILY CHECK", "Any vehicle",', `tag("${t.head}", "Any vehicle",`)
-    .replace("#b4231c; color: #fff; font-weight: 700", kind === "defect" ? "#c2410c; color: #fff; font-weight: 700" : "#1d4ed8; color: #fff; font-weight: 700");
-}
-const DEFECT_QR_PAGE = fleetFormQrPage("defect");
-const OOS_QR_PAGE = fleetFormQrPage("oos");
 
 async function handleMedicationRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
   if (!path.startsWith("/api/medication")) return null;
@@ -8968,8 +8955,7 @@ async function handleFleetRequest(req: Request, url: URL, path: string, method: 
   if (path === "/api/fleet/qr" && method === "GET") {
     const origin = publicOrigin(req);
     const qr = (text: string) => QRCode.toString(text, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
-    const kind = url.searchParams.get("kind");
-    const form = kind === "defect" ? "defect" : kind === "oos" ? "oos" : "vdi";
+    const form = "vdi";
     const generalUrl = `${origin}/${form}`;
     const vehicles = ((await listVehicles(false)) as any[]).map(serializeVehicle);
     return json({
@@ -9324,8 +9310,17 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     }
+    // Vehicle defect and Out of Service: one code for all vehicles (the crew
+    // choose the registration on the form). Holds only the public form's
+    // address, so no sign-in is needed.
     if ((path === "/fleet/qr/defect" || path === "/fleet/qr/oos") && method === "GET") {
-      return new Response(path.endsWith("defect") ? DEFECT_QR_PAGE : OOS_QR_PAGE, {
+      const isDefect = path.endsWith("defect");
+      const formUrl = `${publicOrigin(req)}/${isDefect ? "defect" : "oos"}`;
+      const svg = await QRCode.toString(formUrl, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+      const opts = isDefect
+        ? { title: "Vehicle defect QR code", head: "VEHICLE DEFECT", sub: "Fault on shift? Choose your vehicle on the form", colour: "#c2410c" }
+        : { title: "Out of service QR code", head: "OUT OF SERVICE (OOS)", sub: "Log out of service and back in service", colour: "#1d4ed8" };
+      return new Response(renderReportQrPage(formUrl, svg, opts), {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     }
