@@ -783,6 +783,25 @@ const api = {
   updateOos: (id, data) => request(`/fleet/oos/${id}`, { method: 'PUT', body: data }),
   deleteOos: (id) => request(`/fleet/oos/${id}`, { method: 'DELETE' }),
   defectPhoto: (id, n) => request(`/fleet/defects/${id}/photos/${n}`),
+  listCrew: (removed) => request('/crew', { params: { removed: removed ? 1 : undefined } }),
+  createCrew: (data) => request('/crew', { method: 'POST', body: data }),
+  updateCrew: (id, data) => request(`/crew/${id}`, { method: 'PUT', body: data }),
+  removeCrew: (id) => request(`/crew/${id}/remove`, { method: 'POST' }),
+  restoreCrew: (id) => request(`/crew/${id}/restore`, { method: 'POST' }),
+  rotaPeople: () => request('/rota/people'),
+  rotaAvailability: (params) => request('/rota/availability', { params }),
+  listRotaShifts: (params) => request('/rota/shifts', { params }),
+  createRotaShift: (data) => request('/rota/shifts', { method: 'POST', body: data }),
+  updateRotaShift: (id, data) => request(`/rota/shifts/${id}`, { method: 'PUT', body: data }),
+  deleteRotaShift: (id) => request(`/rota/shifts/${id}`, { method: 'DELETE' }),
+  copyRotaWeek: (data) => request('/rota/shifts/copy-week', { method: 'POST', body: data }),
+  listRotaEvents: (params) => request('/rota/events', { params }),
+  createRotaEvent: (data) => request('/rota/events', { method: 'POST', body: data }),
+  updateRotaEvent: (id, data) => request(`/rota/events/${id}`, { method: 'PUT', body: data }),
+  deleteRotaEvent: (id) => request(`/rota/events/${id}`, { method: 'DELETE' }),
+  addRotaResource: (eventId, data) => request(`/rota/events/${eventId}/resources`, { method: 'POST', body: data }),
+  updateRotaResource: (id, data) => request(`/rota/resources/${id}`, { method: 'PUT', body: data }),
+  deleteRotaResource: (id) => request(`/rota/resources/${id}`, { method: 'DELETE' }),
 };
 
 async function downloadBlob(path) {
@@ -915,6 +934,8 @@ const HELP_TOPICS = [
   ['/controlled-drugs', 'sec-controlled-medication', 'Controlled medication'],
   ['/datix', 'sec-datix-documents', 'Datix documents'],
   ['/fleet', 'sec-fleet-management', 'Fleet management'],
+  ['/rota/frontline', 'sec-frontline-rota', 'Frontline rota'],
+  ['/rota/events', 'sec-events-rota', 'Events rota'],
   ['/staff', 'sec-staff-accounts', 'Staff accounts'],
   ['/case-notes', 'sec-case-notes', 'Case notes'],
   ['/settings', 'sec-settings', 'Settings'],
@@ -1061,6 +1082,7 @@ const MENU_SECTIONS = [
   { key: 'policies', label: 'Policy Centre', hint: 'Company policies, versions, approvals and review dates' },
   { key: 'compliance', label: 'Compliance Centre', hint: 'Staff documents (DBS, registration, licence, right to work, ID) and mandatory training with expiry dates' },
   { key: 'recruitment', label: 'Recruitment Centre', hint: 'Vacancies, applicants, pre-employment checks and the online application form' },
+  { key: 'rota', label: 'Rota', hint: 'Frontline and events rotas, and the crew list' },
 ];
 function canUse(user, key) {
   if (!user) return false;
@@ -1096,6 +1118,12 @@ function buildNav(user) {
     nav.push({ section: 'DATIX', items: [
       { to: '/datix-dashboard', label: 'Datix Dashboard', icon: '📈' },
       { to: '/datix', label: 'Datix Documents', icon: '📥' },
+    ] });
+  }
+  if (isAdmin && canUse(user, 'rota')) {
+    nav.push({ section: 'ROTA', items: [
+      { to: '/rota/frontline', label: 'Frontline Rota', icon: '🚑' },
+      { to: '/rota/events', label: 'Events Rota', icon: '🎪' },
     ] });
   }
   if (isAdmin && canUse(user, 'fleet')) {
@@ -1154,6 +1182,8 @@ function Layout({ children }) {
   const pageTitle = location.pathname.startsWith('/meetings/daily') ? 'Daily Meeting'
     : location.pathname.startsWith('/meetings/weekly') ? 'Weekly Meeting'
     : location.pathname.startsWith('/fleet') ? 'Fleet Management'
+    : location.pathname.startsWith('/rota/frontline') ? 'Frontline Rota'
+    : location.pathname.startsWith('/rota/events') ? 'Events Rota'
     : location.pathname.startsWith('/datix') ? 'Datix'
     : location.pathname.startsWith('/medication-store') ? 'Medication Store'
     : location.pathname.startsWith('/controlled-drugs') ? 'Controlled Medication'
@@ -1279,6 +1309,7 @@ function StaffModal({ staff, onClose, onSaved }) {
   const [name, setName] = useState(staff?.name || '');
   const [email, setEmail] = useState(staff?.email || '');
   const [phone, setPhone] = useState(staff?.phone || '');
+  const [grade, setGrade] = useState(staff?.grade || '');
   const [role, setRole] = useState(staff?.role || 'MANAGER');
   const [active, setActive] = useState(staff ? !!staff.active : true);
   const [password, setPassword] = useState('');
@@ -1312,7 +1343,7 @@ function StaffModal({ staff, onClose, onSaved }) {
     }
     setBusy(true);
     try {
-      const payload = { name, email, phone, role, active };
+      const payload = { name, email, phone, role, active, grade };
       if (password) payload.password = password;
       if (!password && emailOn) payload.sendInvite = true;
       if (canManageDatix) { payload.datixAccess = datixAccess; payload.datixRole = datixAccess ? (datixRole || null) : null; }
@@ -1379,6 +1410,13 @@ function StaffModal({ staff, onClose, onSaved }) {
           <div className="form-field">
             <label>Phone</label>
             <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="e.g. 07700 900000" />
+          </div>
+          <div className="form-field">
+            <label>Grade on the rota</label>
+            <select value={grade} onChange={(e) => setGrade(e.target.value)}>
+              <option value="">Not set</option>
+              {ROTA_GRADES.map((g) => <option key={g} value={g}>{ROTA_GRADE_LABELS[g]}</option>)}
+            </select>
           </div>
           <div className="form-field">
             <label>Status</label>
@@ -4029,7 +4067,7 @@ function Staff() {
         <h1>Staff</h1>
         <div style={{ display: 'flex', gap: 8 }}>
           {emailOn && me?.role === 'ADMIN' && <button className="btn btn-ghost" onClick={handleInviteAll}>✉ Email invites to everyone not set up</button>}
-          <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add staff</button>
+          {tab !== 'crew' && tab !== 'crewRemoved' && <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add staff</button>}
         </div>
       </div>
 
@@ -4040,9 +4078,15 @@ function Staff() {
         <button className={'tab-btn' + (tab === 'removed' ? ' active' : '')} onClick={() => setTab('removed')}>
           Removed staff ({removed.length})
         </button>
+        <button className={'tab-btn' + (tab === 'crew' ? ' active' : '')} onClick={() => setTab('crew')}>
+          Crew
+        </button>
+        <button className={'tab-btn' + (tab === 'crewRemoved' ? ' active' : '')} onClick={() => setTab('crewRemoved')}>
+          Removed crew
+        </button>
       </div>
 
-      {tab === 'removed' ? (
+      {tab === 'crew' || tab === 'crewRemoved' ? <CrewPanel removedView={tab === 'crewRemoved'} /> : tab === 'removed' ? (
         <div className="card table-card">
           {removed.length === 0 ? (
             <div className="empty">No removed staff members.</div>
@@ -11000,6 +11044,630 @@ function OosModal({ record, vehicles, isAdmin, onClose, onSaved }) {
   );
 }
 
+// ---------------------------------------------------------------------------
+// Rota (2 Dec 2026): crew list on the Staff page, Frontline Rota, Events Rota.
+// ---------------------------------------------------------------------------
+const ROTA_GRADES = ['PARA', 'NQP1', 'TECH', 'ECA', 'FAR', 'OTHER'];
+const ROTA_GRADE_LABELS = { PARA: 'PARA', NQP1: 'NQP1', TECH: 'TECH', ECA: 'ECA', FAR: 'FAR', OTHER: 'Other' };
+const ROTA_TYPES = { CORE: 'Core', RRV: 'RRV', RELIEF: 'Relief', TRAINING: 'Training', STANDBY: 'Standby' };
+const ROTA_TYPE_COLOURS = { CORE: '#2563eb', RRV: '#7c3aed', RELIEF: '#0891b2', TRAINING: '#ca8a04', STANDBY: '#64748b' };
+const ROTA_STATUSES = { DRAFT: 'Draft', CONFIRMED: 'Confirmed', COMPLETED: 'Completed', CANCELLED: 'Cancelled' };
+const ROTA_AREAS = ['Luton', 'Stevenage', 'Southall'];
+const CREW_ROTA_LABELS = { BOTH: 'Frontline + Events', FRONTLINE: 'Frontline', EVENTS: 'Events' };
+
+function mondayOf(d) {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate());
+  const day = (x.getDay() + 6) % 7;
+  x.setDate(x.getDate() - day);
+  return x;
+}
+function addDays(d, n) { const x = new Date(d); x.setDate(x.getDate() + n); return x; }
+function isoAt(dateStr, timeStr) { return new Date(`${dateStr}T${timeStr}`).toISOString(); }
+function hhmm(iso) { return localTimeStr(new Date(iso)); }
+function shortName(n) {
+  if (!n) return '';
+  const parts = n.trim().split(/\s+/);
+  return parts.length > 1 ? `${parts[0][0]}. ${parts.slice(1).join(' ')}` : n;
+}
+function weekLabel(mon) {
+  const sun = addDays(mon, 6);
+  return `${mon.getDate()} ${mon.toLocaleDateString('en-GB', { month: 'short' })} – ${sun.getDate()} ${sun.toLocaleDateString('en-GB', { month: 'short', year: 'numeric' })}`;
+}
+function downloadCsv(name, rows) {
+  const text = rows.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob(['﻿' + text], { type: 'text/csv' }));
+  a.download = name;
+  a.click();
+}
+
+const rotaCss = `
+.rota-grid{border-collapse:separate;border-spacing:0;width:100%;font-size:12.5px;table-layout:fixed}
+.rota-grid th{background:#f8fafc;border-bottom:1px solid var(--border);padding:8px 6px;text-align:left;font-weight:600;font-size:12px}
+.rota-grid th.today{background:#eff6ff;color:#1d4ed8}
+.rota-grid td{border-bottom:1px solid var(--border);border-right:1px solid #f1f5f9;vertical-align:top;padding:5px;min-height:60px}
+.rota-grid td.rowhead{background:#fafafa;font-weight:700;width:120px}
+.rota-grid td.rowhead small{display:block;font-weight:400;color:#6b7280}
+.rota-grid td.cell{cursor:pointer}
+.rota-grid td.cell:hover{background:#f8fafc}
+.rota-add{color:#94a3b8;font-size:11px;visibility:hidden}
+.rota-grid td.cell:hover .rota-add{visibility:visible}
+.rota-shift{border:1px solid #cbd5e1;border-left:4px solid #2563eb;border-radius:6px;padding:4px 6px;background:#fff;margin-bottom:4px;cursor:pointer}
+.rota-shift:hover{box-shadow:0 1px 4px rgba(0,0,0,.12)}
+.rota-shift.draft{background:repeating-linear-gradient(45deg,#fff,#fff 6px,#f8fafc 6px,#f8fafc 12px);border-style:dashed}
+.rota-shift.cancelled{opacity:.5;text-decoration:line-through}
+.rota-shift .t{font-weight:700;font-size:12px;display:flex;justify-content:space-between;gap:4px}
+.rota-shift .c{display:flex;justify-content:space-between;gap:4px;line-height:1.35}
+.rota-g{font-size:10px;font-weight:700;color:#475569;background:#f1f5f9;border-radius:3px;padding:0 3px}
+.rota-gap{color:#b91c1c;font-weight:600}
+.rota-gap .rota-g{background:#fee2e2;color:#991b1b}
+.rota-legend{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:#4b5563;margin:8px 0}
+.rota-legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px;vertical-align:-1px}
+.ev-card{border:1px solid var(--border);border-radius:10px;padding:12px 14px;background:#fff;margin-bottom:12px}
+.ev-head{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.ev-res{display:grid;grid-template-columns:170px 110px 1fr 110px;gap:8px;align-items:start;border-top:1px solid #f1f5f9;padding:7px 0;font-size:13px}
+.ev-res.clickable{cursor:pointer}
+.ev-res.clickable:hover{background:#f8fafc}
+.ev-pill{display:inline-flex;gap:4px;align-items:center;border:1px solid #e2e8f0;border-radius:99px;padding:1px 8px;margin:0 4px 4px 0;background:#f8fafc;font-size:12px}
+.ev-pill.gap{border-color:#fecaca;background:#fef2f2;color:#991b1b;font-weight:600}
+@media (max-width: 900px){.ev-res{grid-template-columns:1fr 1fr}}
+@media print{.rota-grid{font-size:10px}.rota-add{display:none}.ev-card{break-inside:avoid}}
+`;
+function RotaStyles() { return <style>{rotaCss}</style>; }
+
+// ---- Person picker: shows grade, greys out anyone busy at that time ----
+function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKinds }) {
+  const list = people.filter((p) => !allowKinds || allowKinds.includes(p.rotas) || p.kind !== 'CREW' || p.key === value);
+  const crew = list.filter((p) => p.kind === 'CREW');
+  const mgrs = list.filter((p) => p.kind !== 'CREW');
+  const opt = (p) => {
+    const b = busy && busy[p.key] && p.key !== value;
+    return <option key={p.key} value={p.key} disabled={!!b}>{p.name}{p.grade ? ` (${ROTA_GRADE_LABELS[p.grade] || p.grade})` : ''}{b ? ` — busy: ${busy[p.key]}` : ''}</option>;
+  };
+  return (
+    <select value={value || ''} onChange={(e) => onChange(e.target.value || null)} aria-label={label}>
+      <option value="">— Unfilled{gradeHint ? ` (${gradeHint})` : ''} —</option>
+      {crew.length > 0 && <optgroup label="Crew">{crew.map(opt)}</optgroup>}
+      {mgrs.length > 0 && <optgroup label="Managers and admins">{mgrs.map(opt)}</optgroup>}
+    </select>
+  );
+}
+
+function useBusy(startIso, endIso, exclude) {
+  const [busy, setBusy] = useState({});
+  const key = `${startIso}|${endIso}|${exclude.excludeShift || ''}|${exclude.excludeResource || ''}`;
+  useEffect(() => {
+    if (!startIso || !endIso) { setBusy({}); return; }
+    let live = true;
+    api.rotaAvailability({ startAt: startIso, endAt: endIso, ...exclude }).then((b) => { if (live) setBusy(b || {}); }).catch(() => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return busy;
+}
+
+// ---- Crew list (Staff page) ----
+function CrewPanel({ removedView }) {
+  const [rows, setRows] = useState(null);
+  const [editing, setEditing] = useState(null);
+  const [q, setQ] = useState('');
+  const [grade, setGrade] = useState('');
+  const [error, setError] = useState('');
+  function load() { return api.listCrew(removedView).then(setRows).catch((e) => setError(e.message)); }
+  useEffect(() => { load(); }, [removedView]);
+  const shown = (rows || []).filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (!grade || r.grade === grade));
+  async function remove(e, r) {
+    e.stopPropagation();
+    if (!confirm(`Remove ${r.name} from the crew list? They'll come off any future shifts (those places become unfilled). Past shifts keep their name. You can restore them from Removed crew.`)) return;
+    try { await api.removeCrew(r.id); load(); } catch (err) { alert(err.message); }
+  }
+  async function restore(r) {
+    try { await api.restoreCrew(r.id); load(); } catch (err) { alert(err.message); }
+  }
+  return (
+    <div>
+      {error && <div className="error-banner">{error}</div>}
+      <div className="card table-card">
+        <div style={{ padding: '10px 16px', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <input placeholder="Search name" value={q} onChange={(e) => setQ(e.target.value)} style={{ width: 220 }} />
+          <select value={grade} onChange={(e) => setGrade(e.target.value)}>
+            <option value="">All grades</option>
+            {ROTA_GRADES.map((g) => <option key={g} value={g}>{ROTA_GRADE_LABELS[g]}</option>)}
+          </select>
+          {!removedView && <button className="btn btn-primary btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setEditing('new')}>+ Add crew member</button>}
+        </div>
+        {rows === null ? <div className="page-loading">Loading…</div> : shown.length === 0 ? (
+          <div className="empty">{removedView ? 'No removed crew members.' : rows.length ? 'Nobody matches.' : 'No crew yet. Click + Add crew member to start the list.'}</div>
+        ) : (
+          <table className="table">
+            <thead><tr><th>Name</th><th>Grade</th><th>Phone</th><th>Rota</th><th>Base</th>{removedView ? <th>Removed</th> : <th style={{ textAlign: 'center' }}>Shifts this week</th>}<th></th></tr></thead>
+            <tbody>
+              <Paged items={shown} table>{(page) => page.map((r) => (
+                <tr key={r.id} className={removedView ? '' : 'row-clickable'} onClick={() => !removedView && setEditing(r)}>
+                  <td><div className="ref-link">{r.name}</div><div className="muted" style={{ fontSize: 12 }}>Crew · no sign-in</div></td>
+                  <td>{r.grade ? <span className="badge badge-blue">{ROTA_GRADE_LABELS[r.grade]}</span> : '—'}</td>
+                  <td>{r.phone || '—'}</td>
+                  <td>{CREW_ROTA_LABELS[r.rotas] || r.rotas}</td>
+                  <td>{r.base || '—'}</td>
+                  {removedView ? <td>{shortDateStr(r.removedAt)}</td> : <td style={{ textAlign: 'center' }}>{r.shiftsThisWeek}</td>}
+                  <td style={{ textAlign: 'right' }}>
+                    {removedView
+                      ? <button className="btn btn-ghost btn-sm" onClick={() => restore(r)}>Restore</button>
+                      : <button className="btn btn-ghost btn-sm" onClick={(e) => remove(e, r)}>Remove</button>}
+                  </td>
+                </tr>
+              ))}</Paged>
+            </tbody>
+          </table>
+        )}
+      </div>
+      <p className="muted" style={{ fontSize: 12 }}>Crew don't sign in to Dynamo. Managers and admins can also go on the rota: set their grade on the Current staff tab.</p>
+      {editing && <CrewModal crew={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+    </div>
+  );
+}
+
+function CrewModal({ crew, onClose, onSaved }) {
+  const [f, setF] = useState({
+    name: crew?.name || '', grade: crew?.grade || '', phone: crew?.phone || '', email: crew?.email || '',
+    rotas: crew?.rotas || 'BOTH', base: crew?.base || '', notes: crew?.notes || '', active: crew ? crew.active : true,
+  });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true); setError('');
+    try { if (crew) await api.updateCrew(crew.id, f); else await api.createCrew(f); onSaved(); }
+    catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save}>
+        <div className="modal-header"><h2>{crew ? `Edit ${crew.name}` : 'Add crew member'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Name</label><input value={f.name} onChange={set('name')} required autoFocus /></div>
+          <div className="form-field"><label>Grade</label>
+            <select value={f.grade} onChange={set('grade')}><option value="">Not set</option>{ROTA_GRADES.map((g) => <option key={g} value={g}>{ROTA_GRADE_LABELS[g]}</option>)}</select></div>
+          <div className="form-field"><label>Phone</label><input value={f.phone} onChange={set('phone')} placeholder="e.g. 07700 900000" /></div>
+          <div className="form-field"><label>Email <span className="muted">(optional)</span></label><input type="email" value={f.email} onChange={set('email')} /></div>
+          <div className="form-field"><label>Works on</label>
+            <select value={f.rotas} onChange={set('rotas')}>{Object.entries(CREW_ROTA_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          <div className="form-field"><label>Base</label>
+            <select value={f.base} onChange={set('base')}><option value="">Not set</option>{PUBLIC_REPORT_LOCATIONS.map((b) => <option key={b} value={b}>{b}</option>)}</select></div>
+          <div className="form-field form-field-wide"><label>Notes <span className="muted">(e.g. driving categories, availability)</span></label><textarea rows={2} value={f.notes} onChange={set('notes')} /></div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+// ---- Frontline Rota ----
+function FrontlineRota() {
+  const [mon, setMon] = useState(() => mondayOf(new Date()));
+  const [shifts, setShifts] = useState(null);
+  const [vehicles, setVehicles] = useState([]);
+  const [people, setPeople] = useState([]);
+  const [filter, setFilter] = useState({ area: '', type: '', person: '' });
+  const [editing, setEditing] = useState(null); // shift | {new: true, date, vehicleId}
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const from = localDateStr(mon), to = localDateStr(addDays(mon, 6));
+  const days = [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(mon, i));
+  const today = localDateStr(new Date());
+
+  function load() {
+    return api.listRotaShifts({ from, to }).then(setShifts).catch((e) => setError(e.message));
+  }
+  useEffect(() => { setShifts(null); load(); }, [from]);
+  useEffect(() => {
+    api.listVehicles().then(setVehicles).catch(() => {});
+    api.rotaPeople().then(setPeople).catch(() => {});
+  }, []);
+
+  const shown = (shifts || []).filter((s) =>
+    (!filter.area || s.area === filter.area) && (!filter.type || s.type === filter.type) &&
+    (!filter.person || s.crew.some((c) => c.person === filter.person)));
+  const live = (shifts || []).filter((s) => s.status !== 'CANCELLED');
+  const unfilled = live.reduce((n, s) => n + s.crew.filter((c) => !c.person).length, 0);
+  const hours = Math.round(live.reduce((n, s) => n + s.hours * s.crew.filter((c) => c.person).length, 0));
+  const areas = [...new Set([...ROTA_AREAS, ...(shifts || []).map((s) => s.area).filter(Boolean)])];
+
+  // Rows: every active vehicle, plus any vehicle/call sign used this week, plus "No vehicle".
+  const rows = [];
+  vehicles.filter((v) => v.active).forEach((v) => rows.push({ key: `v${v.id}`, vehicleId: v.id, title: v.callSign || v.reg, sub: [v.callSign ? v.reg : null, v.vehicleType].filter(Boolean).join(' · ') }));
+  (shifts || []).forEach((s) => {
+    if (s.vehicleId && !rows.some((r) => r.vehicleId === s.vehicleId)) rows.push({ key: `v${s.vehicleId}`, vehicleId: s.vehicleId, title: s.callSign || s.vehicleReg, sub: s.vehicleReg });
+  });
+  if ((shifts || []).some((s) => !s.vehicleId) || rows.length === 0) rows.push({ key: 'none', vehicleId: null, title: 'No vehicle', sub: 'Shifts without a call sign' });
+
+  async function copyLastWeek() {
+    if (!confirm(`Copy every shift from the week of ${weekLabel(addDays(mon, -7))} into this week? The copies are saved as Draft. Anyone already busy this week is left off (their place shows unfilled).`)) return;
+    try {
+      const r = await api.copyRotaWeek({ fromWeek: localDateStr(addDays(mon, -7)), toWeek: from });
+      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}.`);
+      load();
+    } catch (err) { alert(err.message); }
+  }
+  function csv() {
+    downloadCsv(`frontline-rota-${from}.csv`, [['Ref', 'Date', 'Start', 'Finish', 'Call sign', 'Registration', 'Type', 'Status', 'Area', 'Crew 1', 'Grade 1', 'Crew 2', 'Grade 2', 'Notes']]
+      .concat((shifts || []).map((s) => [s.ref, s.date, hhmm(s.startAt), hhmm(s.endAt), s.callSign || '', s.vehicleReg || '', ROTA_TYPES[s.type], ROTA_STATUSES[s.status], s.area || '',
+        s.crew[0].name || 'Unfilled', s.crew[0].grade || '', s.crew[1].name || 'Unfilled', s.crew[1].grade || '', s.notes || ''])));
+  }
+
+  return (
+    <div>
+      <RotaStyles />
+      <div className="page-header no-print">
+        <div><h1>Frontline Rota</h1><div className="page-sub">Week view by call sign. Click a shift to change it, or an empty box to add one.</div></div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button className="btn btn-ghost" onClick={copyLastWeek}>Copy last week</button>
+          <button className="btn btn-ghost" onClick={() => window.print()}>Print / PDF</button>
+          <button className="btn btn-ghost" onClick={csv} disabled={!shifts?.length}>Excel (CSV)</button>
+          <button className="btn btn-primary" onClick={() => setEditing({ new: true, date: from >= today ? from : today, vehicleId: vehicles.find((v) => v.active)?.id || null })}>+ Add shift</button>
+        </div>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      {msg && <div className="success-banner no-print">{msg}</div>}
+      <div className="kpi-grid no-print">
+        <div className={'kpi-card ' + (unfilled ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{unfilled}</div><div className="kpi-label">Unfilled crew places</div><div className="kpi-sub">This week</div></div>
+        <div className="kpi-card"><div className="kpi-value">{live.length}</div><div className="kpi-label">Shifts this week</div><div className="kpi-sub">{live.filter((s) => s.status === 'DRAFT').length} still draft</div></div>
+        <div className="kpi-card kpi-card-green"><div className="kpi-value">0</div><div className="kpi-label">Double-booked</div><div className="kpi-sub">Dynamo won't let anyone be on two shifts at once</div></div>
+        <div className="kpi-card"><div className="kpi-value">{hours}h</div><div className="kpi-label">Crew hours</div><div className="kpi-sub">This week</div></div>
+      </div>
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+          <button className="btn btn-ghost btn-sm no-print" onClick={() => setMon(addDays(mon, -7))} aria-label="Previous week">‹</button>
+          Week of {weekLabel(mon)}
+          <button className="btn btn-ghost btn-sm no-print" onClick={() => setMon(addDays(mon, 7))} aria-label="Next week">›</button>
+          <button className="btn btn-ghost btn-sm no-print" onClick={() => setMon(mondayOf(new Date()))}>This week</button>
+        </div>
+        <div className="no-print" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <select value={filter.area} onChange={(e) => setFilter({ ...filter, area: e.target.value })}><option value="">All areas</option>{areas.map((a) => <option key={a} value={a}>{a}</option>)}</select>
+          <select value={filter.type} onChange={(e) => setFilter({ ...filter, type: e.target.value })}><option value="">All types</option>{Object.entries(ROTA_TYPES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select>
+          <select value={filter.person} onChange={(e) => setFilter({ ...filter, person: e.target.value })}><option value="">All crew</option>{people.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}</select>
+        </div>
+      </div>
+      {shifts === null ? <div className="page-loading">Loading…</div> : (
+        <div className="card table-card" style={{ padding: 0, overflowX: 'auto' }}>
+          <table className="rota-grid">
+            <thead><tr><th style={{ width: 120 }}>Call sign</th>{days.map((d) => (
+              <th key={d} className={localDateStr(d) === today ? 'today' : ''}>{d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</th>
+            ))}</tr></thead>
+            <tbody>
+              {rows.map((r) => (
+                <tr key={r.key}>
+                  <td className="rowhead">{r.title}<small>{r.sub}</small></td>
+                  {days.map((d) => {
+                    const ds = localDateStr(d);
+                    const cell = shown.filter((s) => s.date === ds && (s.vehicleId || null) === r.vehicleId);
+                    return (
+                      <td key={ds} className="cell" onClick={() => setEditing({ new: true, date: ds, vehicleId: r.vehicleId })}>
+                        {cell.map((s) => <ShiftCard key={s.id} s={s} onClick={(e) => { e.stopPropagation(); setEditing(s); }} />)}
+                        <div className="rota-add">+ add</div>
+                      </td>
+                    );
+                  })}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      <div className="rota-legend">
+        {Object.entries(ROTA_TYPES).map(([k, l]) => <span key={k}><i style={{ background: ROTA_TYPE_COLOURS[k] }}></i>{l}</span>)}
+        <span className="rota-gap">Red = crew place not filled</span><span>Dashed = draft (not confirmed)</span><span>Crossed out = cancelled</span>
+      </div>
+      {editing && (
+        <ShiftModal shift={editing.new ? null : editing} defaults={editing.new ? editing : null} vehicles={vehicles} people={people}
+          onClose={() => setEditing(null)} onSaved={(n) => { setEditing(null); if (n > 1) setMsg(`${n} shifts added.`); load(); }} />
+      )}
+    </div>
+  );
+}
+
+function ShiftCard({ s, onClick }) {
+  const cls = 'rota-shift' + (s.status === 'DRAFT' ? ' draft' : '') + (s.status === 'CANCELLED' ? ' cancelled' : '');
+  return (
+    <div className={cls} style={{ borderLeftColor: ROTA_TYPE_COLOURS[s.type] }} onClick={onClick} title={s.ref}>
+      <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span><span style={{ fontWeight: 600, color: '#64748b' }}>{ROTA_TYPES[s.type]}{s.status === 'DRAFT' ? ' · draft' : ''}</span></div>
+      {s.crew.map((c) => c.person ? (
+        <div className="c" key={c.position}><span>{shortName(c.name)}</span>{c.grade && <span className="rota-g">{c.grade}</span>}</div>
+      ) : (
+        <div className="c rota-gap" key={c.position}><span>Unfilled</span><span className="rota-g">?</span></div>
+      ))}
+      {s.area && <div className="muted" style={{ fontSize: 11 }}>{s.area}</div>}
+    </div>
+  );
+}
+
+function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
+  const [f, setF] = useState({
+    date: shift?.date || defaults?.date || localDateStr(new Date()),
+    vehicleId: shift ? (shift.vehicleId || '') : (defaults?.vehicleId || ''),
+    start: shift ? hhmm(shift.startAt) : '07:00',
+    end: shift ? hhmm(shift.endAt) : '19:00',
+    type: shift?.type || 'CORE', area: shift?.area || '', status: shift?.status || 'CONFIRMED',
+    notes: shift?.notes || '', crew1: shift?.crew[0]?.person || null, crew2: shift?.crew[1]?.person || null,
+    repeat: 'NONE', repeatWeeks: 4,
+  });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const startIso = f.date && f.start ? isoAt(f.date, f.start) : null;
+  let endIso = f.date && f.end ? isoAt(f.date, f.end) : null;
+  const overnight = startIso && endIso && new Date(endIso) <= new Date(startIso);
+  if (overnight) endIso = new Date(new Date(endIso).getTime() + 86400000).toISOString();
+  const busyMap = useBusy(startIso, endIso, { excludeShift: shift?.id });
+  async function save(e) {
+    e.preventDefault();
+    setBusy(true); setError('');
+    const data = { date: f.date, startAt: startIso, endAt: endIso, vehicleId: f.vehicleId ? Number(f.vehicleId) : null, type: f.type, area: f.area,
+      status: f.status, notes: f.notes, crew: [f.crew1, f.crew2] };
+    try {
+      if (shift) { await api.updateRotaShift(shift.id, data); onSaved(1); }
+      else { const r = await api.createRotaShift({ ...data, repeat: f.repeat, repeatWeeks: f.repeatWeeks }); onSaved(r.created); }
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!confirm(`Delete shift ${shift.ref}? This can't be undone. (To keep a record, set the status to Cancelled instead.)`)) return;
+    try { await api.deleteRotaShift(shift.id); onSaved(1); } catch (err) { setError(err.message); }
+  }
+  const vehicleLabel = (v) => v.callSign ? `${v.callSign} — ${v.reg}` : v.reg;
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 660 }}>
+        <div className="modal-header"><h2>{shift ? `Shift ${shift.ref}` : 'Add shift'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Date</label><input type="date" value={f.date} onChange={set('date')} required /></div>
+          <div className="form-field"><label>Call sign / vehicle</label>
+            <select value={f.vehicleId} onChange={set('vehicleId')}>
+              <option value="">No vehicle</option>
+              {vehicles.filter((v) => v.active || String(v.id) === String(f.vehicleId)).map((v) => <option key={v.id} value={v.id}>{vehicleLabel(v)}</option>)}
+            </select><small className="muted">From the Fleet vehicle list</small></div>
+          <div className="form-field"><label>Start</label><input type="time" value={f.start} onChange={set('start')} required /></div>
+          <div className="form-field"><label>Finish</label><input type="time" value={f.end} onChange={set('end')} required />
+            <small className="muted">{overnight ? 'Finishes the next day' : 'Earlier than the start = finishes next day'}</small></div>
+          <div className="form-field"><label>Type</label><select value={f.type} onChange={set('type')}>{Object.entries(ROTA_TYPES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          <div className="form-field"><label>Area</label><input list="rota-areas" value={f.area} onChange={set('area')} placeholder="e.g. Luton" />
+            <datalist id="rota-areas">{ROTA_AREAS.map((a) => <option key={a} value={a} />)}</datalist></div>
+          <div className="form-field"><label>Crew 1</label><PersonSelect value={f.crew1} onChange={(v) => setF({ ...f, crew1: v })} people={people} busy={busyMap} label="Crew 1" allowKinds={['BOTH', 'FRONTLINE']} />
+            {!f.crew1 && <small style={{ color: '#b91c1c' }}>Not filled yet</small>}</div>
+          <div className="form-field"><label>Crew 2</label><PersonSelect value={f.crew2} onChange={(v) => setF({ ...f, crew2: v })} people={people} busy={busyMap} label="Crew 2" allowKinds={['BOTH', 'FRONTLINE']} />
+            {!f.crew2 && <small style={{ color: '#b91c1c' }}>Not filled yet</small>}</div>
+          <div className="form-field"><label>Status</label><select value={f.status} onChange={set('status')}>{Object.entries(ROTA_STATUSES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          {!shift ? (
+            <div className="form-field"><label>Repeat</label>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <select value={f.repeat} onChange={set('repeat')} style={{ flex: 1 }}>
+                  <option value="NONE">Don't repeat</option><option value="DAILY">Every day</option><option value="WEEKDAYS">Every Mon–Fri</option><option value="WEEKLY">Same day each week</option>
+                </select>
+                {f.repeat !== 'NONE' && <select value={f.repeatWeeks} onChange={(e) => setF({ ...f, repeatWeeks: Number(e.target.value) })}>{[1, 2, 3, 4, 6, 8, 12].map((n) => <option key={n} value={n}>for {n} week{n > 1 ? 's' : ''}</option>)}</select>}
+              </div></div>
+          ) : <div className="form-field" />}
+          <div className="form-field form-field-wide"><label>Notes</label><textarea rows={2} value={f.notes} onChange={set('notes')} /></div>
+        </div>
+        <div className="muted" style={{ fontSize: 12 }}>People already working at this time are greyed out in the lists.</div>
+        <div className="modal-footer">
+          <div>{shift && <button type="button" className="btn btn-danger" onClick={remove}>Delete</button>}</div>
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save shift'}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+// ---- Events Rota (option A: events with several vehicles / teams) ----
+function EventsRota() {
+  const [mon, setMon] = useState(() => mondayOf(new Date()));
+  const [range, setRange] = useState('week'); // week | upcoming
+  const [events, setEvents] = useState(null);
+  const [vehicles, setVehicles] = useState([]);
+  const [people, setPeople] = useState([]);
+  const [editingEvent, setEditingEvent] = useState(null);
+  const [editingRes, setEditingRes] = useState(null); // { event, resource|null }
+  const [error, setError] = useState('');
+  const today = localDateStr(new Date());
+  const from = range === 'week' ? localDateStr(mon) : today;
+  const to = range === 'week' ? localDateStr(addDays(mon, 6)) : localDateStr(addDays(new Date(), 90));
+  function load() { return api.listRotaEvents({ from, to }).then(setEvents).catch((e) => setError(e.message)); }
+  useEffect(() => { setEvents(null); load(); }, [from, to]);
+  useEffect(() => {
+    api.listVehicles().then(setVehicles).catch(() => {});
+    api.rotaPeople().then(setPeople).catch(() => {});
+  }, []);
+  const unfilled = (events || []).filter((e) => e.status !== 'CANCELLED').reduce((n, e) => n + e.unfilled, 0);
+
+  return (
+    <div>
+      <RotaStyles />
+      <div className="page-header no-print">
+        <div><h1>Events Rota</h1><div className="page-sub">Events, their vehicles and teams, and who's working them</div></div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <button className="btn btn-ghost" onClick={() => window.print()}>Print / PDF</button>
+          <button className="btn btn-primary" onClick={() => setEditingEvent('new')}>+ New event</button>
+        </div>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+        {range === 'week' && (
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700 }}>
+            <button className="btn btn-ghost btn-sm no-print" onClick={() => setMon(addDays(mon, -7))} aria-label="Previous week">‹</button>
+            {weekLabel(mon)}
+            <button className="btn btn-ghost btn-sm no-print" onClick={() => setMon(addDays(mon, 7))} aria-label="Next week">›</button>
+          </div>
+        )}
+        <select className="no-print" value={range} onChange={(e) => setRange(e.target.value)}>
+          <option value="week">One week</option><option value="upcoming">Next 90 days</option>
+        </select>
+        {events && <span className={'badge ' + (unfilled ? 'badge-amber' : 'badge-green')}>{unfilled ? `${unfilled} place${unfilled === 1 ? '' : 's'} unfilled` : 'All places filled'}</span>}
+      </div>
+      {events === null ? <div className="page-loading">Loading…</div> : events.length === 0 ? (
+        <div className="card"><div className="empty">No events {range === 'week' ? 'this week' : 'in the next 90 days'}. Click + New event to add one.</div></div>
+      ) : events.map((ev) => (
+        <div key={ev.id} className="ev-card" style={ev.status === 'CANCELLED' ? { opacity: 0.55 } : undefined}>
+          <div className="ev-head">
+            <div style={{ cursor: 'pointer' }} onClick={() => setEditingEvent(ev)}>
+              <div style={{ fontWeight: 800, fontSize: 15 }}>{ev.name}{ev.status !== 'CONFIRMED' && <span className="badge badge-grey" style={{ marginLeft: 8 }}>{ROTA_STATUSES[ev.status]}</span>}</div>
+              <div className="muted" style={{ fontSize: 13, fontStyle: 'normal' }}>
+                {new Date(`${ev.date}T12:00`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}
+                {ev.venue ? ` · ${ev.venue}` : ''}{ev.client ? ` · Client: ${ev.client}` : ''}
+              </div>
+            </div>
+            <div style={{ textAlign: 'right' }}>
+              {ev.places === 0 ? <span className="badge badge-grey">No vehicles or teams yet</span>
+                : ev.unfilled ? <span className="badge badge-amber">{ev.unfilled} place{ev.unfilled === 1 ? '' : 's'} unfilled</span>
+                : <span className="badge badge-green">Fully crewed</span>}
+              <div className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>Ref {ev.ref} · {ev.resources.length} vehicle{ev.resources.length === 1 ? '' : 's'}/team{ev.resources.length === 1 ? '' : 's'}</div>
+            </div>
+          </div>
+          {ev.resources.length > 0 && (
+            <div className="ev-res" style={{ fontSize: 11, color: '#6b7280', fontWeight: 700, textTransform: 'uppercase', borderTop: 0 }}>
+              <div>Vehicle / team</div><div>Times</div><div>Crew</div><div>Status</div>
+            </div>
+          )}
+          {ev.resources.map((r) => (
+            <div key={r.id} className="ev-res clickable" onClick={() => setEditingRes({ event: ev, resource: r })}>
+              <div><b>{r.vehicleId ? `${r.callSign || r.vehicleReg}${r.label ? ` — ${r.label}` : ''}` : r.label}</b>{r.vehicleId && r.callSign && <div className="muted" style={{ fontSize: 11 }}>{r.vehicleReg}</div>}</div>
+              <div>{hhmm(r.startAt)}–{hhmm(r.endAt)}</div>
+              <div>{r.places.map((p) => p.person
+                ? <span key={p.position} className="ev-pill">{shortName(p.name)}{p.grade && <b style={{ fontSize: 10 }}>{p.grade}</b>}</span>
+                : <span key={p.position} className="ev-pill gap">Unfilled ({p.gradeNeeded ? ROTA_GRADE_LABELS[p.gradeNeeded] : 'Any'})</span>)}</div>
+              <div>{r.unfilled ? <span className="badge badge-amber">{r.unfilled} to fill</span> : <span className="badge badge-green">Filled</span>}</div>
+            </div>
+          ))}
+          <div className="no-print" style={{ marginTop: 6 }}>
+            <button className="btn btn-ghost btn-sm" onClick={() => setEditingRes({ event: ev, resource: null })}>+ Add vehicle or team</button>
+          </div>
+        </div>
+      ))}
+      {editingEvent && <EventModal event={editingEvent === 'new' ? null : editingEvent} defaultDate={range === 'week' && localDateStr(mon) > today ? localDateStr(mon) : today}
+        onClose={() => setEditingEvent(null)} onSaved={() => { setEditingEvent(null); load(); }} />}
+      {editingRes && <ResourceModal event={editingRes.event} resource={editingRes.resource} vehicles={vehicles} people={people}
+        onClose={() => setEditingRes(null)} onSaved={() => { setEditingRes(null); load(); }} />}
+    </div>
+  );
+}
+
+function EventModal({ event, defaultDate, onClose, onSaved }) {
+  const [f, setF] = useState({ name: event?.name || '', venue: event?.venue || '', client: event?.client || '', date: event?.date || defaultDate, status: event?.status || 'CONFIRMED', notes: event?.notes || '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    try { if (event) await api.updateRotaEvent(event.id, f); else await api.createRotaEvent(f); onSaved(); }
+    catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!confirm(`Delete ${event.name} and all its vehicles, teams and crew places? This can't be undone. (To keep a record, set the status to Cancelled instead.)`)) return;
+    try { await api.deleteRotaEvent(event.id); onSaved(); } catch (err) { setError(err.message); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save}>
+        <div className="modal-header"><h2>{event ? `Event ${event.ref}` : 'New event'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field form-field-wide" style={{ gridColumn: '1 / -1' }}><label>Event name</label><input value={f.name} onChange={set('name')} required autoFocus placeholder="e.g. Luton Town FC v Watford" /></div>
+          <div className="form-field"><label>Date</label><input type="date" value={f.date} onChange={set('date')} required />
+            {event && f.date !== event.date && <small className="muted">The vehicles and teams move to the new date too.</small>}</div>
+          <div className="form-field"><label>Status</label><select value={f.status} onChange={set('status')}>{Object.entries(ROTA_STATUSES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          <div className="form-field"><label>Venue</label><input value={f.venue} onChange={set('venue')} placeholder="e.g. Kenilworth Road, Luton" /></div>
+          <div className="form-field"><label>Client</label><input value={f.client} onChange={set('client')} /></div>
+          <div className="form-field form-field-wide" style={{ gridColumn: '1 / -1' }}><label>Notes</label><textarea rows={2} value={f.notes} onChange={set('notes')} placeholder="e.g. briefing time, parking, contact on the day" /></div>
+        </div>
+        {!event && <div className="muted" style={{ fontSize: 12 }}>After saving, use + Add vehicle or team on the event to add crew.</div>}
+        <div className="modal-footer">
+          <div>{event && <button type="button" className="btn btn-danger" onClick={remove}>Delete</button>}</div>
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save event'}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function ResourceModal({ event, resource, vehicles, people, onClose, onSaved }) {
+  const [f, setF] = useState({
+    vehicleId: resource?.vehicleId || '', label: resource?.label || '',
+    start: resource ? hhmm(resource.startAt) : '09:00', end: resource ? hhmm(resource.endAt) : '17:00', notes: resource?.notes || '',
+  });
+  const [places, setPlaces] = useState(resource ? resource.places.map((p) => ({ gradeNeeded: p.gradeNeeded || '', person: p.person })) : [{ gradeNeeded: '', person: null }, { gradeNeeded: '', person: null }]);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const startIso = f.start ? isoAt(event.date, f.start) : null;
+  let endIso = f.end ? isoAt(event.date, f.end) : null;
+  const overnight = startIso && endIso && new Date(endIso) <= new Date(startIso);
+  if (overnight) endIso = new Date(new Date(endIso).getTime() + 86400000).toISOString();
+  const busyMap = useBusy(startIso, endIso, { excludeResource: resource?.id });
+  const setPlace = (i, k, v) => setPlaces(places.map((p, j) => (j === i ? { ...p, [k]: v } : p)));
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    const data = { vehicleId: f.vehicleId ? Number(f.vehicleId) : null, label: f.label, startAt: startIso, endAt: endIso, notes: f.notes, places };
+    try { if (resource) await api.updateRotaResource(resource.id, data); else await api.addRotaResource(event.id, data); onSaved(); }
+    catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  async function remove() {
+    if (!confirm('Remove this vehicle or team, and its crew places, from the event?')) return;
+    try { await api.deleteRotaResource(resource.id); onSaved(); } catch (err) { setError(err.message); }
+  }
+  const chosen = places.map((p) => p.person).filter(Boolean);
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 680 }}>
+        <div className="modal-header"><h2>{resource ? 'Vehicle or team' : 'Add vehicle or team'} — {event.name}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Vehicle</label>
+            <select value={f.vehicleId} onChange={set('vehicleId')}>
+              <option value="">No vehicle (foot team / first aid post)</option>
+              {vehicles.filter((v) => v.active || String(v.id) === String(f.vehicleId)).map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}
+            </select></div>
+          <div className="form-field"><label>Name {f.vehicleId ? <span className="muted">(optional)</span> : ''}</label>
+            <input value={f.label} onChange={set('label')} placeholder={f.vehicleId ? 'e.g. Ambulance' : 'e.g. Foot team 1, First aid post'} required={!f.vehicleId} /></div>
+          <div className="form-field"><label>Start</label><input type="time" value={f.start} onChange={set('start')} required /></div>
+          <div className="form-field"><label>Finish</label><input type="time" value={f.end} onChange={set('end')} required />
+            <small className="muted">{overnight ? 'Finishes the next day' : `On ${new Date(`${event.date}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}`}</small></div>
+        </div>
+        <div style={{ fontWeight: 700, margin: '10px 0 4px' }}>Crew places</div>
+        {places.map((p, i) => (
+          <div key={i} style={{ display: 'grid', gridTemplateColumns: '130px 1fr 36px', gap: 8, marginBottom: 6, alignItems: 'center' }}>
+            <select value={p.gradeNeeded} onChange={(e) => setPlace(i, 'gradeNeeded', e.target.value)} aria-label="Grade needed">
+              <option value="">Any grade</option>{ROTA_GRADES.map((g) => <option key={g} value={g}>{ROTA_GRADE_LABELS[g]} needed</option>)}
+            </select>
+            <PersonSelect value={p.person} onChange={(v) => setPlace(i, 'person', v)} label={`Place ${i + 1}`} allowKinds={['BOTH', 'EVENTS']}
+              people={people.filter((x) => x.key === p.person || !chosen.includes(x.key))} busy={busyMap} gradeHint={p.gradeNeeded ? ROTA_GRADE_LABELS[p.gradeNeeded] : ''} />
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPlaces(places.filter((_, j) => j !== i))} disabled={places.length <= 1} aria-label="Remove place">✕</button>
+          </div>
+        ))}
+        <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPlaces([...places, { gradeNeeded: '', person: null }])} disabled={places.length >= 20}>+ Add crew place</button>
+        <div className="form-field" style={{ marginTop: 10 }}><label>Notes</label><textarea rows={2} value={f.notes} onChange={set('notes')} /></div>
+        <div className="muted" style={{ fontSize: 12 }}>People already working at this time are greyed out. A vehicle can't be booked on two jobs at once.</div>
+        <div className="modal-footer">
+          <div>{resource && <button type="button" className="btn btn-danger" onClick={remove}>Remove</button>}</div>
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
 function FleetManagement() {
   const [tab, setTab] = useState('vehicles');
   const [summary, setSummary] = useState(null);
@@ -12245,6 +12913,8 @@ function AppRoutes() {
                 <Route path="/actions" element={<AdminRoute section="safety"><Actions /></AdminRoute>} />
                 <Route path="/safety-alerts" element={<AdminRoute section="safety"><SafetyAlerts /></AdminRoute>} />
                 <Route path="/fleet" element={<AdminRoute section="fleet"><FleetManagement /></AdminRoute>} />
+                <Route path="/rota/frontline" element={<AdminRoute section="rota"><FrontlineRota /></AdminRoute>} />
+                <Route path="/rota/events" element={<AdminRoute section="rota"><EventsRota /></AdminRoute>} />
                 <Route path="/medication" element={<AdminRoute section="medication"><Medication /></AdminRoute>} />
                 <Route path="/medication-store" element={<AdminRoute section="medication"><MedicationStore /></AdminRoute>} />
                 <Route path="/controlled-drugs" element={<AdminRoute section="medication"><ControlledDrugs /></AdminRoute>} />

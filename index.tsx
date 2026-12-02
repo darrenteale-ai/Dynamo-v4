@@ -123,7 +123,7 @@ async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
     "safety_alerts", "safety_alert_acks", "app_settings", "case_notes", "case_note_entries", "gdpr_log",
-    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "assets", "asset_issues",
+    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "assets", "asset_issues",
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
@@ -282,7 +282,7 @@ async function runRestoreTest(key: string | null, auth: any) {
 const RESTORE_REPLACE = [
   "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
-  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
@@ -1221,6 +1221,96 @@ async function ensureSchema() {
   `;
   await sql`CREATE INDEX IF NOT EXISTS vehicle_oos_started ON vehicle_oos (started_at DESC)`;
 
+  // ---- Rota (2 Dec 2026): crew list, frontline rota, events rota ----
+  // Table names deliberately differ from the old rota's (shifts, events, ...),
+  // which the start-up clean-up above still drops.
+  await sql`ALTER TABLE users ADD COLUMN IF NOT EXISTS grade TEXT`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS crew_members (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      grade TEXT,
+      phone TEXT,
+      email TEXT,
+      rotas TEXT NOT NULL DEFAULT 'BOTH',
+      base TEXT,
+      notes TEXT,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      removed_at TIMESTAMPTZ,
+      anonymised_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS rota_shifts (
+      id SERIAL PRIMARY KEY,
+      ref TEXT UNIQUE,
+      shift_date DATE NOT NULL,
+      start_at TIMESTAMPTZ NOT NULL,
+      end_at TIMESTAMPTZ NOT NULL,
+      vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+      call_sign TEXT,
+      shift_type TEXT NOT NULL DEFAULT 'CORE',
+      status TEXT NOT NULL DEFAULT 'CONFIRMED',
+      area TEXT,
+      notes TEXT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS rota_shifts_date ON rota_shifts (shift_date)`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS rota_shift_crew (
+      id SERIAL PRIMARY KEY,
+      shift_id INTEGER NOT NULL REFERENCES rota_shifts(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      crew_id INTEGER REFERENCES crew_members(id) ON DELETE SET NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      UNIQUE (shift_id, position)
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS rota_events (
+      id SERIAL PRIMARY KEY,
+      ref TEXT UNIQUE,
+      name TEXT NOT NULL,
+      venue TEXT,
+      client TEXT,
+      event_date DATE NOT NULL,
+      status TEXT NOT NULL DEFAULT 'CONFIRMED',
+      notes TEXT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS rota_events_date ON rota_events (event_date)`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS rota_event_resources (
+      id SERIAL PRIMARY KEY,
+      event_id INTEGER NOT NULL REFERENCES rota_events(id) ON DELETE CASCADE,
+      label TEXT,
+      vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+      start_at TIMESTAMPTZ NOT NULL,
+      end_at TIMESTAMPTZ NOT NULL,
+      notes TEXT,
+      sort INTEGER NOT NULL DEFAULT 0
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS rota_event_places (
+      id SERIAL PRIMARY KEY,
+      resource_id INTEGER NOT NULL REFERENCES rota_event_resources(id) ON DELETE CASCADE,
+      position INTEGER NOT NULL,
+      grade_needed TEXT,
+      crew_id INTEGER REFERENCES crew_members(id) ON DELETE SET NULL,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+    )
+  `;
+
   // ---- Medication: drug bags, sign-out / sign-in, history ----
   await sql`
     CREATE TABLE IF NOT EXISTS drug_bags (
@@ -1879,11 +1969,11 @@ function signToken(user: any, via?: string) {
 // Admins can use every section. Managers can only use the sidebar sections an
 // admin has switched on for them (Dashboard and Settings are always available).
 // Enforced here on the server for every request, not just by hiding menus.
-const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment"] as const;
+const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment", "rota"] as const;
 const MENU_SECTION_LABELS: Record<string, string> = {
   safety: "Safety & Compliance", meetings: "Managers' Meetings", medication: "Medication",
   datix: "Datix", fleet: "Fleet", resources: "Resources", policies: "Policy Centre",
-  compliance: "Compliance Centre", recruitment: "Recruitment Centre",
+  compliance: "Compliance Centre", recruitment: "Recruitment Centre", rota: "Rota",
 };
 function cleanMenuAccess(v: any): string[] {
   const arr = Array.isArray(v) ? v : [];
@@ -1897,6 +1987,11 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   // meeting attendees, witnesses), so the plain current-staff list stays open.
   if (path === "/api/staff" && method === "GET" && url.searchParams.get("removed") !== "1") return null;
   if (path.startsWith("/api/staff") || path.startsWith("/api/case-notes")) return ["resources"];
+  // The crew list lives on the Staff page but is also used to fill the rota.
+  if (path.startsWith("/api/crew")) return ["resources", "rota"];
+  // The rota picks call signs from the vehicle list.
+  if (path === "/api/fleet/vehicles" && method === "GET") return ["fleet", "medication", "rota"];
+  if (path.startsWith("/api/rota")) return ["rota"];
   // Datix documents can be linked to an incident, so the Datix page reads the incident list.
   if ((path === "/api/incidents" || path === "/api/incidents/changes") && method === "GET") return ["safety", "datix"];
   if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
@@ -3748,6 +3843,7 @@ function serializeStaff(row: any) {
     phone: row.phone,
     role: row.role,
     active: row.active,
+    grade: row.grade ?? null,
     mfaEnabled: row.totp_enabled_at !== undefined ? !!row.totp_enabled_at : undefined,
     msLinked: row.ms_oid !== undefined ? !!row.ms_oid : undefined,
     datixAccess: row.datix_access !== undefined ? !!row.datix_access : undefined,
@@ -3833,6 +3929,7 @@ async function renderPrivacyPage() {
 <li><strong>If you complete a vehicle daily check:</strong> your name, the vehicle, its mileage, the check results and any defects you describe.</li>
 <li><strong>If you report a vehicle defect on shift:</strong> your name, the vehicle, call sign, mileage, where the vehicle is, the defect you describe and any photos you attach. Please photograph the fault only, not people or patients.</li>
 <li><strong>If you log a vehicle out of service:</strong> the names of the crew, the vehicle and call sign, where it is, the reason, and the times it went out of service and came back.</li>
+<li><strong>If you're on the rota (crew list):</strong> your name, grade, phone number, email address if given, base, which rotas you work on, and the frontline shifts and event places you're booked on. Crew don't sign in to Dynamo; managers keep this list to plan the rota.</li>
 <li><strong>If you are mentioned in a document we receive from an NHS trust's Datix system</strong> (for example an incident report, feedback or a request for information about an incident involving our crews): whatever the trust has included, which may include names and information about a person's health. We store these documents so we can respond and investigate, and only four named senior staff can open them. We also keep the name and work email of our contact at each trust, if they give them to us.</li>
 <li><strong>If you make or witness a controlled drug register entry, or are named in one:</strong> your name, your role, the drug, quantity, date and time, and the patient record reference. We keep this because the Misuse of Drugs Regulations 2001 require a controlled drugs register.</li>
 <li><strong>If a drug bag is signed out to you or returned by you:</strong> your name, the bag number, the seal colour, whether it was for an event (and which event) or frontline work, the vehicle and call sign, when it was signed out and returned, and whether any items were used.</li>
@@ -3861,6 +3958,7 @@ async function renderPrivacyPage() {
 <li>Incident records: ${monthsLabel(r.incidentMonths, "for as long as required by our records retention schedule")} from the date of the incident, after which names, contact details, descriptions and photos are permanently removed. Anonymised statistics may be kept.</li>
 <li>Case notes: ${monthsLabel(r.caseNoteMonths, "in line with our records retention schedule")} after the last entry.</li>
 <li>Staff accounts: until ${monthsLabel(r.inactiveStaffMonths, "a reasonable period")} after the account is closed, then anonymised.</li>
+<li>Crew list: until ${monthsLabel(r.inactiveStaffMonths, "a reasonable period")} after you're removed from the crew list, then your details are removed (the rota history is kept without your name).</li>
 <li>Vehicle daily checks: ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after the check, unless a defect from it is still open.</li>
 <li>Vehicle defects and out of service records: the record of the fault or the out of service time is kept as vehicle history, but the names of the crew are removed ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after it (once a defect is resolved).</li>
 <li>Controlled drugs register entries: at least 2 years from the last entry in that register section, as the Misuse of Drugs Regulations 2001 require. Register entries can't be changed or anonymised, because the register must stay complete; this is a legal obligation (UK GDPR Article 6(1)(c)).</li>
@@ -4148,10 +4246,11 @@ $("rPreview").onclick = async () => {
       list("Drug bag sign-outs (names removed)", p.drugBagMovements, (r) => esc(r.bagNumber) + " — " + esc(new Date(r.signedOutAt).toLocaleDateString("en-GB"))) +
       "<p>Drug bag history entries: " + p.drugBagEventCount + " · Stock movements: " + p.medMovementCount + " (names removed)</p>" +
       "<p>Shift defects and out of service records: " + (p.fleetNameCount || 0) + " (crew names removed)</p>" +
+      "<p>Removed crew members: " + (p.crewLeaverCount || 0) + " (details removed; rota history kept)</p>" +
       list("Datix documents (deleted)", p.datixDocuments, (r) => esc(r.fileName) + " — " + esc(new Date(r.uploadedAt).toLocaleDateString("en-GB"))) +
       list("Job applicants (deleted)", p.applicants || [], (r) => esc(r.name) + " — " + esc(r.stage));
     $("rRunBox").hidden = !(p.incidents.length || p.caseNotes.length || p.staff.length || p.vdiChecks.length ||
-      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.fleetNameCount || p.datixDocuments.length || (p.applicants || []).length);
+      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.fleetNameCount || p.crewLeaverCount || p.datixDocuments.length || (p.applicants || []).length);
   } catch (e) { $("rOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
 };
 $("rRun").onclick = async () => {
@@ -4325,6 +4424,27 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
         WHERE o.crew_names ILIKE ${like} OR o.ended_by_name ILIKE ${like} ORDER BY o.started_at ASC
       `
     : [];
+  // Rota: crew-list entries matching the name or email, and every rota place
+  // held by them (or by the staff account).
+  const crewRecords = (subject.name || subject.email)
+    ? await sql`
+        SELECT id, name, grade, phone, email, rotas, base, notes, active, removed_at, created_at FROM crew_members
+        WHERE anonymised_at IS NULL AND ((${subject.name}::text IS NOT NULL AND name ILIKE ${like ?? ""})
+          OR (${subject.email}::text IS NOT NULL AND lower(email) = ${subject.email ?? ""}))
+      `
+    : [];
+  const crewIds = (crewRecords as any[]).map((c) => c.id).concat([-1]);
+  const subjUserId = subject.user?.id ?? -1;
+  const rotaShifts = await sql`
+    SELECT s.ref, s.shift_date, s.start_at, s.end_at, s.shift_type, s.status, s.area, COALESCE(s.call_sign, v.call_sign, v.reg) AS call_sign
+    FROM rota_shift_crew c JOIN rota_shifts s ON s.id = c.shift_id LEFT JOIN vehicles v ON v.id = s.vehicle_id
+    WHERE c.crew_id IN ${sql(crewIds)} OR c.user_id = ${subjUserId} ORDER BY s.start_at
+  `;
+  const rotaEventPlaces = await sql`
+    SELECT e.ref, e.name AS event, e.venue, e.event_date, r.label, r.start_at, r.end_at, e.status
+    FROM rota_event_places p JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
+    WHERE p.crew_id IN ${sql(crewIds)} OR p.user_id = ${subjUserId} ORDER BY r.start_at
+  `;
   // Datix documents: only the details typed into Dynamo can be searched; the
   // files themselves must be checked by hand.
   const datixDocuments = like || subject.user
@@ -4443,6 +4563,9 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     vehicleChecks,
     vehicleDefectsReported,
     vehicleOutOfService,
+    crewRecords,
+    rotaShifts,
+    rotaEventPlaces,
     equipmentIssued,
     drugBagMovements,
     meetingMentions,
@@ -4504,6 +4627,19 @@ async function anonymiseSubject(
       WHERE details ILIKE ${"%" + subject.email + "%"} RETURNING id
     `;
     summary.auditEntriesEmailRemoved = auditRows.length;
+  }
+
+  // Crew list: matching crew members keep their rota history, but their
+  // details are removed.
+  {
+    const crewRows = await sql`
+      UPDATE crew_members SET name = 'Removed crew member #' || id, phone = NULL, email = NULL, notes = NULL,
+        active = FALSE, removed_at = COALESCE(removed_at, now()), anonymised_at = now(), updated_at = now()
+      WHERE anonymised_at IS NULL AND ((${rx}::text IS NOT NULL AND name ~* ${rx ?? ""})
+        OR (${subject.email}::text IS NOT NULL AND lower(email) = ${subject.email ?? ""}))
+      RETURNING id
+    `;
+    summary.crewMembersAnonymised = crewRows.length;
   }
 
   // 2. Name in structured name fields on incidents.
@@ -4767,11 +4903,18 @@ async function retentionCandidates() {
                    AND reported_at < now() - make_interval(months => ${s.vdiMonths})))::int AS count
       `
     : [{ count: 0 }];
-  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, datixDocs, applicants, fleetNameCount };
+  // Crew members removed from the crew list longer ago than the leavers period.
+  const crewLeavers = s.inactiveStaffMonths
+    ? await sql`
+        SELECT id, removed_at AS since FROM crew_members
+        WHERE anonymised_at IS NULL AND removed_at IS NOT NULL AND removed_at < now() - make_interval(months => ${s.inactiveStaffMonths})
+      `
+    : [];
+  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, datixDocs, applicants, fleetNameCount, crewLeavers };
 }
 
 async function runRetention(auth: any) {
-  const { settings, incidents, caseNotes, staff, vdiChecks, drugBagMovements, datixDocs, applicants } = await retentionCandidates();
+  const { settings, incidents, caseNotes, staff, vdiChecks, drugBagMovements, datixDocs, applicants, crewLeavers } = await retentionCandidates();
   let filesDeleted = 0;
   let fileErrors = 0;
   // Files are deleted from storage for incidents being anonymised now, and
@@ -4882,6 +5025,14 @@ async function runRetention(auth: any) {
     `;
     fleetNamesRemoved = a.length + b.length;
   }
+  let crewAnonymised = 0;
+  for (const c of crewLeavers as any[]) {
+    await sql`
+      UPDATE crew_members SET name = 'Removed crew member #' || id, phone = NULL, email = NULL, notes = NULL,
+        anonymised_at = now(), updated_at = now() WHERE id = ${c.id} AND anonymised_at IS NULL
+    `;
+    crewAnonymised++;
+  }
   let applicantsDeleted = 0;
   for (const a of applicants as any[]) {
     try { await deleteCandidate(a.id); applicantsDeleted++; } catch (err) { console.log(`Retention: failed to delete applicant ${a.id}: ${err}`); }
@@ -4894,6 +5045,7 @@ async function runRetention(auth: any) {
     attachmentDeleteErrors: fileErrors,
     caseNotesDeleted: caseNotes.length,
     leaverAccountsAnonymised: staff.length,
+    removedCrewAnonymised: crewAnonymised,
     vehicleChecksDeleted: vdiChecks.length,
     defectAndOutOfServiceNamesRemoved: fleetNamesRemoved,
     drugBagSignOutsAnonymised: drugBagMovements.length,
@@ -5075,6 +5227,7 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
       drugBagEventCount: c.drugBagEventCount,
       medMovementCount: c.medMovementCount,
       fleetNameCount: c.fleetNameCount,
+      crewLeaverCount: (c.crewLeavers || []).length,
       datixDocuments: (c.datixDocs as any[]).map((r) => ({ id: r.id, fileName: r.file_name, uploadedAt: r.uploaded_at })),
       applicants: (c.applicants as any[]).map((r) => ({ id: r.id, name: r.full_name, stage: r.stage, since: r.since })),
     });
@@ -6285,6 +6438,538 @@ async function recruitmentSummary() {
       (SELECT COUNT(*) FROM candidates WHERE stage = 'INTERVIEW' AND interview_at >= now() AND interview_at < now() + interval '7 days')::int AS interviews_this_week
   `;
   return { openVacancies: r.open_vacancies, newApplicants: r.new_applicants, inProgress: r.in_progress, interviewsThisWeek: r.interviews_this_week };
+}
+
+// ---------------------------------------------------------------------------
+// Rota (2 Dec 2026): crew list (no sign-in), frontline rota (shifts with 2
+// crew places on a call sign), events rota (events with any number of
+// vehicles / teams, each with its own times and crew places).
+// People on the rota are either crew members (crew_members) or Dynamo users
+// (managers/admins). A person can't be in two overlapping places.
+// ---------------------------------------------------------------------------
+const ROTA_GRADES = ["PARA", "NQP1", "TECH", "ECA", "FAR", "OTHER"];
+const ROTA_SHIFT_TYPES = ["CORE", "RRV", "RELIEF", "TRAINING", "STANDBY"];
+const ROTA_STATUSES = ["DRAFT", "CONFIRMED", "COMPLETED", "CANCELLED"];
+const CREW_ROTAS = ["FRONTLINE", "EVENTS", "BOTH"];
+
+function cleanGrade(v: any): string | null {
+  const g = String(v ?? "").trim().toUpperCase();
+  return ROTA_GRADES.includes(g) ? g : null;
+}
+// Person keys used by the screens: "c:<crew id>" or "u:<user id>".
+function parsePersonKey(v: any): { crewId: number | null; userId: number | null } {
+  const m = String(v ?? "").match(/^([cu]):(\d+)$/);
+  if (!m) return { crewId: null, userId: null };
+  return m[1] === "c" ? { crewId: Number(m[2]), userId: null } : { crewId: null, userId: Number(m[2]) };
+}
+function personKey(crewId: any, userId: any): string | null {
+  return crewId ? `c:${crewId}` : userId ? `u:${userId}` : null;
+}
+
+function serializeCrew(r: any) {
+  return {
+    id: r.id, name: r.name, grade: r.grade, phone: r.phone, email: r.email, rotas: r.rotas, base: r.base, notes: r.notes,
+    active: r.active, removedAt: r.removed_at, createdAt: r.created_at, shiftsThisWeek: r.shifts_this_week ?? 0,
+  };
+}
+
+// Everyone who can be put on the rota (for pickers): active crew + active managers/admins.
+async function rotaPeople() {
+  const crew = await sql`SELECT id, name, grade, rotas FROM crew_members WHERE active = TRUE AND removed_at IS NULL ORDER BY name`;
+  const users = await sql`SELECT id, name, grade, role FROM users WHERE active = TRUE AND anonymised_at IS NULL ORDER BY name`;
+  return [
+    ...(crew as any[]).map((c) => ({ key: `c:${c.id}`, name: c.name, grade: c.grade, kind: "CREW", rotas: c.rotas })),
+    ...(users as any[]).map((u) => ({ key: `u:${u.id}`, name: u.name, grade: u.grade, kind: u.role, rotas: "BOTH" })),
+  ];
+}
+
+// Every booked place overlapping [start, end) for the given people (or all).
+// Cancelled shifts / events don't count.
+async function rotaBusy(start: Date, end: Date, opts: { excludeShiftId?: number | null; excludeResourceId?: number | null } = {}) {
+  const exShift = opts.excludeShiftId ?? null;
+  const exRes = opts.excludeResourceId ?? null;
+  const a = await sql`
+    SELECT c.crew_id, c.user_id, s.id AS shift_id, s.start_at, s.end_at, COALESCE(s.call_sign, v.call_sign, v.reg) AS label, s.ref
+    FROM rota_shift_crew c JOIN rota_shifts s ON s.id = c.shift_id LEFT JOIN vehicles v ON v.id = s.vehicle_id
+    WHERE s.status <> 'CANCELLED' AND (c.crew_id IS NOT NULL OR c.user_id IS NOT NULL)
+      AND s.start_at < ${end} AND s.end_at > ${start} AND (${exShift}::int IS NULL OR s.id <> ${exShift})
+  `;
+  const b = await sql`
+    SELECT p.crew_id, p.user_id, r.id AS resource_id, r.start_at, r.end_at, e.name AS label, e.ref
+    FROM rota_event_places p JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
+    WHERE e.status <> 'CANCELLED' AND (p.crew_id IS NOT NULL OR p.user_id IS NOT NULL)
+      AND r.start_at < ${end} AND r.end_at > ${start} AND (${exRes}::int IS NULL OR r.id <> ${exRes})
+  `;
+  const busy = new Map<string, string>();
+  const fmt = (d: any) => new Date(d).toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" });
+  for (const r of [...(a as any[]), ...(b as any[])]) {
+    const k = personKey(r.crew_id, r.user_id)!;
+    if (!busy.has(k)) busy.set(k, `${r.label || r.ref} ${fmt(r.start_at)}–${fmt(r.end_at)}`);
+  }
+  return busy;
+}
+
+async function personNames(keys: string[]) {
+  const names = new Map<string, string>();
+  const crewIds = keys.filter((k) => k.startsWith("c:")).map((k) => Number(k.slice(2)));
+  const userIds = keys.filter((k) => k.startsWith("u:")).map((k) => Number(k.slice(2)));
+  if (crewIds.length) for (const r of (await sql`SELECT id, name FROM crew_members WHERE id IN ${sql(crewIds)}`) as any[]) names.set(`c:${r.id}`, r.name);
+  if (userIds.length) for (const r of (await sql`SELECT id, name FROM users WHERE id IN ${sql(userIds)}`) as any[]) names.set(`u:${r.id}`, r.name);
+  return names;
+}
+
+// Checks the chosen people exist, aren't chosen twice and aren't booked elsewhere.
+async function checkRotaPeople(keys: (string | null)[], start: Date, end: Date, exclude: { excludeShiftId?: number | null; excludeResourceId?: number | null }, status: string) {
+  const chosen = keys.filter(Boolean) as string[];
+  if (new Set(chosen).size !== chosen.length) return "The same person is in two places on this shift.";
+  if (!chosen.length) return null;
+  const names = await personNames(chosen);
+  for (const k of chosen) if (!names.has(k)) return "One of the people chosen no longer exists. Please refresh the page.";
+  if (status === "CANCELLED") return null;
+  const busy = await rotaBusy(start, end, exclude);
+  for (const k of chosen) {
+    if (busy.has(k)) return `${names.get(k)} is already working at that time (${busy.get(k)}).`;
+  }
+  return null;
+}
+
+function rotaTimes(b: any): { start: Date | null; end: Date | null; error?: string } {
+  const start = cleanDateTime(b.startAt);
+  let end = cleanDateTime(b.endAt);
+  if (!start || !end) return { start: null, end: null, error: "Please enter the start and finish times." };
+  if (end.getTime() <= start.getTime()) end = new Date(end.getTime() + 86400000); // finishes next day
+  if (end.getTime() - start.getTime() > 24 * 3600000) return { start, end, error: "A shift can't be longer than 24 hours." };
+  return { start, end };
+}
+
+async function nextRotaRef(prefix: "FL" | "EV") {
+  const table = prefix === "FL" ? "rota_shifts" : "rota_events";
+  const [r] = await sql.unsafe(`SELECT COALESCE(MAX(id), 0) + 1 AS n FROM ${table}`);
+  return `${prefix}-${String(r.n).padStart(4, "0")}`;
+}
+
+async function loadShifts(where: { from?: string | null; to?: string | null; id?: number | null }) {
+  const rows = await sql`
+    SELECT s.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign, v.vehicle_type
+    FROM rota_shifts s LEFT JOIN vehicles v ON v.id = s.vehicle_id
+    WHERE (${where.id ?? null}::int IS NULL OR s.id = ${where.id ?? null})
+      AND (${where.from ?? null}::date IS NULL OR s.shift_date >= ${where.from ?? null}::date)
+      AND (${where.to ?? null}::date IS NULL OR s.shift_date <= ${where.to ?? null}::date)
+    ORDER BY s.start_at, s.id
+  `;
+  const ids = (rows as any[]).map((r) => r.id);
+  const crew = ids.length ? await sql`
+    SELECT c.*, cm.name AS crew_name, cm.grade AS crew_grade, u.name AS user_name, u.grade AS user_grade
+    FROM rota_shift_crew c LEFT JOIN crew_members cm ON cm.id = c.crew_id LEFT JOIN users u ON u.id = c.user_id
+    WHERE c.shift_id IN ${sql(ids)} ORDER BY c.position
+  ` : [];
+  const byShift = new Map<number, any[]>();
+  for (const c of crew as any[]) {
+    const list = byShift.get(c.shift_id) || [];
+    list.push(c);
+    byShift.set(c.shift_id, list);
+  }
+  return (rows as any[]).map((s) => {
+    const places = [1, 2].map((pos) => {
+      const c = (byShift.get(s.id) || []).find((x) => x.position === pos);
+      const key = c ? personKey(c.crew_id, c.user_id) : null;
+      return { position: pos, person: key, name: c ? (c.crew_name || c.user_name || null) : null, grade: c ? (c.crew_grade || c.user_grade || null) : null };
+    });
+    return {
+      id: s.id, ref: s.ref, date: toDateStr(s.shift_date), startAt: s.start_at, endAt: s.end_at,
+      vehicleId: s.vehicle_id, vehicleReg: s.vehicle_reg, callSign: s.call_sign || s.vehicle_call_sign || null,
+      vehicleType: s.vehicle_type, type: s.shift_type, status: s.status, area: s.area, notes: s.notes, crew: places,
+      hours: Math.round(((new Date(s.end_at).getTime() - new Date(s.start_at).getTime()) / 3600000) * 100) / 100,
+    };
+  });
+}
+
+async function saveShiftCrew(shiftId: number, keys: (string | null)[]) {
+  await sql`DELETE FROM rota_shift_crew WHERE shift_id = ${shiftId}`;
+  for (const [i, k] of keys.entries()) {
+    const p = parsePersonKey(k);
+    if (p.crewId || p.userId) {
+      await sql`INSERT INTO rota_shift_crew (shift_id, position, crew_id, user_id) VALUES (${shiftId}, ${i + 1}, ${p.crewId}, ${p.userId})`;
+    }
+  }
+}
+
+async function loadEvents(where: { from?: string | null; to?: string | null; id?: number | null }) {
+  const evs = await sql`
+    SELECT * FROM rota_events
+    WHERE (${where.id ?? null}::int IS NULL OR id = ${where.id ?? null})
+      AND (${where.from ?? null}::date IS NULL OR event_date >= ${where.from ?? null}::date)
+      AND (${where.to ?? null}::date IS NULL OR event_date <= ${where.to ?? null}::date)
+    ORDER BY event_date, id
+  `;
+  const ids = (evs as any[]).map((e) => e.id);
+  const res = ids.length ? await sql`
+    SELECT r.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign FROM rota_event_resources r
+    LEFT JOIN vehicles v ON v.id = r.vehicle_id WHERE r.event_id IN ${sql(ids)} ORDER BY r.sort, r.id
+  ` : [];
+  const rids = (res as any[]).map((r) => r.id);
+  const places = rids.length ? await sql`
+    SELECT p.*, cm.name AS crew_name, cm.grade AS crew_grade, u.name AS user_name, u.grade AS user_grade
+    FROM rota_event_places p LEFT JOIN crew_members cm ON cm.id = p.crew_id LEFT JOIN users u ON u.id = p.user_id
+    WHERE p.resource_id IN ${sql(rids)} ORDER BY p.position
+  ` : [];
+  return (evs as any[]).map((e) => {
+    const resources = (res as any[]).filter((r) => r.event_id === e.id).map((r) => {
+      const pl = (places as any[]).filter((p) => p.resource_id === r.id).map((p) => ({
+        position: p.position, gradeNeeded: p.grade_needed, person: personKey(p.crew_id, p.user_id),
+        name: p.crew_name || p.user_name || null, grade: p.crew_grade || p.user_grade || null,
+      }));
+      return {
+        id: r.id, label: r.label, vehicleId: r.vehicle_id, vehicleReg: r.vehicle_reg, callSign: r.vehicle_call_sign,
+        startAt: r.start_at, endAt: r.end_at, notes: r.notes, places: pl,
+        unfilled: pl.filter((p) => !p.person).length,
+      };
+    });
+    return {
+      id: e.id, ref: e.ref, name: e.name, venue: e.venue, client: e.client, date: toDateStr(e.event_date),
+      status: e.status, notes: e.notes, resources,
+      places: resources.reduce((n, r) => n + r.places.length, 0),
+      unfilled: resources.reduce((n, r) => n + r.unfilled, 0),
+    };
+  });
+}
+
+async function handleRotaRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/rota") && !path.startsWith("/api/crew")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+
+  // ---- Crew list ----
+  if (path === "/api/crew" && method === "GET") {
+    const removed = url.searchParams.get("removed") === "1";
+    const rows = await sql`
+      SELECT cm.*, (
+        SELECT COUNT(*) FROM rota_shift_crew c JOIN rota_shifts s ON s.id = c.shift_id
+        WHERE c.crew_id = cm.id AND s.status <> 'CANCELLED' AND s.shift_date >= date_trunc('week', now())::date AND s.shift_date < date_trunc('week', now())::date + 7
+      ) + (
+        SELECT COUNT(*) FROM rota_event_places p JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
+        WHERE p.crew_id = cm.id AND e.status <> 'CANCELLED' AND e.event_date >= date_trunc('week', now())::date AND e.event_date < date_trunc('week', now())::date + 7
+      ) AS shifts_this_week
+      FROM crew_members cm
+      WHERE cm.anonymised_at IS NULL AND (${removed} AND cm.removed_at IS NOT NULL OR NOT ${removed} AND cm.removed_at IS NULL)
+      ORDER BY cm.name
+    `;
+    return json((rows as any[]).map((r) => serializeCrew({ ...r, shifts_this_week: Number(r.shifts_this_week) })));
+  }
+  if (path === "/api/crew" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const name = cleanText(b.name, 120);
+    if (!name) return json({ error: "Enter the crew member's name." }, 400);
+    const [r] = await sql`
+      INSERT INTO crew_members (name, grade, phone, email, rotas, base, notes)
+      VALUES (${name}, ${cleanGrade(b.grade)}, ${cleanText(b.phone, 40)}, ${cleanText(b.email, 200)},
+        ${CREW_ROTAS.includes(b.rotas) ? b.rotas : "BOTH"}, ${cleanText(b.base, 80)}, ${cleanText(b.notes, 1000)})
+      RETURNING *
+    `;
+    return json(serializeCrew(r), 201);
+  }
+  const crewMatch = path.match(/^\/api\/crew\/(\d+)(\/remove|\/restore)?$/);
+  if (crewMatch) {
+    const id = Number(crewMatch[1]);
+    const [cur] = await sql`SELECT * FROM crew_members WHERE id = ${id} AND anonymised_at IS NULL`;
+    if (!cur) return json({ error: "Not found" }, 404);
+    if (method === "PUT" && !crewMatch[2]) {
+      const b = await req.json().catch(() => ({}));
+      const keep = (k: string, max: number, col: string) => (b[k] === undefined ? cur[col] : cleanText(b[k], max));
+      const name = b.name === undefined ? cur.name : cleanText(b.name, 120);
+      if (!name) return json({ error: "Enter the crew member's name." }, 400);
+      const [r] = await sql`
+        UPDATE crew_members SET name = ${name}, grade = ${b.grade === undefined ? cur.grade : cleanGrade(b.grade)},
+          phone = ${keep("phone", 40, "phone")}, email = ${keep("email", 200, "email")},
+          rotas = ${CREW_ROTAS.includes(b.rotas) ? b.rotas : cur.rotas}, base = ${keep("base", 80, "base")},
+          notes = ${keep("notes", 1000, "notes")}, active = ${b.active === undefined ? cur.active : !!b.active}, updated_at = now()
+        WHERE id = ${id} RETURNING *
+      `;
+      return json(serializeCrew(r));
+    }
+    if (method === "POST" && crewMatch[2] === "/remove") {
+      // Future shifts lose this person (their place becomes unfilled); past ones are kept.
+      await sql`
+        DELETE FROM rota_shift_crew c USING rota_shifts s
+        WHERE c.shift_id = s.id AND c.crew_id = ${id} AND s.start_at > now()
+      `;
+      await sql`
+        UPDATE rota_event_places p SET crew_id = NULL FROM rota_event_resources r
+        WHERE p.resource_id = r.id AND p.crew_id = ${id} AND r.start_at > now()
+      `;
+      const [r] = await sql`UPDATE crew_members SET removed_at = now(), active = FALSE, updated_at = now() WHERE id = ${id} RETURNING *`;
+      return json(serializeCrew(r));
+    }
+    if (method === "POST" && crewMatch[2] === "/restore") {
+      const [r] = await sql`UPDATE crew_members SET removed_at = NULL, active = TRUE, updated_at = now() WHERE id = ${id} RETURNING *`;
+      return json(serializeCrew(r));
+    }
+  }
+
+  // ---- People and availability for pickers ----
+  if (path === "/api/rota/people" && method === "GET") return json(await rotaPeople());
+  if (path === "/api/rota/availability" && method === "GET") {
+    const start = cleanDateTime(url.searchParams.get("startAt"));
+    const end = cleanDateTime(url.searchParams.get("endAt"));
+    if (!start || !end) return json({});
+    const realEnd = end.getTime() <= start.getTime() ? new Date(end.getTime() + 86400000) : end;
+    const busy = await rotaBusy(start, realEnd, {
+      excludeShiftId: Number(url.searchParams.get("excludeShift")) || null,
+      excludeResourceId: Number(url.searchParams.get("excludeResource")) || null,
+    });
+    return json(Object.fromEntries(busy));
+  }
+
+  // ---- Frontline shifts ----
+  if (path === "/api/rota/shifts" && method === "GET") {
+    return json(await loadShifts({ from: cleanDate(url.searchParams.get("from")), to: cleanDate(url.searchParams.get("to")) }));
+  }
+  if (path === "/api/rota/summary" && method === "GET") {
+    const from = cleanDate(url.searchParams.get("from"));
+    const to = cleanDate(url.searchParams.get("to"));
+    const shifts = (await loadShifts({ from, to })).filter((s) => s.status !== "CANCELLED");
+    const events = (await loadEvents({ from, to })).filter((e) => e.status !== "CANCELLED");
+    const unfilledShift = shifts.reduce((n, s) => n + s.crew.filter((c) => !c.person).length, 0);
+    const crewHours = shifts.reduce((n, s) => n + s.hours * s.crew.filter((c) => c.person).length, 0);
+    return json({
+      shifts: shifts.length, draft: shifts.filter((s) => s.status === "DRAFT").length,
+      unfilledShiftPlaces: unfilledShift, crewHours: Math.round(crewHours),
+      events: events.length, unfilledEventPlaces: events.reduce((n, e) => n + e.unfilled, 0),
+    });
+  }
+  if (path === "/api/rota/shifts" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const t = rotaTimes(b);
+    if (t.error) return json({ error: t.error }, 400);
+    const date = cleanDate(b.date);
+    if (!date) return json({ error: "Please choose the date." }, 400);
+    const vehicleId = Number(b.vehicleId) || null;
+    if (vehicleId) {
+      const [v] = await sql`SELECT id FROM vehicles WHERE id = ${vehicleId}`;
+      if (!v) return json({ error: "That vehicle no longer exists." }, 400);
+    }
+    const type = ROTA_SHIFT_TYPES.includes(b.type) ? b.type : "CORE";
+    const status = ROTA_STATUSES.includes(b.status) ? b.status : "CONFIRMED";
+    const crew: (string | null)[] = Array.isArray(b.crew) ? [b.crew[0] || null, b.crew[1] || null] : [null, null];
+    // Repeat: "NONE", "DAILY", "WEEKDAYS" or "WEEKLY", for a number of weeks (max 12).
+    const repeat = ["DAILY", "WEEKDAYS", "WEEKLY"].includes(b.repeat) ? b.repeat : "NONE";
+    const weeks = Math.min(12, Math.max(1, Number(b.repeatWeeks) || 1));
+    const offsets: number[] = [0];
+    if (repeat !== "NONE") {
+      const base = new Date(`${date}T12:00:00Z`);
+      for (let d = 1; d < weeks * 7; d++) {
+        const day = new Date(base.getTime() + d * 86400000).getUTCDay();
+        if (repeat === "DAILY" || (repeat === "WEEKDAYS" && day >= 1 && day <= 5) || (repeat === "WEEKLY" && d % 7 === 0)) offsets.push(d);
+      }
+    }
+    // Check every copy for clashes first, so nothing is half-saved.
+    for (const d of offsets) {
+      const s = new Date(t.start!.getTime() + d * 86400000), e = new Date(t.end!.getTime() + d * 86400000);
+      const err = await checkRotaPeople(crew, s, e, {}, status);
+      if (err) return json({ error: offsets.length > 1 ? `${err} (on ${new Date(s).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short" })})` : err }, 400);
+    }
+    const created: number[] = [];
+    for (const d of offsets) {
+      const s = new Date(t.start!.getTime() + d * 86400000), e = new Date(t.end!.getTime() + d * 86400000);
+      const day = new Date(new Date(`${date}T12:00:00Z`).getTime() + d * 86400000).toISOString().slice(0, 10);
+      const [row] = await sql`
+        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, created_by, updated_by)
+        VALUES (${day}, ${s}, ${e}, ${vehicleId}, ${cleanText(b.callSign, 40)}, ${type}, ${status}, ${cleanText(b.area, 80)}, ${cleanText(b.notes, 1000)}, ${auth.sub}, ${auth.sub})
+        RETURNING id
+      `;
+      await sql`UPDATE rota_shifts SET ref = ${"FL-" + String(row.id).padStart(4, "0")} WHERE id = ${row.id}`;
+      await saveShiftCrew(row.id, crew);
+      created.push(row.id);
+    }
+    return json({ created: created.length, shift: (await loadShifts({ id: created[0] }))[0] }, 201);
+  }
+  if (path === "/api/rota/shifts/copy-week" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const from = cleanDate(b.fromWeek), to = cleanDate(b.toWeek);
+    if (!from || !to) return json({ error: "Choose the weeks." }, 400);
+    const dayMs = 86400000;
+    const shiftDays = Math.round((new Date(`${to}T12:00:00Z`).getTime() - new Date(`${from}T12:00:00Z`).getTime()) / dayMs);
+    if (shiftDays === 0) return json({ error: "Those are the same week." }, 400);
+    const endFrom = new Date(new Date(`${from}T12:00:00Z`).getTime() + 6 * dayMs).toISOString().slice(0, 10);
+    const src = (await loadShifts({ from, to: endFrom })).filter((s) => s.status !== "CANCELLED");
+    let copied = 0, cleared = 0;
+    for (const s of src) {
+      const start = new Date(new Date(s.startAt).getTime() + shiftDays * dayMs);
+      const end = new Date(new Date(s.endAt).getTime() + shiftDays * dayMs);
+      const day = new Date(new Date(`${s.date}T12:00:00Z`).getTime() + shiftDays * dayMs).toISOString().slice(0, 10);
+      // People already busy in the new week are left out (their place shows unfilled).
+      const busy = await rotaBusy(start, end);
+      const crew = s.crew.map((c) => (c.person && !busy.has(c.person) ? c.person : null));
+      cleared += s.crew.filter((c, i) => c.person && !crew[i]).length;
+      const [row] = await sql`
+        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, created_by, updated_by)
+        SELECT ${day}, ${start}, ${end}, vehicle_id, call_sign, shift_type, 'DRAFT', area, notes, ${auth.sub}, ${auth.sub}
+        FROM rota_shifts WHERE id = ${s.id} RETURNING id
+      `;
+      await sql`UPDATE rota_shifts SET ref = ${"FL-" + String(row.id).padStart(4, "0")} WHERE id = ${row.id}`;
+      await saveShiftCrew(row.id, crew);
+      copied++;
+    }
+    return json({ copied, cleared });
+  }
+  const shiftMatch = path.match(/^\/api\/rota\/shifts\/(\d+)$/);
+  if (shiftMatch && method === "PUT") {
+    const id = Number(shiftMatch[1]);
+    const [cur] = await loadShifts({ id });
+    if (!cur) return json({ error: "Not found" }, 404);
+    const b = await req.json().catch(() => ({}));
+    const t = rotaTimes({ startAt: b.startAt ?? cur.startAt, endAt: b.endAt ?? cur.endAt });
+    if (t.error) return json({ error: t.error }, 400);
+    const status = ROTA_STATUSES.includes(b.status) ? b.status : cur.status;
+    const crew: (string | null)[] = Array.isArray(b.crew) ? [b.crew[0] || null, b.crew[1] || null] : cur.crew.map((c: any) => c.person);
+    const err = await checkRotaPeople(crew, t.start!, t.end!, { excludeShiftId: id }, status);
+    if (err) return json({ error: err }, 400);
+    const vehicleId = b.vehicleId === undefined ? cur.vehicleId : Number(b.vehicleId) || null;
+    await sql`
+      UPDATE rota_shifts SET shift_date = ${cleanDate(b.date) || cur.date}, start_at = ${t.start}, end_at = ${t.end},
+        vehicle_id = ${vehicleId}, call_sign = ${b.callSign === undefined ? null : cleanText(b.callSign, 40)},
+        shift_type = ${ROTA_SHIFT_TYPES.includes(b.type) ? b.type : cur.type}, status = ${status},
+        area = ${b.area === undefined ? cur.area : cleanText(b.area, 80)}, notes = ${b.notes === undefined ? cur.notes : cleanText(b.notes, 1000)},
+        updated_by = ${auth.sub}, updated_at = now()
+      WHERE id = ${id}
+    `;
+    await saveShiftCrew(id, crew);
+    return json((await loadShifts({ id }))[0]);
+  }
+  if (shiftMatch && method === "DELETE") {
+    const [r] = await sql`DELETE FROM rota_shifts WHERE id = ${Number(shiftMatch[1])} RETURNING id`;
+    return r ? json({ ok: true }) : json({ error: "Not found" }, 404);
+  }
+
+  // ---- Events ----
+  if (path === "/api/rota/events" && method === "GET") {
+    return json(await loadEvents({ from: cleanDate(url.searchParams.get("from")), to: cleanDate(url.searchParams.get("to")) }));
+  }
+  if (path === "/api/rota/events" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const name = cleanText(b.name, 150);
+    const date = cleanDate(b.date);
+    if (!name || !date) return json({ error: "Enter the event name and date." }, 400);
+    const [e] = await sql`
+      INSERT INTO rota_events (name, venue, client, event_date, status, notes, created_by)
+      VALUES (${name}, ${cleanText(b.venue, 200)}, ${cleanText(b.client, 150)}, ${date},
+        ${ROTA_STATUSES.includes(b.status) ? b.status : "CONFIRMED"}, ${cleanText(b.notes, 2000)}, ${auth.sub})
+      RETURNING id
+    `;
+    await sql`UPDATE rota_events SET ref = ${"EV-" + String(e.id).padStart(4, "0")} WHERE id = ${e.id}`;
+    return json((await loadEvents({ id: e.id }))[0], 201);
+  }
+  const evMatch = path.match(/^\/api\/rota\/events\/(\d+)(\/resources)?$/);
+  if (evMatch) {
+    const id = Number(evMatch[1]);
+    const [cur] = await loadEvents({ id });
+    if (!cur) return json({ error: "Not found" }, 404);
+    if (!evMatch[2] && method === "PUT") {
+      const b = await req.json().catch(() => ({}));
+      const name = b.name === undefined ? cur.name : cleanText(b.name, 150);
+      if (!name) return json({ error: "Enter the event name." }, 400);
+      const status = ROTA_STATUSES.includes(b.status) ? b.status : cur.status;
+      // Moving the event to another day moves its vehicles / teams with it.
+      const newDate = cleanDate(b.date) || cur.date;
+      const dayShift = Math.round((new Date(`${newDate}T12:00:00Z`).getTime() - new Date(`${cur.date}T12:00:00Z`).getTime()) / 86400000);
+      if (dayShift && status !== "CANCELLED") {
+        for (const r of cur.resources) {
+          const s = new Date(new Date(r.startAt).getTime() + dayShift * 86400000), e = new Date(new Date(r.endAt).getTime() + dayShift * 86400000);
+          const err = await checkRotaPeople(r.places.map((p: any) => p.person), s, e, { excludeResourceId: r.id }, status);
+          if (err) return json({ error: `Can't move the event: ${err}` }, 400);
+        }
+      }
+      if (status !== "CANCELLED" && cur.status === "CANCELLED") {
+        for (const r of cur.resources) {
+          const err = await checkRotaPeople(r.places.map((p: any) => p.person), new Date(r.startAt), new Date(r.endAt), { excludeResourceId: r.id }, status);
+          if (err) return json({ error: `Can't reinstate the event: ${err}` }, 400);
+        }
+      }
+      await sql`
+        UPDATE rota_events SET name = ${name}, venue = ${b.venue === undefined ? cur.venue : cleanText(b.venue, 200)},
+          client = ${b.client === undefined ? cur.client : cleanText(b.client, 150)}, event_date = ${newDate}, status = ${status},
+          notes = ${b.notes === undefined ? cur.notes : cleanText(b.notes, 2000)}, updated_at = now()
+        WHERE id = ${id}
+      `;
+      if (dayShift) {
+        await sql`UPDATE rota_event_resources SET start_at = start_at + make_interval(days => ${dayShift}), end_at = end_at + make_interval(days => ${dayShift}) WHERE event_id = ${id}`;
+      }
+      return json((await loadEvents({ id }))[0]);
+    }
+    if (!evMatch[2] && method === "DELETE") {
+      await sql`DELETE FROM rota_events WHERE id = ${id}`;
+      return json({ ok: true });
+    }
+    if (evMatch[2] && method === "POST") {
+      const b = await req.json().catch(() => ({}));
+      return await saveResource(null, id, cur, b);
+    }
+  }
+  const resMatch = path.match(/^\/api\/rota\/resources\/(\d+)$/);
+  if (resMatch) {
+    const rid = Number(resMatch[1]);
+    const [r] = await sql`SELECT event_id FROM rota_event_resources WHERE id = ${rid}`;
+    if (!r) return json({ error: "Not found" }, 404);
+    if (method === "DELETE") {
+      await sql`DELETE FROM rota_event_resources WHERE id = ${rid}`;
+      return json((await loadEvents({ id: r.event_id }))[0]);
+    }
+    if (method === "PUT") {
+      const [ev] = await loadEvents({ id: r.event_id });
+      const b = await req.json().catch(() => ({}));
+      return await saveResource(rid, r.event_id, ev, b);
+    }
+  }
+
+  async function saveResource(rid: number | null, eventId: number, ev: any, b: any): Promise<Response> {
+    const vehicleId = Number(b.vehicleId) || null;
+    const label = cleanText(b.label, 80);
+    if (!vehicleId && !label) return json({ error: "Choose a vehicle or give the team a name (e.g. Foot team 1)." }, 400);
+    if (vehicleId) {
+      const [v] = await sql`SELECT id FROM vehicles WHERE id = ${vehicleId}`;
+      if (!v) return json({ error: "That vehicle no longer exists." }, 400);
+    }
+    const t = rotaTimes(b);
+    if (t.error) return json({ error: t.error }, 400);
+    const places = (Array.isArray(b.places) ? b.places : []).slice(0, 20).map((p: any) => ({
+      gradeNeeded: cleanGrade(p.gradeNeeded), person: p.person || null,
+    }));
+    if (!places.length) return json({ error: "Add at least one crew place." }, 400);
+    const err = await checkRotaPeople(places.map((p: any) => p.person), t.start!, t.end!, { excludeResourceId: rid }, ev.status);
+    if (err) return json({ error: err }, 400);
+    if (vehicleId && ev.status !== "CANCELLED") {
+      const [clash] = await sql`
+        SELECT e.name FROM rota_event_resources r JOIN rota_events e ON e.id = r.event_id
+        WHERE r.vehicle_id = ${vehicleId} AND e.status <> 'CANCELLED' AND r.start_at < ${t.end} AND r.end_at > ${t.start}
+          AND (${rid}::int IS NULL OR r.id <> ${rid})
+        UNION ALL
+        SELECT 'frontline shift ' || s.ref FROM rota_shifts s
+        WHERE s.vehicle_id = ${vehicleId} AND s.status <> 'CANCELLED' AND s.start_at < ${t.end} AND s.end_at > ${t.start}
+        LIMIT 1
+      `;
+      if (clash) return json({ error: `That vehicle is already booked then (${clash.name}).` }, 400);
+    }
+    let id = rid;
+    if (id) {
+      await sql`UPDATE rota_event_resources SET label = ${label}, vehicle_id = ${vehicleId}, start_at = ${t.start}, end_at = ${t.end}, notes = ${cleanText(b.notes, 1000)} WHERE id = ${id}`;
+      await sql`DELETE FROM rota_event_places WHERE resource_id = ${id}`;
+    } else {
+      const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM rota_event_resources WHERE event_id = ${eventId}`;
+      const [row] = await sql`
+        INSERT INTO rota_event_resources (event_id, label, vehicle_id, start_at, end_at, notes, sort)
+        VALUES (${eventId}, ${label}, ${vehicleId}, ${t.start}, ${t.end}, ${cleanText(b.notes, 1000)}, ${n}) RETURNING id
+      `;
+      id = row.id;
+    }
+    for (const [i, p] of places.entries()) {
+      const k = parsePersonKey(p.person);
+      await sql`INSERT INTO rota_event_places (resource_id, position, grade_needed, crew_id, user_id) VALUES (${id}, ${i + 1}, ${p.gradeNeeded}, ${k.crewId}, ${k.userId})`;
+    }
+    return json((await loadEvents({ id: eventId }))[0], rid ? 200 : 201);
+  }
+
+  return null;
 }
 
 async function handleRecruitmentRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
@@ -9472,6 +10157,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (complianceResponse) return complianceResponse;
     const recruitmentResponse = await handleRecruitmentRequest(req, url, path, method);
     if (recruitmentResponse) return recruitmentResponse;
+    const rotaResponse = await handleRotaRequest(req, url, path, method);
+    if (rotaResponse) return rotaResponse;
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.
@@ -9742,7 +10429,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         })));
       }
       const rows = await sql`
-        SELECT id, name, email, phone, role, active, totp_enabled_at, ms_oid, datix_access, datix_role, hr_access, menu_access FROM users
+        SELECT id, name, email, phone, role, active, totp_enabled_at, ms_oid, datix_access, datix_role, hr_access, menu_access, grade FROM users
         WHERE removed_at IS NULL AND anonymised_at IS NULL ORDER BY name
       `;
       return json(rows.map(serializeStaff));
@@ -9783,6 +10470,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
           await sql`UPDATE users SET menu_access = ${startAccess} WHERE id = ${row.id}`;
           await logGdpr(auth, "MENU_ACCESS_CHANGED", `Staff account #${row.id} given access to: ${startAccess.map((k) => MENU_SECTION_LABELS[k]).join(", ")}`);
         }
+        if (body.grade !== undefined) await sql`UPDATE users SET grade = ${cleanGrade(body.grade)} WHERE id = ${row.id}`;
         const invite: any = inviting ? await createAccountLink(row.id, "INVITE", auth, publicOrigin(req)) : null;
         if (invite && body.sendInvite && mailProvider() && row.active) invite.emailed = await emailAccountLink(row, invite, auth, publicOrigin(req));
         return json({ ...row, menuAccess: startAccess, invite }, 201);
@@ -10010,7 +10698,9 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         await logGdpr(auth, newRole === "ADMIN" ? "ADMIN_GRANTED" : "ADMIN_REMOVED",
           `Staff account #${id} ${newRole === "ADMIN" ? "given" : "removed from"} admin access`);
       }
-      const [fresh] = await sql`SELECT id, name, email, phone, role, active, totp_enabled_at, datix_access, datix_role, hr_access FROM users WHERE id = ${id}`;
+      // Grade shown on the rota (managers can be rostered too).
+      if (body.grade !== undefined) await sql`UPDATE users SET grade = ${cleanGrade(body.grade)} WHERE id = ${id}`;
+      const [fresh] = await sql`SELECT id, name, email, phone, role, active, totp_enabled_at, datix_access, datix_role, hr_access, grade FROM users WHERE id = ${id}`;
       return json(serializeStaff(fresh));
     }
 
