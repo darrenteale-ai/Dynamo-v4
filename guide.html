@@ -51,13 +51,13 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 4.2, 2 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 4.3, 2 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
 <main>
 <h2 id="sec-1-introduction">1. Introduction</h2>
-<blockquote><p><strong>New in December 2026:</strong> Dynamo's own address (dynamo.medicalemergencysolutions.co.uk); hover over the <strong>?</strong> at the top of any page for help on that page; long lists show 50 lines per page; the incident list updates itself; vehicle mileage on the Fleet page; printable incident QR posters and stickers; importing the medication store from a spreadsheet, with "Expiry to confirm" for stock whose expiry hasn't been checked yet; the <strong>Policy Centre</strong> for company policies, with approval, review dates and links to incidents; the <strong>Compliance Centre</strong> for staff documents and training; and the <strong>Recruitment Centre</strong> with an online application form.</p></blockquote>
+<blockquote><p><strong>New in December 2026:</strong> Dynamo's own address (dynamo.medicalemergencysolutions.co.uk); hover over the <strong>?</strong> at the top of any page for help on that page; long lists show 50 lines per page; the incident list updates itself; vehicle mileage on the Fleet page; printable incident QR posters and stickers; importing the medication store from a spreadsheet, with "Expiry to confirm" for stock whose expiry hasn't been checked yet; the <strong>Policy Centre</strong> for company policies, with approval, review dates and links to incidents; the <strong>Compliance Centre</strong> for staff documents and training; the <strong>Recruitment Centre</strong> with an online application form; vehicle defect and out of service QR forms; and the <strong>Frontline Rota</strong> and <strong>Events Rota</strong> with a crew list.</p></blockquote>
 <p>Dynamo is where we record, investigate and learn from incidents, near misses, complaints and safety concerns. It also keeps track of our legal reporting duties (duty of candour, RIDDOR and CQC notifications), runs vehicle daily checks, tracks drug bags and medication stock, and stores documents we receive from NHS trusts' Datix systems.</p>
 <p>There are two ways people use Dynamo:</p>
 <div class="tbl"><table>
@@ -570,6 +570,33 @@ hr { display:none; }
 <li><strong>Archive</strong> (admins) hides a policy that's no longer in use. Nothing is deleted, and it can be restored; tick <strong>Show archived</strong> to see archived policies.</li>
 <li>Every step (upload, approval, rejection, review, link, edit, archive) is listed in the policy's <strong>History</strong> with who did it and when.</li>
 </ul>
+<h3 id="sec-frontline-rota">Frontline rota</h3>
+<p>The <strong>Rota</strong> section of the sidebar has the <strong>Frontline Rota</strong> and the <strong>Events Rota</strong>. Admins see it automatically; a manager needs the <strong>Rota</strong> section switched on (Staff → click the person → tick Rota). The people you put on the rota come from the <strong>crew list</strong> on the Staff page, plus managers and admins.</p>
+<p>The frontline rota shows one week at a time: a row for each call sign in Fleet Management and a column for each day. Use ‹ and › to change week and <strong>This week</strong> to come back. Each shift shows its times, both crew with their grades, the type (colour) and the area.</p>
+<ul>
+<li><strong>Adding a shift:</strong> click an empty box (the vehicle and day are filled in for you) or <strong>+ Add shift</strong>. Choose the date, call sign, start and finish (a finish earlier than the start means it ends the next morning), type (Core, RRV, Relief, Training, Standby), area, crew 1 and crew 2, and status. <strong>Repeat</strong> adds the same shift every day, every Monday to Friday, or the same day each week, for up to 12 weeks.</li>
+<li><strong>No double booking:</strong> anyone already working at that time, on another frontline shift or at an event, is greyed out in the list, and Dynamo won't save a shift that puts someone in two places at once.</li>
+<li><strong>Unfilled places</strong> show in red. The box at the top counts them for the week, along with shifts, drafts and total crew hours.</li>
+<li><strong>Draft</strong> shifts have a dashed border; set them to Confirmed when they're agreed. <strong>Cancelled</strong> shifts are crossed out and free up the crew. Use Cancelled rather than Delete if you want to keep a record.</li>
+<li><strong>Copy last week</strong> copies every shift from the week before into the week you're looking at, as Drafts. Anyone already busy in the new week is left off and their place shows unfilled.</li>
+<li><strong>Filters</strong> show only one area, type or person. <strong>Print / PDF</strong> prints the week (choose "Save as PDF" in the print window); <strong>Excel (CSV)</strong> downloads the week to open in Excel.</li>
+</ul>
+<h3 id="sec-events-rota">Events rota</h3>
+<p>The events rota lists each event with its vehicles and teams and who's working them. Choose <strong>One week</strong> (with ‹ ›) or <strong>Next 90 days</strong>.</p>
+<ol>
+<li>Click <strong>+ New event</strong> and enter the name, date, venue, client and any notes (briefing time, parking, contact on the day).</li>
+<li>On the event, click <strong>+ Add vehicle or team</strong>. Choose a vehicle from the fleet list, or leave it as "No vehicle" and give the team a name (for example Foot team 1 or First aid post). Set the start and finish times.</li>
+<li>Add as many <strong>crew places</strong> as you need. Each place can say which grade is needed (for example ECA needed) or Any grade. Choose a person for each place now, or leave it unfilled and come back later.</li>
+</ol>
+<p>Each event shows how many places are still unfilled, or <em>Fully crewed</em>. Click the event name to change its details; moving it to another date moves its vehicles and teams too. Click a vehicle or team row to change its crew. The same double-booking rule applies, and a vehicle can't be on an event and a frontline shift at the same time. Set an event to Cancelled to keep it on record and free up the crew.</p>
+<h3 id="sec-crew-list">Crew list</h3>
+<p>Crew don't sign in to Dynamo. Keep them on the <strong>Crew</strong> tab of the Staff page (managers with the Resources or Rota section can use it):</p>
+<ul>
+<li><strong>+ Add crew member</strong>: name, grade (PARA, NQP1, TECH, ECA, FAR, Other), phone, email (optional), which rota they work on (Frontline, Events or both: this decides which lists they appear in), base and notes. Click a name to change their details.</li>
+<li><strong>Managers and admins on the rota:</strong> open their staff account and set <strong>Grade on the rota</strong>. They appear under "Managers and admins" in the crew lists.</li>
+<li><strong>Remove</strong> takes someone off the crew list and off any future shifts and event places (those places become unfilled). Past shifts keep their name. They move to <strong>Removed crew</strong>, where <strong>Restore</strong> brings them back.</li>
+<li><strong>Personal data:</strong> crew details are included in a person's data request and in the anonymise tool. Their details are removed automatically after the <strong>leavers</strong> retention period once they've been removed from the list; the rota history is kept without their name.</li>
+</ul>
 <h3 id="sec-fleet-management">Fleet management</h3>
 <p><strong>Fleet Management</strong> has four tabs:</p>
 <ul>
@@ -613,7 +640,7 @@ hr { display:none; }
 <h2 id="sec-10-admin-tasks">10. Admin tasks</h2>
 <h3 id="sec-staff-accounts">Staff accounts</h3>
 <p><strong>HR access:</strong> up to 4 named people can see DBS details (certificate numbers and copies) and applicants' CVs. Only an admin who already has HR access can give it or take it away (Staff → click the person → <strong>HR access</strong>). Everyone else with the Compliance or Recruitment section sees whether a DBS check is in date, but not the details. Removing or deactivating someone removes their HR access. Every change is recorded in the data protection log.</p>
-<p>On the <strong>Staff</strong> page, admins and managers can add staff, change a person's name and phone, and deactivate or remove leavers. The page has two tabs: <strong>Current staff</strong> and <strong>Removed staff</strong>.</p>
+<p>On the <strong>Staff</strong> page, admins and managers can add staff, change a person's name and phone, and deactivate or remove leavers. The page has four tabs: <strong>Current staff</strong>, <strong>Removed staff</strong>, <strong>Crew</strong> and <strong>Removed crew</strong> (see <em>Crew list</em> below).</p>
 <p><strong>Removing someone:</strong> click <strong>Remove</strong> on their row. They're signed out straight away, can't sign in, lose any Datix access, and move to the <strong>Removed staff</strong> tab. Their name stays on the incidents and records they worked on. Only an admin can remove an admin, and you can't remove yourself.</p>
 <p><strong>Removed staff tab:</strong> lists everyone removed, with the date and who removed them. Click <strong>Restore</strong> to bring someone back: they sign in with their existing password and two-factor sign-in, but Datix access has to be given again. Removed accounts are anonymised automatically after the leaver retention period on the data protection page (<code>/gdpr</code>); anonymised accounts show as "Former staff member" and can't be restored. To re-employ someone whose account was anonymised, add them as a new staff member.</p>
 <p><strong>Deactivate or remove?</strong> Set Status to Inactive (Edit) for someone who is away for a while; use Remove for leavers. Both sign the person out immediately.</p>

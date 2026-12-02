@@ -50,6 +50,8 @@ flowchart TD
   D --> S2[Managers' Meetings]
   D --> S3[Medication]
   D --> S4[Datix]
+  D --> S12[Rota]
+  S12 --> S12a[Frontline Rota] & S12b[Events Rota]
   D --> S5[Fleet]
   D --> S6[Resources]
   D --> S7[Account]
@@ -69,7 +71,7 @@ flowchart TD
 
 ### Signed-in screens (managers and admins, two-factor required)
 
-**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`, `compliance`, `recruitment`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet or Medication). "Who sees it" below means admins, plus managers with that section switched on.
+**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`, `compliance`, `recruitment`, `rota`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet, Medication or Rota), crew list (Resources or Rota). "Who sees it" below means admins, plus managers with that section switched on.
 
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
@@ -85,8 +87,10 @@ flowchart TD
 | | Controlled Medication | `/controlled-drugs` (+ `/controlled-drugs/:id` register) | Managers, admins | cd_drugs, cd_entries (no edit or delete) |
 | DATIX | Datix Dashboard | `/datix-dashboard` | Managers, admins (documents only for Datix-access staff, max 4) | datix_documents, datix_trusts, datix_events |
 | | Datix Documents | `/datix` | Same as above | Same, files in bucket `datix/` |
+| ROTA | Frontline Rota | `/rota/frontline` | Managers, admins (section `rota`) | rota_shifts, rota_shift_crew (+ crew_members, users.grade, vehicles) |
+| | Events Rota | `/rota/events` | Same | rota_events, rota_event_resources, rota_event_places |
 | FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects, vehicle_oos |
-| RESOURCES | Staff (+ Removed staff tab) | `/staff` | Managers, admins (only admins manage admin accounts) | users |
+| RESOURCES | Staff (+ Removed staff, Crew, Removed crew tabs) | `/staff` | Managers, admins (only admins manage admin accounts); Crew tabs also with Rota | users, crew_members |
 | | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
 | COMPLIANCE CENTRE | Compliance Centre | `/compliance` (tabs: Matrix, Needs attention, Documents and training list (admins)) | Managers, admins; DBS details/files only for HR access (max 4) | compliance_types, compliance_records, compliance_exemptions, compliance_events; files in bucket `compliance/` |
 | RECRUITMENT CENTRE | Recruitment Centre | `/recruitment` (tabs: Applicants, Vacancies, Application form) | Managers, admins; CVs and DBS checks only for HR access | vacancies, candidates, candidate_checks, candidate_events; files in bucket `recruitment/` |
@@ -119,7 +123,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v4.2; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v4.3; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -140,6 +144,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/medication/*`, `/api/med-store/*`, `/api/cd/*` | Medication |
 | `/api/datix/*` | Datix |
 | `/api/fleet/*` | Fleet |
+| `/api/rota/*` (shifts, copy-week, events, resources, people, availability, summary) | Rota |
+| `/api/crew*` | Crew list (Staff → Crew; Resources or Rota) |
 | `/api/staff*`, `/api/case-notes` | Resources |
 | `/api/settings` | Settings |
 | `/api/staff/:id/link`, `/api/staff/reset-password` | Make one-time invite / reset links (Staff page, Settings) |
@@ -239,3 +245,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 2 Dec 2026 | Vehicle defect and Out of Service now have **one QR code each for all vehicles** (Darren's request): `/fleet/qr/defect` and `/fleet/qr/oos` print a single code as an A4 poster or 9 stickers (shared single-code page with the incident QR, `renderReportQrPage`); crews choose the registration from the form's dropdown. Per-vehicle defect/OOS sheets and `/api/fleet/qr?kind=` removed. Guide v4.0. No new personal data. | Claude for Darren |
 | 2 Dec 2026 | **Vehicle QR sheet** `/fleet/qr/sheet`: one A4 page per vehicle (registration and call sign at the top) with four codes: daily check for that vehicle, vehicle defect, out of service, incident report. Pick one vehicle or all (one page each). `/api/fleet/qr` also returns `shared` (defect/oos/report codes). Button in Fleet → Crew QR forms. Guide v4.1. No new personal data. | Claude for Darren |
 | 2 Dec 2026 | **Mileage on Add / Edit vehicle.** New columns `vehicles.mileage`, `mileage_at`, `mileage_by` (manager name). Vehicles list shows the newer of the manager's entry and the latest daily-check mileage (`lastMileageSource` MANAGER/CHECK; "(entered)" label). Unchanged box on edit isn't sent, so a newer check isn't overwritten. Guide v4.2. No new personal data beyond the manager's name. | Claude for Darren |
+| 2 Dec 2026 | **Rota.** New section switch `rota` (sidebar ROTA: Frontline Rota `/rota/frontline`, Events Rota `/rota/events`). Crew list (no sign-in) on Staff → Crew / Removed crew (`/api/crew`, table `crew_members`); managers can be rostered via `users.grade`. Frontline: week grid by call sign (vehicles list), shifts with 2 crew places, type/status/area, repeat, copy last week (as Draft), print, CSV (`rota_shifts`, `rota_shift_crew`, refs FL-xxxx). Events (option A): events with any number of vehicles/teams, each with times and any number of crew places with grade needed (`rota_events`, `rota_event_resources`, `rota_event_places`, refs EV-xxxx). Server refuses double booking across both rotas and a vehicle on two jobs at once. New table names avoid the old start-up DROP list. All new tables in backups/restore. GDPR: export (`crewRecords`, `rotaShifts`, `rotaEventPlaces`), anonymise (crew details removed, history kept), retention (removed crew anonymised after the leavers period), privacy notice. Previewed on branch `rota-preview` first. Guide v4.3. | Claude for Darren |
