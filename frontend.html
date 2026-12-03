@@ -776,6 +776,8 @@ const api = {
   saveGasCylinder: (id, c) => request(`/ipc/gases/${id}`, { method: 'PUT', body: c }),
   listGasMovements: () => request('/ipc/gas-movements'),
   getPublicGasSetup: () => request('/public/gases/setup'),
+  getPublicIpcSetup: () => request('/public/ipc/setup'),
+  publicIpcAudit: (d) => request('/public/ipc/audits', { method: 'POST', body: d }),
   publicGasSignOut: (d) => request('/public/gases/sign-out', { method: 'POST', body: d }),
   publicGasSignIn: (d) => request('/public/gases/sign-in', { method: 'POST', body: d }),
   publicBagSignOut: (data) => request('/public/drug-bags/sign-out', { method: 'POST', body: data }),
@@ -12896,7 +12898,10 @@ function IpcDashboard() {
     <div>
       <div className="page-header">
         <div><h1>IPC Dashboard</h1><div className="page-sub">Infection prevention and control audits, actions and medical gases</div></div>
-        <button className="btn btn-primary" onClick={() => setStarting({})}>+ New audit</button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <a className="btn btn-ghost" href="/ipc/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print audit QR codes</a>
+          <button className="btn btn-primary" onClick={() => setStarting({})}>+ New audit</button>
+        </div>
       </div>
       {error && <div className="error-banner">{error}</div>}
       <div className="kpi-grid kpi-grid-5">
@@ -12965,7 +12970,7 @@ function IpcDashboard() {
             <tbody>{d.recent.map((a) => (
               <tr key={a.id} className="row-clickable" onClick={() => api.getIpcAudit(a.id).then(setViewing)}>
                 <td><span className="ref-link">{a.ref}</span></td><td>{shortDateStr(a.auditDate)}</td><td>{a.typeName}</td><td>{ipcWhere(a)}</td>
-                <td>{ipcRagBadge(a.score, a.rag)}</td><td>{a.auditorName || '—'}</td>
+                <td>{ipcRagBadge(a.score, a.rag)}</td><td>{a.auditorName || '—'}{a.source === 'QR' && <span className="badge badge-blue" style={{ marginLeft: 6 }}>QR</span>}</td>
               </tr>
             ))}</tbody></table>
         )}
@@ -13168,7 +13173,7 @@ function IpcAuditView({ audit, onClose, onChanged }) {
           <div className="form-field"><label>Score</label><div style={{ fontSize: 20 }}>{ipcRagBadge(a.score, a.rag)}</div><small className="muted">{a.yes} yes · {a.no} no · {a.na} not applicable</small></div>
           <div className="form-field"><label>Date</label><div>{fmtDate(a.auditDate)}</div></div>
           <div className="form-field"><label>Where</label><div>{ipcWhere(a)}</div></div>
-          <div className="form-field"><label>Auditor</label><div>{a.auditorName || '—'}</div>{a.updatedByName && <small className="muted">Last changed by {a.updatedByName}</small>}</div>
+          <div className="form-field"><label>Auditor</label><div>{a.auditorName || '—'}{a.source === 'QR' && <span className="badge badge-blue" style={{ marginLeft: 6 }}>By QR code</span>}</div>{a.updatedByName && <small className="muted">Last changed by {a.updatedByName}</small>}</div>
         </div>
         <div className="ipc-qs" style={{ marginTop: 10 }}>
           {(a.answers || []).map((q, n) => (
@@ -13240,8 +13245,8 @@ function IpcAudits() {
   const avg = audits.filter((a) => a.score !== null);
   const avgScore = avg.length ? Math.round(avg.reduce((s, a) => s + a.score, 0) / avg.length * 10) / 10 : null;
   function exportCsv() {
-    const rows = [['Ref', 'Date', 'Audit', 'Station', 'Vehicle', 'What was audited', 'Score %', 'Yes', 'No', 'N/A', 'Auditor']]
-      .concat(audits.map((a) => [a.ref, a.auditDate, a.typeName, a.station || '', a.vehicleReg || '', a.subject || '', a.score ?? '', a.yes, a.no, a.na, a.auditorName || '']));
+    const rows = [['Ref', 'Date', 'Audit', 'Station', 'Vehicle', 'What was audited', 'Score %', 'Yes', 'No', 'N/A', 'Auditor', 'Filled in']]
+      .concat(audits.map((a) => [a.ref, a.auditDate, a.typeName, a.station || '', a.vehicleReg || '', a.subject || '', a.score ?? '', a.yes, a.no, a.na, a.auditorName || '', a.source === 'QR' ? 'QR code' : 'Dynamo']));
     const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
@@ -13252,7 +13257,10 @@ function IpcAudits() {
     <div>
       <div className="page-header">
         <div><h1>IPC Audits</h1><div className="page-sub">Every infection prevention and control audit, its score and actions</div></div>
-        <button className="btn btn-primary" onClick={() => setCreating(true)}>+ New audit</button>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <a className="btn btn-ghost" href="/ipc/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print audit QR codes</a>
+          <button className="btn btn-primary" onClick={() => setCreating(true)}>+ New audit</button>
+        </div>
       </div>
       {error && <div className="error-banner">{error}</div>}
       <div className="tabs">
@@ -13280,7 +13288,7 @@ function IpcAudits() {
                 <tbody><Paged items={audits} table>{(page) => page.map((a) => (
                   <tr key={a.id} className="row-clickable" onClick={() => api.getIpcAudit(a.id).then(setViewing)}>
                     <td><span className="ref-link">{a.ref}</span></td><td>{shortDateStr(a.auditDate)}</td><td>{a.typeName}</td><td>{ipcWhere(a)}</td>
-                    <td>{ipcRagBadge(a.score, a.rag)}</td><td>{a.openActions ? <span className="badge badge-amber">{a.openActions}</span> : <span className="muted">—</span>}</td><td>{a.auditorName || '—'}</td>
+                    <td>{ipcRagBadge(a.score, a.rag)}</td><td>{a.openActions ? <span className="badge badge-amber">{a.openActions}</span> : <span className="muted">—</span>}</td><td>{a.auditorName || '—'}{a.source === 'QR' && <span className="badge badge-blue" style={{ marginLeft: 6 }}>QR</span>}</td>
                   </tr>
                 ))}</Paged></tbody></table>
             )}
@@ -13497,6 +13505,136 @@ function GasCylinderModal({ cylinder, onClose, onSaved }) {
           <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
           <button type="submit" className="btn btn-primary">{c.id ? 'Save' : 'Add cylinder'}</button>
         </div></div>
+      </form>
+    </div>
+  );
+}
+
+// ---- Public IPC audit form (no login): /ipc-audit ----
+function PublicIpcAudit() {
+  const params = new URLSearchParams(window.location.search);
+  const [setup, setSetup] = useState(null);
+  const [typeId, setTypeId] = useState(params.get('audit') || '');
+  const [station, setStation] = useState(params.get('station') || '');
+  const [vehicleId, setVehicleId] = useState('');
+  const [subject, setSubject] = useState('');
+  const [name, setName] = useState('');
+  const [answers, setAnswers] = useState({});
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(null);
+  useEffect(() => {
+    api.getPublicIpcSetup().then((s) => {
+      setSetup(s);
+      const vreg = (params.get('vehicle') || '').replace(/\s+/g, '').toUpperCase();
+      const v = vreg && s.vehicles.find((x) => x.reg.replace(/\s+/g, '').toUpperCase() === vreg);
+      if (v) setVehicleId(String(v.id));
+      if (params.get('audit') && !s.types.find((t) => String(t.id) === params.get('audit'))) setTypeId('');
+    }).catch((e) => setError(e.message || 'Could not load the form'));
+  }, []);
+  const type = setup?.types.find((t) => String(t.id) === typeId);
+  const qs = type?.questions || [];
+  const set = (qid, k, v) => setAnswers({ ...answers, [qid]: { ...(answers[qid] || {}), [k]: v } });
+  const answered = qs.filter((q) => answers[q.id]?.answer).length;
+  const yes = qs.filter((q) => answers[q.id]?.answer === 'YES').length, no = qs.filter((q) => answers[q.id]?.answer === 'NO').length;
+  const score = yes + no ? Math.round(yes / (yes + no) * 1000) / 10 : null;
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    if (answered < qs.length) { setError(`Answer every question (${qs.length - answered} left).`); return; }
+    setBusy(true);
+    try {
+      setDone(await api.publicIpcAudit({ typeId: Number(typeId), station: type.fixedStation || station, vehicleId: vehicleId || null, subject, name, notes,
+        answers: qs.map((q) => ({ qid: q.id, answer: answers[q.id].answer, note: answers[q.id].note || '' })) }));
+      window.scrollTo(0, 0);
+    } catch (err) { setError(err.message || 'Something went wrong — please try again'); } finally { setBusy(false); }
+  }
+  function another() { setAnswers({}); setNotes(''); setSubject(''); setDone(null); setError(''); }
+  const brand = (<div className="public-report-brand"><div className="brand-icon brand-icon-light"><span className="brand-icon-letter">D</span><span className="brand-icon-dot"></span></div>DYNAMO</div>);
+  if (done) {
+    return (
+      <div className="public-report-page"><div className="public-report-card">{brand}
+        <h1>Audit sent</h1>
+        <div className={done.rag === 'GREEN' ? 'success-banner' : 'warning-banner'} style={{ marginTop: 10 }}>
+          Thank you. Audit {done.ref} scored <strong>{done.score === null ? '—' : `${done.score}%`}</strong>.
+          {done.noCount ? ` ${done.noCount} item${done.noCount === 1 ? '' : 's'} didn't meet the standard; managers will see them in Dynamo. If anything is unsafe, tell a manager now.` : ''}
+        </div>
+        <button type="button" className="btn btn-primary" onClick={another}>Do another audit</button>
+      </div></div>
+    );
+  }
+  return (
+    <div className="public-report-page">
+      <form className="public-report-card" onSubmit={submit} style={{ maxWidth: 640 }}>
+        {brand}
+        <h1>IPC audit</h1>
+        <div className="page-sub">Infection prevention and control</div>
+        {error && <div className="error-banner" style={{ marginTop: 10 }}>{error}</div>}
+        {!setup ? <div className="page-loading">Loading…</div> : (
+          <>
+            <div className="form-grid" style={{ marginTop: 12 }}>
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Audit</label>
+                <select value={typeId} onChange={(e) => { setTypeId(e.target.value); setAnswers({}); }} required>
+                  <option value="" disabled>Choose the audit</option>
+                  {setup.types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+                </select>
+              </div>
+              {type?.target === 'STATION' && (
+                <div className="form-field"><label>Station</label>
+                  {type.fixedStation ? <div style={{ paddingTop: 6 }}>{type.fixedStation}</div> : (
+                    <select value={station} onChange={(e) => setStation(e.target.value)} required>
+                      <option value="" disabled>Choose</option>{setup.stations.map((s) => <option key={s}>{s}</option>)}
+                    </select>
+                  )}
+                </div>
+              )}
+              {type?.target === 'VEHICLE' && (
+                <div className="form-field"><label>Vehicle</label>
+                  <select value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} required>
+                    <option value="" disabled>Choose the vehicle</option>
+                    {setup.vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}
+                  </select>
+                </div>
+              )}
+              {type?.target === 'OTHER' && (
+                <div className="form-field"><label>What are you auditing?</label><input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Make ready bag 12" required /></div>
+              )}
+              {type && <div className="form-field"><label>Your name</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" required /></div>}
+            </div>
+            {type && (
+              <>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, margin: '14px 0 6px' }}>
+                  <strong>Questions</strong>
+                  <span className="muted" style={{ fontStyle: 'normal', fontSize: 12 }}>{answered}/{qs.length}</span>
+                  <span style={{ marginLeft: 'auto', fontSize: 14 }}>Score: {score === null ? '—' : <strong>{score}%</strong>}</span>
+                </div>
+                <div className="ipc-qs">
+                  {qs.map((q, n) => {
+                    const a = answers[q.id] || {};
+                    return (
+                      <div key={q.id} className={'ipc-q' + (a.answer === 'NO' ? ' ipc-q-no' : '')}>
+                        <div className="ipc-q-text" style={{ marginBottom: 6 }}><span className="muted" style={{ fontStyle: 'normal' }}>{n + 1}.</span> {q.text}</div>
+                        <div className="ipc-yn">
+                          {[['YES', 'Yes'], ['NO', 'No'], ['NA', 'N/A']].map(([v, l]) => (
+                            <button type="button" key={v} style={{ flex: 1, padding: '9px 0' }} className={'ipc-yn-btn ipc-yn-' + v.toLowerCase() + (a.answer === v ? ' active' : '')} onClick={() => set(q.id, 'answer', v)}>{l}</button>
+                          ))}
+                        </div>
+                        {a.answer === 'NO' && <input style={{ marginTop: 6, width: '100%' }} value={a.note || ''} onChange={(e) => set(q.id, 'note', e.target.value)} placeholder="What was wrong?" />}
+                      </div>
+                    );
+                  })}
+                </div>
+                <div className="form-field" style={{ marginTop: 10 }}>
+                  <label>Anything else (optional)</label>
+                  <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="No patient details or names of colleagues, please." />
+                </div>
+                <button type="submit" className="btn btn-primary" disabled={busy} style={{ width: '100%', marginTop: 8 }}>{busy ? 'Sending…' : 'Send audit'}</button>
+              </>
+            )}
+          </>
+        )}
       </form>
     </div>
   );
@@ -13838,6 +13976,7 @@ function AppRoutes() {
       <Route path="/oos" element={<PublicOos />} />
       <Route path="/drug-bag" element={<PublicDrugBag />} />
       <Route path="/gases" element={<PublicGases />} />
+      <Route path="/ipc-audit" element={<PublicIpcAudit />} />
       <Route path="/set-password" element={<SetPassword />} />
       <Route
         path="/*"
