@@ -67,7 +67,7 @@ flowchart TD
   S7 --> S7a[Settings] --> G[/guide/]
   D --> S8[Admin, admins only]
   S8 --> S8a[System Health] & S8b[Backups] & S8c[Audit Log]
-  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/] & Q4[/apply/] & Q5[/defect/] & Q6[/oos/] & Q7[/gases/]
+  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/] & Q4[/apply/] & Q5[/defect/] & Q6[/oos/] & Q7[/gases/] & Q8[/ipc-audit/]
   P --> P1[/privacy/] & P2[/gdpr admins/]
 ```
 
@@ -117,6 +117,7 @@ Any unknown address sends you to the Dashboard.
 | Out of service (OOS) | `/oos` (one code for all vehicles; `&defect=<id>` links a defect) | Start/finish times, reason, crew names; same code again to go back in service | `/fleet/qr/oos` (A4 poster or 9 stickers, no sign-in) |
 | Vehicle QR sheet | `/fleet/qr/sheet` (`?vehicle=<id>` picks one) | One A4 page per vehicle with all four crew codes: that vehicle's daily check, vehicle defect, out of service, incident report. Needs a manager sign-in (reads `/api/fleet/qr`, which now also returns the shared codes) | Fleet Management → Crew QR forms → Print vehicle sheets |
 | Drug bag | `/drug-bag` | Sign a drug bag out or in | `/medication/qr` |
+| IPC audit | `/ipc-audit` (`?audit=<type id>&station=<station>` or `&vehicle=<reg>` pre-selects) | Fill in any active IPC audit without signing in: name, station / vehicle / what was audited, Yes/No/N/A answers with a note for each No, notes. Scored like manager audits; saved with `source='QR'`. Dates within the last 14 days; Luton Base / Stevenage only; 30 per hour per connection. Setup shows questions, stations and vehicle numbers only | `/ipc/qr` (stickers, 6 per A4; needs a manager sign-in to list them) |
 | Medical gases | `/gases` | Sign an oxygen / Entonox cylinder out (cylinder, name, vehicle) or in (how full). Cylinder list shows no names; expired cylinders can't be signed out; 40 per hour per connection | `/ipc/gases/qr` (A4 poster or 9 stickers, no sign-in) |
 | Incident QR print page | `/report/qr` (image `/report/qr.svg`) | Printable incident-report QR: A4 poster or 9 stickers. Holds only the public form address, no sign-in needed. | Incident Reporting → Show QR code → Print QR code |
 | Job application form | `/apply` (`?job=<id>` pre-selects a vacancy; QR image `/apply/qr.svg`) | Candidates apply for open public vacancies or generally; optional CV; privacy consent; spam trap; 10 per hour per connection | Recruitment Centre → Application form tab |
@@ -129,7 +130,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v4.6; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v4.7; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -152,7 +153,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/fleet/*` | Fleet |
 | `/api/rota/*` (shifts, copy-week, events, resources, people, availability, summary) | Rota |
 | `/api/crew*` | Crew list (Staff → Crew; Resources or Rota) |
-| `/api/ipc/*` (summary, types, settings, audits, actions, gases, gas-movements) | Infection Prevention and Control |
+| `/api/ipc/*` (summary, types, settings, audits, actions, gases, gas-movements, qr) | Infection Prevention and Control |
 | `/api/staff*`, `/api/case-notes` | Resources |
 | `/api/settings` | Settings |
 | `/api/staff/:id/link`, `/api/staff/reset-password` | Make one-time invite / reset links (Staff page, Settings) |
@@ -163,7 +164,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/email/status`, `/settings`, `/test`, `/digest-now` | Settings → Emails from Dynamo (status for managers; changes admins only) |
 | `/api/staff/invite-all` | Staff page: email invites to everyone not set up (admins only) |
 | `/api/backups`, `/run`, `/test`, `/restore`, `/settings`, `/purge`, `/download`, `/upload` | Backups page (admins only) |
-| `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*`, `/api/public/gases*`, `/api/public/vacancies`, `/api/public/apply` | Crew QR pages and the job application form (no login) |
+| `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*`, `/api/public/gases*`, `/api/public/ipc*`, `/api/public/vacancies`, `/api/public/apply` | Crew QR pages and the job application form (no login) |
 | `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
 | `/api/cron/sweep`, `/api/digest/run` | Deadline sweep, weekly digest (need `DIGEST_SECRET`) |
 | `/api/assets*` | **Leftover code.** Company Assets was removed on 6 Nov; this code is still in `index.tsx` but not connected. Safe to delete in a future tidy-up. |
@@ -256,3 +257,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 3 Dec 2026 | **Merging duplicate incidents.** On an incident: *Merge a duplicate into this incident* (`POST /api/incidents/:keepId/merge {sourceId}`; managers with Safety & Compliance). The duplicate's attachments, corrective actions, safety alerts, Datix documents, CD register links and policy links move to the kept incident; kept incident takes the higher severity and any RIDDOR/CQC/harm flag; duplicate is closed, read-only, `incidents.merged_into_id`/`merged_at` set. Everything moved is recorded in new table `incident_merges` (in backups/restore) so an admin can undo (`POST /api/incidents/:id/unmerge`). Joined reference (`displayRef`, e.g. `0009 + 0010`) in list, dashboard and incident header; merged reports shown inside the kept incident (opening it logs a VIEWED entry on each duplicate); duplicates hidden from the list unless *Show merged duplicates* is ticked and not counted twice on the dashboard. Previewed on branch `merge-preview`. Guide v4.4. No new personal data. | Claude for Darren |
 | 3 Dec 2026 | **Southall removed** (no longer an MES station): incident QR form Location dropdown is now LUTON BASE / STEVENAGE; rota area suggestions Luton / Stevenage; guide updated. Existing records that say Southall are kept unchanged. Guide v4.5. | Claude for Darren |
 | 3 Dec 2026 | **Infection Prevention and Control (IPC).** New section switch `ipc` (sidebar: IPC Dashboard `/ipc`, IPC Audits `/ipc/audits`, Medical Gases `/ipc/gases`). Audits filled in by managers only (Darren's choice): 13 starter audit types with standard questions (`ipc_audit_types`, seeded by key, admins edit questions/frequency/active; existing audits keep their own copy of the questions). Answers Yes/No/N/A; score = Yes ÷ (Yes + No); green ≥95, amber ≥85 (`app_settings.ipc_green/ipc_amber`, admins). Refs IPC-xxxx (`ipc_audits`), actions with owner/due (`ipc_actions`). Dashboard due status per station (Luton Base, Stevenage) or per vehicle from each type's frequency. Medical gases register (`gas_cylinders`) and movements (`gas_movements`) with public QR form `/gases` (`/api/public/gases/setup`, `/sign-out`, `/sign-in`) and print page `/ipc/gases/qr`. All new tables in backups/restore. GDPR: export (`ipcAudits`, `ipcActionsOwned`, `medicalGasMovements`), anonymise (auditor and gas names), retention (gas names removed after the medication records period), privacy notice. Previewed on branch `ipc-preview`. Guide v4.6. | Claude for Darren |
+| 3 Dec 2026 | **IPC audits by QR code (no login)** — Darren's choice, changing the earlier managers-only rule. Public form `/ipc-audit` (`GET /api/public/ipc/setup`, `POST /api/public/ipc/audits`; name required; same scoring; 14-day date window; 30/hour/IP), new column `ipc_audits.source` (DYNAMO / QR; blue QR label and CSV column). QR codes from `GET /api/ipc/qr` (general + per audit and station / per vehicle) printed at `/ipc/qr`; *Print audit QR codes* buttons on IPC Dashboard and IPC Audits. Privacy notice line updated. Previewed on branch `ipc-qr-preview`. Guide v4.7. | Claude for Darren |

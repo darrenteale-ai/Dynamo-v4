@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 3 December 2026 (IPC audits by QR code)
+
+- **IPC audits can now be filled in by anyone with the QR code, without signing in** (Darren's decision). New personal data: the name the person types (stored as the auditor's name, `ipc_audits.source = 'QR'`) and any notes. The public form shows only questions, stations and vehicle numbers (no names or past results), asks for no patient details or colleagues' names, and is rate-limited. Covered by the existing subject access export (matched on auditor name and notes), anonymise and privacy notice (updated to mention the QR code). No new outside service.
+
 ## Update — 3 December 2026 (Infection Prevention and Control)
 
 - **IPC audits and medical gases.** New personal data: the **auditor's name** on each IPC audit (managers only; audits don't record the names of staff observed, and the notes box says so) and **crew names on medical gas cylinder sign-outs / sign-ins** made through the no-login QR form `/gases` (name, cylinder, vehicle and call sign, times, level, notes). Access: managers/admins with the IPC section (server-enforced); the public form's cylinder list shows no names. Covered by: subject access export (`ipcAudits`, `ipcActionsOwned`, `medicalGasMovements`), anonymise (auditor and gas movement names replaced), retention (gas movement names and notes removed after the "Medication records" period; audits kept as infection control records), backups, privacy notice (new lines for both, and gas records added to the medication retention line). Lawful basis: legal obligation / legitimate interests in infection control and medicines management (oxygen and Entonox are medicines). No new outside service.
