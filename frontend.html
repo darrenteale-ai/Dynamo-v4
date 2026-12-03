@@ -802,6 +802,13 @@ const api = {
   addRotaResource: (eventId, data) => request(`/rota/events/${eventId}/resources`, { method: 'POST', body: data }),
   updateRotaResource: (id, data) => request(`/rota/resources/${id}`, { method: 'PUT', body: data }),
   deleteRotaResource: (id) => request(`/rota/resources/${id}`, { method: 'DELETE' }),
+  kpiFields: () => request('/kpi/fields'),
+  kpiWeeks: () => request('/kpi/weeks'),
+  kpiWeek: (w) => request(`/kpi/weeks/${w}`),
+  saveKpiWeek: (w, data) => request(`/kpi/weeks/${w}`, { method: 'PUT', body: data }),
+  kpiAutofill: (w) => request('/kpi/autofill', { params: { week: w } }),
+  saveKpiTargets: (t) => request('/kpi/targets', { method: 'PUT', body: t }),
+  publicKpi: () => request('/public/kpi'),
 };
 
 async function downloadBlob(path) {
@@ -934,6 +941,7 @@ const HELP_TOPICS = [
   ['/controlled-drugs', 'sec-controlled-medication', 'Controlled medication'],
   ['/datix', 'sec-datix-documents', 'Datix documents'],
   ['/fleet', 'sec-fleet-management', 'Fleet management'],
+  ['/meetings/kpis', 'sec-weekly-kpis', 'Weekly KPIs'],
   ['/rota/frontline', 'sec-frontline-rota', 'Frontline rota'],
   ['/rota/events', 'sec-events-rota', 'Events rota'],
   ['/staff', 'sec-staff-accounts', 'Staff accounts'],
@@ -1104,6 +1112,7 @@ function buildNav(user) {
     nav.push({ section: "MANAGERS' MEETINGS", items: [
       { to: '/meetings/daily', label: 'Daily Meeting', icon: '🗓️' },
       { to: '/meetings/weekly', label: 'Weekly Meeting', icon: '📋' },
+      { to: '/meetings/kpis', label: 'Weekly KPIs', icon: '📊' },
     ] });
   }
   if (isAdmin && canUse(user, 'medication')) {
@@ -1182,6 +1191,7 @@ function Layout({ children }) {
   const pageTitle = location.pathname.startsWith('/meetings/daily') ? 'Daily Meeting'
     : location.pathname.startsWith('/meetings/weekly') ? 'Weekly Meeting'
     : location.pathname.startsWith('/fleet') ? 'Fleet Management'
+    : location.pathname.startsWith('/meetings/kpis') ? 'Weekly KPIs'
     : location.pathname.startsWith('/rota/frontline') ? 'Frontline Rota'
     : location.pathname.startsWith('/rota/events') ? 'Events Rota'
     : location.pathname.startsWith('/datix') ? 'Datix'
@@ -11668,6 +11678,313 @@ function ResourceModal({ event, resource, vehicles, people, onClose, onSaved }) 
   );
 }
 
+// ---------------------------------------------------------------------------
+// Weekly crew KPIs (3 Dec 2026): managers' entry screen + public crew page.
+// ---------------------------------------------------------------------------
+function kpiFmtTime(secs) {
+  if (secs === undefined || secs === null || secs === '') return '';
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  if (h) return `${h}h ${m}m${s ? ` ${s}s` : ''}`;
+  if (m) return `${m}m ${String(s).padStart(2, '0')}s`;
+  return `${s} secs`;
+}
+function kpiTimeInput(secs) {
+  if (secs === undefined || secs === null) return '';
+  const h = Math.floor(secs / 3600), m = Math.floor((secs % 3600) / 60), s = secs % 60;
+  return h ? `${h}:${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` : m ? `${m}:${String(s).padStart(2, '0')}` : String(s);
+}
+function kpiFmt(kind, v) {
+  if (v === undefined || v === null || v === '') return '—';
+  if (kind === 'pct') return `${Number(v).toLocaleString('en-GB', { maximumFractionDigits: 2 })}%`;
+  if (kind === 'time') return kpiFmtTime(v);
+  if (kind === 'num') return Number(v).toLocaleString('en-GB', { maximumFractionDigits: 1 });
+  return String(v);
+}
+function kpiWeekLabel(ws) {
+  const a = new Date(`${ws}T12:00`), b = new Date(a); b.setDate(b.getDate() + 6);
+  const f = (d, y) => d.toLocaleDateString('en-GB', { day: 'numeric', month: 'short', ...(y ? { year: 'numeric' } : {}) });
+  return `${f(a)} – ${f(b, true)}`;
+}
+const KPI_STATUS_COLOURS = { GREEN: '#047857', AMBER: '#b45309', RED: '#b91c1c' };
+
+function WeeklyKpis() {
+  const lastMon = localDateStr(addDays(mondayOf(new Date()), -7));
+  const [week, setWeek] = useState(lastMon);
+  const [meta, setMeta] = useState(null);
+  const [weeks, setWeeks] = useState([]);
+  const [form, setForm] = useState({});
+  const [record, setRecord] = useState(null);
+  const [previous, setPrevious] = useState(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [showTargets, setShowTargets] = useState(false);
+
+  useEffect(() => { api.kpiFields().then(setMeta).catch((e) => setError(e.message)); }, []);
+  function loadWeeks() { api.kpiWeeks().then(setWeeks).catch(() => {}); }
+  useEffect(loadWeeks, []);
+  useEffect(() => {
+    if (!meta) return;
+    setMsg(''); setError('');
+    api.kpiWeek(week).then((r) => {
+      setRecord(r.week); setPrevious(r.previous);
+      const d = r.week?.data || {};
+      const f = {};
+      meta.fields.forEach((x) => { if (d[x.key] !== undefined) f[x.key] = x.kind === 'time' ? kpiTimeInput(d[x.key]) : String(d[x.key]); });
+      setForm(f);
+    }).catch((e) => setError(e.message));
+  }, [week, meta]);
+
+  const set = (k) => (e) => setForm({ ...form, [k]: e.target.value });
+  async function autofill() {
+    try {
+      const a = await api.kpiAutofill(week);
+      const f = { ...form };
+      ['nextWeekFilled', 'nextWeekPartial', 'oosHours', 'oosPct', 'oosReason1', 'oosReason2', 'oosReason3'].forEach((k) => {
+        if (a[k] !== undefined && a[k] !== null) f[k] = String(a[k]);
+      });
+      setForm(f);
+      setMsg(`Filled from Dynamo: next week's shifts (from the rota, week of ${new Date(`${a.nextWeekFrom}T12:00`).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}) and out of service time and reasons (from the out of service log). Check them before saving.`);
+    } catch (e) { setError(e.message); }
+  }
+  async function save(publish) {
+    setBusy(true); setError(''); setMsg('');
+    try {
+      const r = await api.saveKpiWeek(week, { data: form, published: publish });
+      setRecord(r.week);
+      setMsg(publish ? 'Published. Crews can see this week on the KPI page now.' : 'Saved as a draft. Crews can\'t see it until you publish.');
+      loadWeeks();
+    } catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+  if (!meta) return <div className="page-loading">{error || 'Loading…'}</div>;
+  const field = (key, extra) => {
+    const f = meta.fields.find((x) => x.key === key);
+    const prev = previous?.data?.[key];
+    return (
+      <div className={'form-field' + (f.kind === 'text' ? ' form-field-wide' : '')} style={f.kind === 'text' ? { gridColumn: '1 / -1' } : undefined} key={key}>
+        <label>{f.label}{f.kind === 'pct' ? ' (%)' : f.kind === 'time' ? ' (mm:ss)' : ''}{!f.public && <span className="badge badge-grey" style={{ marginLeft: 6 }}>Not shown to crews</span>}</label>
+        {f.kind === 'text'
+          ? <textarea rows={f.public ? 2 : 4} value={form[key] || ''} onChange={set(key)} placeholder={extra} />
+          : <input value={form[key] || ''} onChange={set(key)} inputMode="decimal" placeholder={extra} />}
+        {prev !== undefined && f.kind !== 'text' && <small className="muted">Previous week: {kpiFmt(f.kind, prev)}</small>}
+      </div>
+    );
+  };
+  const planned = Number(form.shiftsPlanned), provided = Number(form.shiftsProvided);
+  const compliance = planned > 0 && Number.isFinite(provided) ? Math.round(provided / planned * 1000) / 10 : null;
+  const kpiUrl = `${window.location.origin}/kpi`;
+
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>Weekly KPIs</h1><div className="page-sub">Enter last week's figures and publish them to the crew KPI page</div></div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <a className="btn btn-ghost" href="/kpi" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open crew page</a>
+          <a className="btn btn-ghost" href="/kpi/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR code</a>
+          <button className="btn btn-ghost" onClick={() => setShowTargets(true)}>Targets</button>
+        </div>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      {msg && <div className="success-banner">{msg}</div>}
+      <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+        <div style={{ fontWeight: 700 }}>Week reported</div>
+        <button className="btn btn-ghost btn-sm" onClick={() => setWeek(localDateStr(addDays(new Date(`${week}T12:00`), -7)))} aria-label="Previous week">‹</button>
+        <div style={{ fontWeight: 700 }}>{kpiWeekLabel(week)}</div>
+        <button className="btn btn-ghost btn-sm" onClick={() => setWeek(localDateStr(addDays(new Date(`${week}T12:00`), 7)))} aria-label="Next week">›</button>
+        {record ? (record.published
+          ? <span className="badge badge-green">Published {shortDateStr(record.publishedAt)}</span>
+          : <span className="badge badge-amber">Draft — not shown to crews</span>)
+          : <span className="badge badge-grey">Not started</span>}
+        {record?.updatedByName && <span className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>Last saved by {record.updatedByName}</span>}
+        <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={autofill}>Fill from Dynamo</button>
+      </div>
+
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Shift fill</h3>
+        <div className="form-grid">
+          {field('shiftsPlanned', 'e.g. 70')}{field('shiftsProvided', 'e.g. 63')}
+          <div className="form-field"><label>Shift compliance</label><div style={{ padding: '8px 0', fontWeight: 700 }}>{compliance !== null ? `${compliance}%` : '—'}</div><small className="muted">Worked out from the two boxes</small></div>
+          {field('dayCancellations', 'e.g. 1')}{field('skillMix', 'e.g. 74.6')}{field('logOnCompliance', 'e.g. 100')}
+          {field('pfshHours', 'e.g. 1245')}{field('pfshPct', 'e.g. 91.68')}
+          {field('thisWeekNotes', 'e.g. 9 shifts filled today, 9 tomorrow. Stevenage night shift unfilled. Saturday being discussed, Sunday filled.')}
+          {field('nextWeekFilled', 'e.g. 41')}{field('nextWeekPartial', 'e.g. 26')}
+        </div>
+      </div>
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Quality</h3>
+        <div className="form-grid">
+          {field('datixOpen', 'e.g. 7')}{field('epcr', 'e.g. 91.5')}
+          {field('datixNotes', 'e.g. 26800: one statement required. 27484: reopened, locality team dealing…')}
+        </div>
+      </div>
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Metrics</h3>
+        <div className="form-grid">
+          {field('mobilisation', 'e.g. 0:20')}{field('onSceneNotConveyed', 'e.g. 70:56')}{field('onSceneConveyed', 'e.g. 43:32')}
+          {field('handoverToClear', 'e.g. 12:03')}{field('conveyance', 'e.g. 61.36')}{field('oosPct', 'e.g. 3.80')}{field('oosHours', 'e.g. 25')}
+          {field('oosReason1', 'e.g. Defective vehicle')}{field('oosReason2', 'e.g. ePCR over 15')}{field('oosReason3', 'e.g. Welfare')}
+          {field('metricsNotes', 'e.g. longest on-scene jobs and job numbers, call signs with high out of service')}
+        </div>
+      </div>
+      <div className="card">
+        <h3 style={{ marginTop: 0 }}>Message to crews</h3>
+        <div className="form-grid">{field('crewMessage', 'e.g. Thank you for covering the extra shifts this week. Please complete ePCRs before clearing.')}</div>
+        <p className="muted" style={{ fontSize: 12 }}>Crews see the latest published week at <a href="/kpi" target="_blank" rel="noopener">{kpiUrl}</a>. Boxes marked "Not shown to crews" stay on this screen. Don't put names, patient details or job numbers in the boxes crews can see.</p>
+      </div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', marginBottom: 16 }}>
+        <button className="btn btn-ghost" onClick={() => save(false)} disabled={busy}>{record?.published ? 'Unpublish and save as draft' : 'Save draft'}</button>
+        <button className="btn btn-primary" onClick={() => save(true)} disabled={busy}>{busy ? 'Saving…' : record?.published ? 'Save and keep published' : 'Publish to crews'}</button>
+      </div>
+
+      {weeks.length > 0 && (
+        <div className="card table-card">
+          <table className="table">
+            <thead><tr><th>Week</th><th>Status</th><th>Last saved</th></tr></thead>
+            <tbody><Paged items={weeks} table>{(page) => page.map((w) => (
+              <tr key={w.weekStart} className="row-clickable" onClick={() => setWeek(w.weekStart)}>
+                <td>{kpiWeekLabel(w.weekStart)}</td>
+                <td>{w.published ? <span className="badge badge-green">Published</span> : <span className="badge badge-amber">Draft</span>}</td>
+                <td>{shortDateStr(w.updatedAt)}{w.updatedByName ? ` · ${w.updatedByName}` : ''}</td>
+              </tr>
+            ))}</Paged></tbody>
+          </table>
+        </div>
+      )}
+      {showTargets && <KpiTargetsModal meta={meta} onClose={() => setShowTargets(false)} onSaved={(t) => { setMeta({ ...meta, targets: t }); setShowTargets(false); }} />}
+    </div>
+  );
+}
+
+function KpiTargetsModal({ meta, onClose, onSaved }) {
+  const label = (k) => k === 'shiftCompliance' ? 'Shift compliance' : meta.fields.find((f) => f.key === k)?.label || k;
+  const kind = (k) => k === 'shiftCompliance' ? 'pct' : meta.fields.find((f) => f.key === k)?.kind;
+  const defaultBetter = (k) => ['dayCancellations', 'mobilisation', 'onSceneNotConveyed', 'onSceneConveyed', 'handoverToClear', 'oosPct', 'oosHours', 'datixOpen'].includes(k) ? 'low' : 'high';
+  const [t, setT] = useState(() => {
+    const o = {};
+    meta.targetable.forEach((k) => {
+      const cur = meta.targets[k];
+      o[k] = { target: cur ? (kind(k) === 'time' ? kpiTimeInput(cur.target) : String(cur.target)) : '', better: cur?.better || defaultBetter(k) };
+    });
+    return o;
+  });
+  const [error, setError] = useState('');
+  async function save(e) {
+    e.preventDefault();
+    try { const r = await api.saveKpiTargets(t); onSaved(r.targets); } catch (err) { setError(err.message); }
+  }
+  const order = ['shiftCompliance', ...meta.targetable.filter((k) => k !== 'shiftCompliance')];
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 640 }}>
+        <div className="modal-header"><h2>KPI targets</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <p className="muted" style={{ fontStyle: 'normal', fontSize: 13 }}>Optional. With a target, the crew page shows the figure in green (met), amber (within 5%) or red. Leave blank for no colour.</p>
+        <div style={{ maxHeight: '55vh', overflowY: 'auto' }}>
+          {order.map((k) => (
+            <div key={k} style={{ display: 'grid', gridTemplateColumns: '1fr 120px 150px', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+              <div>{label(k)}{kind(k) === 'pct' ? ' (%)' : kind(k) === 'time' ? ' (mm:ss)' : ''}</div>
+              <input value={t[k].target} onChange={(e) => setT({ ...t, [k]: { ...t[k], target: e.target.value } })} placeholder="No target" />
+              <select value={t[k].better} onChange={(e) => setT({ ...t, [k]: { ...t[k], better: e.target.value } })}>
+                <option value="high">Higher is better</option><option value="low">Lower is better</option>
+              </select>
+            </div>
+          ))}
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary">Save targets</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+// ---- Public crew KPI page (no login) ----
+function PublicKpi() {
+  const [d, setD] = useState(null);
+  const [error, setError] = useState('');
+  useEffect(() => { api.publicKpi().then(setD).catch((e) => setError(e.message || 'Could not load')); }, []);
+  const css = `
+    .kpi-pub{max-width:760px;margin:0 auto;padding:16px}
+    .kpi-pub h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:#475569;margin:22px 0 8px}
+    .kpi-tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px}
+    .kpi-tile{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;border-top:4px solid #cbd5e1}
+    .kpi-tile .v{font-size:24px;font-weight:800;line-height:1.15}
+    .kpi-tile .l{font-size:13px;color:#475569;margin-top:2px}
+    .kpi-tile .p{font-size:11px;color:#64748b;margin-top:4px}
+    .kpi-note{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;white-space:pre-wrap;font-size:14px}
+    .kpi-msg{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:12px 14px;white-space:pre-wrap}
+    .kpi-reasons{margin:0;padding-left:20px}
+  `;
+  if (error) return <div className="public-report-page"><div className="public-report-card"><CrewBrand /><div className="error-banner">{error}</div></div></div>;
+  if (!d) return <div className="page-loading">Loading…</div>;
+  if (!d.current) return <div className="public-report-page"><div className="public-report-card"><CrewBrand /><h1>Weekly KPIs</h1><p>No figures have been published yet. Check back after the weekly managers' meeting.</p></div></div>;
+  const c = d.current.data, p = d.previous?.data || {};
+  const kinds = { shiftCompliance: 'pct', shiftsProvided: 'int', dayCancellations: 'int', skillMix: 'pct', logOnCompliance: 'pct', pfshHours: 'num', pfshPct: 'pct',
+    nextWeekFilled: 'int', nextWeekPartial: 'int', datixOpen: 'int', epcr: 'pct', mobilisation: 'time', onSceneNotConveyed: 'time', onSceneConveyed: 'time',
+    handoverToClear: 'time', conveyance: 'pct', oosPct: 'pct', oosHours: 'num' };
+  const tile = (k, label, extra) => {
+    if (c[k] === undefined) return null;
+    const st = d.status[k];
+    const prev = p[k];
+    let trend = null;
+    if (prev !== undefined && prev !== c[k]) {
+      const up = c[k] > prev;
+      const t = d.targets[k];
+      const good = t ? (t.better === 'low' ? !up : up) : null;
+      trend = <span style={{ color: good === null ? '#64748b' : good ? '#047857' : '#b91c1c' }}>{up ? '▲' : '▼'} from {kpiFmt(kinds[k], prev)}</span>;
+    } else if (prev !== undefined) trend = <span>Same as last week</span>;
+    const t = d.targets[k];
+    return (
+      <div className="kpi-tile" style={st ? { borderTopColor: KPI_STATUS_COLOURS[st] } : undefined} key={k}>
+        <div className="v" style={st ? { color: KPI_STATUS_COLOURS[st] } : undefined}>{kpiFmt(kinds[k], c[k])}</div>
+        <div className="l">{label}{extra ? <span> {extra}</span> : null}</div>
+        <div className="p">{trend}{t ? <span>{trend ? ' · ' : ''}Target {t.better === 'low' ? '≤' : '≥'} {kpiFmt(kinds[k], t.target)}</span> : null}</div>
+      </div>
+    );
+  };
+  return (
+    <div style={{ background: '#f4f6f8', minHeight: '100vh' }}>
+      <style>{css}</style>
+      <div className="kpi-pub">
+        <CrewBrand />
+        <h1 style={{ margin: '10px 0 2px' }}>Weekly KPIs</h1>
+        <div className="muted" style={{ fontStyle: 'normal' }}>Week of {kpiWeekLabel(d.current.weekStart)}{d.current.publishedAt ? ` · published ${new Date(d.current.publishedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : ''}</div>
+        {c.crewMessage && <><h2>From the managers</h2><div className="kpi-msg">{c.crewMessage}</div></>}
+        <h2>Shift fill</h2>
+        <div className="kpi-tiles">
+          {tile('shiftCompliance', 'Shift compliance', c.shiftsPlanned !== undefined ? `(${c.shiftsProvided ?? 0} of ${c.shiftsPlanned} shifts)` : '')}
+          {tile('dayCancellations', 'On-the-day cancellations')}
+          {tile('skillMix', 'Skill mix')}
+          {tile('logOnCompliance', 'Log-on compliance')}
+          {tile('pfshPct', 'PFSH provided', c.pfshHours !== undefined ? `(${kpiFmt('num', c.pfshHours)})` : '')}
+          {c.pfshPct === undefined && tile('pfshHours', 'PFSH provided')}
+        </div>
+        {c.thisWeekNotes && <><h2>This week</h2><div className="kpi-note">{c.thisWeekNotes}</div></>}
+        {(c.nextWeekFilled !== undefined || c.nextWeekPartial !== undefined) && (
+          <><h2>Next week</h2><div className="kpi-tiles">{tile('nextWeekFilled', 'Shifts filled')}{tile('nextWeekPartial', 'Shifts partly filled — can you help?')}</div></>
+        )}
+        <h2>Metrics</h2>
+        <div className="kpi-tiles">
+          {tile('mobilisation', 'Mobilisation')}
+          {tile('onSceneNotConveyed', 'On scene (not conveyed)')}
+          {tile('onSceneConveyed', 'On scene (conveyed)')}
+          {tile('handoverToClear', 'Handover to clear')}
+          {tile('conveyance', 'Conveyance')}
+          {tile('oosPct', 'Out of service', c.oosHours !== undefined ? `(${kpiFmt('num', c.oosHours)} hrs)` : '')}
+          {c.oosPct === undefined && tile('oosHours', 'Out of service hours')}
+        </div>
+        {(c.oosReason1 || c.oosReason2 || c.oosReason3) && (
+          <><h2>Top out of service reasons</h2><div className="kpi-note"><ol className="kpi-reasons">{[c.oosReason1, c.oosReason2, c.oosReason3].filter(Boolean).map((r, i) => <li key={i}>{r}</li>)}</ol></div></>
+        )}
+        <h2>Quality</h2>
+        <div className="kpi-tiles">{tile('epcr', 'ePCR')}{tile('datixOpen', 'Datix open')}</div>
+        <p className="muted" style={{ fontSize: 12, marginTop: 20 }}>Figures for the week shown, published by Medical Emergency Solutions managers. ▲▼ compare with the week before.</p>
+      </div>
+    </div>
+  );
+}
+
 function FleetManagement() {
   const [tab, setTab] = useState('vehicles');
   const [summary, setSummary] = useState(null);
@@ -12899,6 +13216,7 @@ function AppRoutes() {
       <Route path="/vdi" element={<PublicVdi />} />
       <Route path="/defect" element={<PublicDefect />} />
       <Route path="/oos" element={<PublicOos />} />
+      <Route path="/kpi" element={<PublicKpi />} />
       <Route path="/drug-bag" element={<PublicDrugBag />} />
       <Route path="/set-password" element={<SetPassword />} />
       <Route
@@ -12913,6 +13231,7 @@ function AppRoutes() {
                 <Route path="/actions" element={<AdminRoute section="safety"><Actions /></AdminRoute>} />
                 <Route path="/safety-alerts" element={<AdminRoute section="safety"><SafetyAlerts /></AdminRoute>} />
                 <Route path="/fleet" element={<AdminRoute section="fleet"><FleetManagement /></AdminRoute>} />
+                <Route path="/meetings/kpis" element={<AdminRoute section="meetings"><WeeklyKpis /></AdminRoute>} />
                 <Route path="/rota/frontline" element={<AdminRoute section="rota"><FrontlineRota /></AdminRoute>} />
                 <Route path="/rota/events" element={<AdminRoute section="rota"><EventsRota /></AdminRoute>} />
                 <Route path="/medication" element={<AdminRoute section="medication"><Medication /></AdminRoute>} />

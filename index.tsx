@@ -123,7 +123,7 @@ async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
     "safety_alerts", "safety_alert_acks", "app_settings", "case_notes", "case_note_entries", "gdpr_log",
-    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "assets", "asset_issues",
+    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "crew_kpi_weeks", "assets", "asset_issues",
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
@@ -282,7 +282,7 @@ async function runRestoreTest(key: string | null, auth: any) {
 const RESTORE_REPLACE = [
   "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
-  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "crew_kpi_weeks", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
@@ -1311,6 +1311,20 @@ async function ensureSchema() {
     )
   `;
 
+  // ---- Weekly crew KPIs (3 Dec 2026) ----
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS kpi_targets JSONB NOT NULL DEFAULT '{}'::jsonb`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS crew_kpi_weeks (
+      id SERIAL PRIMARY KEY,
+      week_start DATE NOT NULL UNIQUE,
+      data JSONB NOT NULL DEFAULT '{}'::jsonb,
+      published BOOLEAN NOT NULL DEFAULT FALSE,
+      published_at TIMESTAMPTZ,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+
   // ---- Medication: drug bags, sign-out / sign-in, history ----
   await sql`
     CREATE TABLE IF NOT EXISTS drug_bags (
@@ -1996,6 +2010,7 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   if ((path === "/api/incidents" || path === "/api/incidents/changes") && method === "GET") return ["safety", "datix"];
   if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
   if (path.startsWith("/api/meetings")) return ["meetings"];
+  if (path.startsWith("/api/kpi")) return ["meetings"];
   if (path.startsWith("/api/policies") || path.startsWith("/api/policy-versions")) return ["policies"];
   if (path.startsWith("/api/compliance")) return ["compliance"];
   if (path.startsWith("/api/recruitment")) return ["recruitment"];
@@ -6972,6 +6987,238 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
   return null;
 }
 
+// ---------------------------------------------------------------------------
+// Weekly crew KPIs (3 Dec 2026). Managers enter each week's figures (some can
+// be filled from Dynamo: rota, out of service log) and publish them. Crews see
+// the latest published week at /kpi (no login, QR code). Only fields marked
+// public ever leave the server on the crew page: totals, no names, no Datix
+// references, no job numbers.
+// ---------------------------------------------------------------------------
+type KpiField = { key: string; label: string; kind: "int" | "num" | "pct" | "time" | "text"; public: boolean; group: string };
+const KPI_FIELDS: KpiField[] = [
+  { key: "shiftsPlanned", label: "Shifts requested", kind: "int", public: true, group: "shifts" },
+  { key: "shiftsProvided", label: "Shifts provided", kind: "int", public: true, group: "shifts" },
+  { key: "dayCancellations", label: "On-the-day cancellations", kind: "int", public: true, group: "shifts" },
+  { key: "skillMix", label: "Skill mix", kind: "pct", public: true, group: "shifts" },
+  { key: "logOnCompliance", label: "Log-on compliance", kind: "pct", public: true, group: "shifts" },
+  { key: "pfshHours", label: "PFSH provided", kind: "num", public: true, group: "shifts" },
+  { key: "pfshPct", label: "PFSH provided %", kind: "pct", public: true, group: "shifts" },
+  { key: "thisWeekNotes", label: "This week", kind: "text", public: true, group: "shifts" },
+  { key: "nextWeekFilled", label: "Next week: filled shifts", kind: "int", public: true, group: "shifts" },
+  { key: "nextWeekPartial", label: "Next week: partly filled shifts", kind: "int", public: true, group: "shifts" },
+  { key: "datixOpen", label: "Datix open", kind: "int", public: true, group: "quality" },
+  { key: "datixNotes", label: "Datix detail (managers only)", kind: "text", public: false, group: "quality" },
+  { key: "epcr", label: "ePCR", kind: "pct", public: true, group: "quality" },
+  { key: "mobilisation", label: "Mobilisation", kind: "time", public: true, group: "metrics" },
+  { key: "onSceneNotConveyed", label: "On scene (not conveyed)", kind: "time", public: true, group: "metrics" },
+  { key: "onSceneConveyed", label: "On scene (conveyed)", kind: "time", public: true, group: "metrics" },
+  { key: "handoverToClear", label: "Handover to clear", kind: "time", public: true, group: "metrics" },
+  { key: "conveyance", label: "Conveyance", kind: "pct", public: true, group: "metrics" },
+  { key: "oosPct", label: "Out of service", kind: "pct", public: true, group: "metrics" },
+  { key: "oosHours", label: "Out of service hours", kind: "num", public: true, group: "metrics" },
+  { key: "oosReason1", label: "Top out of service reason 1", kind: "text", public: true, group: "metrics" },
+  { key: "oosReason2", label: "Top out of service reason 2", kind: "text", public: true, group: "metrics" },
+  { key: "oosReason3", label: "Top out of service reason 3", kind: "text", public: true, group: "metrics" },
+  { key: "metricsNotes", label: "Metric detail, e.g. longest jobs (managers only)", kind: "text", public: false, group: "metrics" },
+  { key: "crewMessage", label: "Message to crews", kind: "text", public: true, group: "message" },
+];
+const KPI_TARGETABLE = KPI_FIELDS.filter((f) => f.kind !== "text").map((f) => f.key).concat(["shiftCompliance"]);
+
+// "70:56" -> 4256 seconds; "1:09:00" -> 4140; "20" -> 20 (seconds); "1h 9m" also accepted.
+function parseKpiTime(v: any): number | null {
+  const s = String(v ?? "").trim().toLowerCase();
+  if (!s) return null;
+  const hm = s.match(/^(?:(\d+)\s*h(?:rs?|ours?)?)?\s*(?:(\d+)\s*m(?:ins?|inutes?)?)?\s*(?:(\d+)\s*s(?:ecs?|econds?)?)?$/);
+  if (hm && (hm[1] || hm[2] || hm[3])) return (Number(hm[1] || 0) * 3600) + (Number(hm[2] || 0) * 60) + Number(hm[3] || 0);
+  const parts = s.split(":").map((p) => Number(p));
+  if (parts.some((p) => !Number.isFinite(p) || p < 0)) return NaN;
+  if (parts.length === 1) return Math.round(parts[0]);
+  if (parts.length === 2) return parts[0] * 60 + parts[1];
+  if (parts.length === 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+  return NaN;
+}
+
+function cleanKpiData(raw: any): { data: Record<string, any>; error?: string } {
+  const data: Record<string, any> = {};
+  for (const f of KPI_FIELDS) {
+    const v = raw?.[f.key];
+    if (v === undefined || v === null || String(v).trim() === "") continue;
+    if (f.kind === "text") { const t = cleanText(v, 2000); if (t) data[f.key] = t; continue; }
+    if (f.kind === "time") {
+      const secs = typeof v === "number" ? Math.round(v) : parseKpiTime(v);
+      if (secs === null) continue;
+      if (!Number.isFinite(secs) || secs > 48 * 3600) return { data, error: `${f.label}: enter a time like 20 (seconds), 12:03 (minutes:seconds) or 1:09:00.` };
+      data[f.key] = secs; continue;
+    }
+    const n = Number(String(v).replace(/[%,\s]/g, ""));
+    if (!Number.isFinite(n) || n < 0) return { data, error: `${f.label}: enter a number.` };
+    if (f.kind === "pct" && n > 100) return { data, error: `${f.label}: a percentage can't be over 100.` };
+    data[f.key] = f.kind === "int" ? Math.round(n) : Math.round(n * 100) / 100;
+  }
+  if (data.shiftsPlanned !== undefined && data.shiftsProvided !== undefined && data.shiftsProvided > data.shiftsPlanned) {
+    return { data, error: "Shifts provided can't be more than shifts requested." };
+  }
+  return { data };
+}
+
+function kpiDerived(d: Record<string, any>) {
+  const out: Record<string, any> = { ...d };
+  if (d.shiftsPlanned) out.shiftCompliance = Math.round((d.shiftsProvided ?? 0) / d.shiftsPlanned * 1000) / 10;
+  return out;
+}
+// Green if the target is met, amber within 5% of it, otherwise red.
+function kpiStatus(value: any, t: any): "GREEN" | "AMBER" | "RED" | null {
+  if (value === undefined || value === null || !t || t.target === undefined || t.target === null || t.target === "") return null;
+  const target = Number(t.target);
+  if (!Number.isFinite(target)) return null;
+  const v = Number(value);
+  if (t.better === "low") {
+    if (v <= target) return "GREEN";
+    return v <= target * 1.05 ? "AMBER" : "RED";
+  }
+  if (v >= target) return "GREEN";
+  return v >= target * 0.95 ? "AMBER" : "RED";
+}
+
+async function kpiTargets(): Promise<Record<string, { target: number; better: "high" | "low" }>> {
+  const [s] = await sql`SELECT kpi_targets FROM app_settings WHERE id = 1`;
+  return (s?.kpi_targets as any) || {};
+}
+
+function kpiWeekStart(v: any): string | null {
+  const d = cleanDate(v);
+  if (!d) return null;
+  const dt = new Date(`${d}T12:00:00Z`);
+  const back = (dt.getUTCDay() + 6) % 7;
+  return new Date(dt.getTime() - back * 86400000).toISOString().slice(0, 10);
+}
+const addDaysStr = (d: string, n: number) => new Date(new Date(`${d}T12:00:00Z`).getTime() + n * 86400000).toISOString().slice(0, 10);
+
+function serializeKpiWeek(r: any, publicOnly: boolean) {
+  if (!r) return null;
+  const raw = (r.data as any) || {};
+  const data: Record<string, any> = {};
+  for (const f of KPI_FIELDS) if (raw[f.key] !== undefined && (!publicOnly || f.public)) data[f.key] = raw[f.key];
+  return {
+    weekStart: toDateStr(r.week_start), published: r.published, publishedAt: r.published_at,
+    ...(publicOnly ? {} : { updatedAt: r.updated_at, updatedByName: r.updated_by_name ?? null }),
+    data: kpiDerived(data),
+  };
+}
+
+// The crew page: latest published week and the one before it (for trends).
+async function publicKpi() {
+  const rows = await sql`SELECT * FROM crew_kpi_weeks WHERE published = TRUE ORDER BY week_start DESC LIMIT 2`;
+  const targets = await kpiTargets();
+  const current = serializeKpiWeek(rows[0], true);
+  const previous = serializeKpiWeek(rows[1], true);
+  const status: Record<string, any> = {};
+  if (current) for (const k of KPI_TARGETABLE) { const s = kpiStatus(current.data[k], targets[k]); if (s) status[k] = s; }
+  const publicTargets: Record<string, any> = {};
+  for (const k of Object.keys(targets)) if (KPI_TARGETABLE.includes(k)) publicTargets[k] = targets[k];
+  return { current, previous, targets: publicTargets, status };
+}
+
+async function handleKpiRequest(req: Request, url: URL, path: string, method: string, ip: string): Promise<Response | null> {
+  if (path === "/api/public/kpi" && method === "GET") {
+    const key = `public-kpi:${ip}`;
+    if (recentAttempts(key, 60 * 1000).length >= 60) return json({ error: "Too many requests. Please wait a minute." }, 429);
+    recordAttempt(key);
+    return json(await publicKpi());
+  }
+  if (!path.startsWith("/api/kpi")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+
+  if (path === "/api/kpi/fields" && method === "GET") {
+    return json({ fields: KPI_FIELDS, targetable: KPI_TARGETABLE, targets: await kpiTargets() });
+  }
+  if (path === "/api/kpi/targets" && method === "PUT") {
+    const b = await req.json().catch(() => ({}));
+    const out: Record<string, any> = {};
+    for (const k of KPI_TARGETABLE) {
+      const t = b?.[k];
+      if (!t || t.target === undefined || t.target === null || String(t.target).trim() === "") continue;
+      const kind = KPI_FIELDS.find((f) => f.key === k)?.kind || "pct";
+      const n = kind === "time" ? parseKpiTime(t.target) : Number(String(t.target).replace(/[%,\s]/g, ""));
+      if (n === null || !Number.isFinite(n) || n < 0) return json({ error: `Target for ${k} isn't a valid number or time.` }, 400);
+      out[k] = { target: n, better: t.better === "low" ? "low" : "high" };
+    }
+    await sql`UPDATE app_settings SET kpi_targets = ${JSON.stringify(out)}::text::jsonb WHERE id = 1`;
+    return json({ targets: out });
+  }
+  if (path === "/api/kpi/weeks" && method === "GET") {
+    const rows = await sql`
+      SELECT k.week_start, k.published, k.published_at, k.updated_at, u.name AS updated_by_name
+      FROM crew_kpi_weeks k LEFT JOIN users u ON u.id = k.updated_by ORDER BY k.week_start DESC LIMIT 104
+    `;
+    return json((rows as any[]).map((r) => ({ weekStart: toDateStr(r.week_start), published: r.published, publishedAt: r.published_at, updatedAt: r.updated_at, updatedByName: r.updated_by_name })));
+  }
+  // Figures Dynamo already holds for a reported week (Mon) and the week after next.
+  if (path === "/api/kpi/autofill" && method === "GET") {
+    const week = kpiWeekStart(url.searchParams.get("week"));
+    if (!week) return json({ error: "Choose the week." }, 400);
+    const next = addDaysStr(week, 14), nextEnd = addDaysStr(week, 20);
+    const shifts = await sql`
+      SELECT s.id, COUNT(c.id) FILTER (WHERE c.crew_id IS NOT NULL OR c.user_id IS NOT NULL)::int AS filled
+      FROM rota_shifts s LEFT JOIN rota_shift_crew c ON c.shift_id = s.id
+      WHERE s.status <> 'CANCELLED' AND s.shift_date BETWEEN ${next}::date AND ${nextEnd}::date GROUP BY s.id
+    `;
+    const start = new Date(`${week}T00:00:00`), end = new Date(`${addDaysStr(week, 7)}T00:00:00`);
+    const oos = await sql`
+      SELECT reason, SUM(EXTRACT(EPOCH FROM (LEAST(COALESCE(ended_at, now()), ${end}) - GREATEST(started_at, ${start})))) AS secs
+      FROM vehicle_oos WHERE started_at < ${end} AND COALESCE(ended_at, now()) > ${start}
+      GROUP BY reason ORDER BY secs DESC
+    `;
+    const [shiftHours] = await sql`
+      SELECT COALESCE(SUM(EXTRACT(EPOCH FROM (end_at - start_at))), 0) AS secs FROM rota_shifts
+      WHERE status <> 'CANCELLED' AND shift_date BETWEEN ${week}::date AND ${addDaysStr(week, 6)}::date
+    `;
+    const oosSecs = (oos as any[]).reduce((n, r) => n + Number(r.secs || 0), 0);
+    const out: Record<string, any> = {
+      nextWeekFilled: (shifts as any[]).filter((s) => s.filled >= 2).length,
+      nextWeekPartial: (shifts as any[]).filter((s) => s.filled < 2).length,
+      nextWeekFrom: next,
+      oosHours: Math.round(oosSecs / 360) / 10,
+      oosReason1: (oos as any[])[0]?.reason ?? null, oosReason2: (oos as any[])[1]?.reason ?? null, oosReason3: (oos as any[])[2]?.reason ?? null,
+    };
+    if (Number(shiftHours.secs) > 0) out.oosPct = Math.round(oosSecs / Number(shiftHours.secs) * 10000) / 100;
+    return json(out);
+  }
+  const wm = path.match(/^\/api\/kpi\/weeks\/(\d{4}-\d{2}-\d{2})$/);
+  if (wm) {
+    const week = kpiWeekStart(wm[1]);
+    if (!week) return json({ error: "Invalid week" }, 400);
+    if (method === "GET") {
+      const [r] = await sql`SELECT k.*, u.name AS updated_by_name FROM crew_kpi_weeks k LEFT JOIN users u ON u.id = k.updated_by WHERE week_start = ${week}`;
+      const [p] = await sql`SELECT * FROM crew_kpi_weeks WHERE week_start < ${week} ORDER BY week_start DESC LIMIT 1`;
+      return json({ week: serializeKpiWeek(r, false), previous: serializeKpiWeek(p, false), weekStart: week });
+    }
+    if (method === "PUT") {
+      const b = await req.json().catch(() => ({}));
+      const { data, error } = cleanKpiData(b.data || {});
+      if (error) return json({ error }, 400);
+      const publish = !!b.published;
+      const [r] = await sql`
+        INSERT INTO crew_kpi_weeks (week_start, data, published, published_at, updated_by, updated_at)
+        VALUES (${week}, ${JSON.stringify(data)}::text::jsonb, ${publish}, ${publish ? new Date() : null}, ${auth.sub}, now())
+        ON CONFLICT (week_start) DO UPDATE SET data = EXCLUDED.data, published = EXCLUDED.published,
+          published_at = CASE WHEN EXCLUDED.published AND NOT crew_kpi_weeks.published THEN now()
+                              WHEN EXCLUDED.published THEN crew_kpi_weeks.published_at ELSE NULL END,
+          updated_by = EXCLUDED.updated_by, updated_at = now()
+        RETURNING *
+      `;
+      return json({ week: serializeKpiWeek(r, false) });
+    }
+    if (method === "DELETE") {
+      await sql`DELETE FROM crew_kpi_weeks WHERE week_start = ${week}`;
+      return json({ ok: true });
+    }
+  }
+  return null;
+}
+
 async function handleRecruitmentRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
   if (!path.startsWith("/api/recruitment")) return null;
   const auth = await getAuth(req);
@@ -10099,6 +10346,14 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     }
+    // Weekly crew KPIs: poster / stickers for the crew page (no sign-in needed).
+    if (path === "/kpi/qr" && method === "GET") {
+      const kpiUrl = `${publicOrigin(req)}/kpi`;
+      const svg = await QRCode.toString(kpiUrl, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+      return new Response(renderReportQrPage(kpiUrl, svg, { title: "Weekly KPIs QR code", head: "WEEKLY KPIs", sub: "How we did last week · shifts, metrics, quality", colour: "#047857" }), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
     if (path === "/medication/qr" && method === "GET") {
       return new Response(DRUG_BAG_QR_PAGE, {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
@@ -10143,6 +10398,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (publicBagResponse) return publicBagResponse;
     const publicApplyResponse = await handlePublicApplyRequest(req, path, method, ip);
     if (publicApplyResponse) return publicApplyResponse;
+    const kpiResponse = await handleKpiRequest(req, url, path, method, ip);
+    if (kpiResponse) return kpiResponse;
     const medStoreResponse = await handleMedStoreRequest(req, url, path, method);
     if (medStoreResponse) return medStoreResponse;
     const medicationResponse = await handleMedicationRequest(req, url, path, method);
