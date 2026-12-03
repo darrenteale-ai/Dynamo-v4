@@ -11780,6 +11780,7 @@ function WeeklyKpis() {
         <div><h1>Weekly KPIs</h1><div className="page-sub">Enter last week's figures and publish them to the crew KPI page</div></div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <a className="btn btn-ghost" href="/kpi" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open crew page</a>
+          <a className="btn btn-ghost" href="/kpi?print=1" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print A4 sheet</a>
           <a className="btn btn-ghost" href="/kpi/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR code</a>
           <button className="btn btn-ghost" onClick={() => setShowTargets(true)}>Targets</button>
         </div>
@@ -11904,6 +11905,9 @@ function PublicKpi() {
   const [d, setD] = useState(null);
   const [error, setError] = useState('');
   useEffect(() => { api.publicKpi().then(setD).catch((e) => setError(e.message || 'Could not load')); }, []);
+  useEffect(() => {
+    if (d && d.current && new URLSearchParams(window.location.search).get('print') === '1') setTimeout(() => window.print(), 400);
+  }, [d]);
   const css = `
     .kpi-pub{max-width:760px;margin:0 auto;padding:16px}
     .kpi-pub h2{font-size:15px;text-transform:uppercase;letter-spacing:.06em;color:#475569;margin:22px 0 8px}
@@ -11915,6 +11919,26 @@ function PublicKpi() {
     .kpi-note{background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;white-space:pre-wrap;font-size:14px}
     .kpi-msg{background:#ecfdf5;border:1px solid #a7f3d0;border-radius:10px;padding:12px 14px;white-space:pre-wrap}
     .kpi-reasons{margin:0;padding-left:20px}
+    .kpi-printbar{display:flex;justify-content:flex-end;margin-top:6px}
+    .kpi-printonly{display:none}
+    @page{size:A4 portrait;margin:10mm}
+    @media print{
+      html,body,#root{background:#fff!important;height:auto!important;min-height:0!important;overflow:visible!important}
+      *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+      #dyn-privacy-link,.kpi-noprint{display:none!important}
+      .kpi-printonly{display:block}
+      .kpi-wrap{background:#fff!important;min-height:0!important}
+      .kpi-pub{max-width:none;padding:0;font-size:12px}
+      .kpi-pub h1{font-size:22px!important;margin:4px 0 0!important}
+      .kpi-pub h2{font-size:11px;margin:10px 0 4px;break-after:avoid}
+      .kpi-tiles{grid-template-columns:repeat(4,1fr);gap:6px}
+      .kpi-tile{padding:6px 8px;border-radius:6px;break-inside:avoid}
+      .kpi-tile .v{font-size:18px}
+      .kpi-tile .l{font-size:11px}
+      .kpi-tile .p{font-size:9.5px;margin-top:2px}
+      .kpi-note,.kpi-msg{padding:6px 10px;font-size:11.5px;border-radius:6px;break-inside:avoid}
+      .kpi-section{break-inside:avoid}
+    }
   `;
   if (error) return <div className="public-report-page"><div className="public-report-card"><CrewBrand /><div className="error-banner">{error}</div></div></div>;
   if (!d) return <div className="page-loading">Loading…</div>;
@@ -11944,9 +11968,10 @@ function PublicKpi() {
     );
   };
   return (
-    <div style={{ background: '#f4f6f8', minHeight: '100vh' }}>
+    <div className="kpi-wrap" style={{ background: '#f4f6f8', minHeight: '100vh' }}>
       <style>{css}</style>
       <div className="kpi-pub">
+        <div className="kpi-printbar kpi-noprint"><button className="btn btn-ghost btn-sm" onClick={() => window.print()}>Print A4 / save as PDF</button></div>
         <CrewBrand />
         <h1 style={{ margin: '10px 0 2px' }}>Weekly KPIs</h1>
         <div className="muted" style={{ fontStyle: 'normal' }}>Week of {kpiWeekLabel(d.current.weekStart)}{d.current.publishedAt ? ` · published ${new Date(d.current.publishedAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' })}` : ''}</div>
@@ -11979,7 +12004,10 @@ function PublicKpi() {
         )}
         <h2>Quality</h2>
         <div className="kpi-tiles">{tile('epcr', 'ePCR')}{tile('datixOpen', 'Datix open')}</div>
-        <p className="muted" style={{ fontSize: 12, marginTop: 20 }}>Figures for the week shown, published by Medical Emergency Solutions managers. ▲▼ compare with the week before.</p>
+        <p style={{ fontSize: 12, marginTop: 20 }} className="muted kpi-noprint">Figures for the week shown, published by Medical Emergency Solutions managers. ▲▼ compare with the week before.</p>
+        <div className="kpi-printonly" style={{ fontSize: 10, color: '#475569', marginTop: 10, borderTop: '1px solid #e2e8f0', paddingTop: 6 }}>
+          Medical Emergency Solutions · Weekly KPIs for {kpiWeekLabel(d.current.weekStart)} · ▲▼ compare with the week before · Latest figures: {window.location.origin}/kpi
+        </div>
       </div>
     </div>
   );
