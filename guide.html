@@ -51,7 +51,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 4.8, 3 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 4.9, 3 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -708,7 +708,7 @@ hr { display:none; }
 <li><strong>Two-factor sign-in</strong> — for everyone. Shows when you set it up and how many recovery codes you have left. Enter a code from your app to get 10 new recovery codes (the old ones stop working).</li>
 <li><strong>Password reset</strong> — select one or more staff and Dynamo makes a one-time reset link for each (valid 24 hours), with Copy and Email via Outlook buttons. Only an admin can reset an admin's password. A password reset doesn't remove two-factor sign-in.</li>
 <li><strong>Incident response SLA</strong> — days to respond (1–5), hours to allocate a manager, and the duty of candour target.</li>
-<li><strong>Emails from Dynamo</strong> (admins) — shows which mailbox Dynamo sends from and whether the last email went. Turn the <strong>weekly summary</strong> (every Monday at 7am to all managers and admins) on or off, <strong>Send me a test email</strong>, <strong>Send weekly summary now</strong>, and open <strong>Recent emails</strong> to see what was sent and to whom.</li>
+<li><strong>Emails from Dynamo</strong> (admins) — shows which mailbox Dynamo sends from and whether the last email went. Turn the <strong>weekly summary</strong> (every Monday at 7am to all managers and admins) and the <strong>new incident emails</strong> (to admins and managers with Safety &amp; Compliance) on or off, <strong>Send me a test email</strong>, <strong>Send weekly summary now</strong>, and open <strong>Recent emails</strong> to see what was sent and to whom.</li>
 </ul>
 <h3 id="sec-emails-dynamo-sends">Emails Dynamo sends</h3>
 <div class="tbl"><table>
@@ -724,6 +724,11 @@ hr { display:none; }
 <td>Report received</td>
 <td>The reporter</td>
 <td>When a QR report with an email is submitted</td>
+</tr>
+<tr>
+<td>New incident reported</td>
+<td>Admins, and managers with Safety &amp; Compliance</td>
+<td>Every new incident (QR form or entered in Dynamo), unless it already gets an URGENT or HIGH/CRITICAL alert. The person who entered it isn't emailed. Can be switched off in Settings.</td>
 </tr>
 <tr>
 <td>URGENT: incident reported via QR form</td>
