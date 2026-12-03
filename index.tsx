@@ -8110,7 +8110,7 @@ async function returnDrugBag(bag: any, body: any, actor: BagActor): Promise<{ er
 // cylinder register with a no-login QR form to sign cylinders out and in.
 // Section switch key: "ipc".
 // ===========================================================================
-const IPC_STATIONS = ["LUTON BASE", "STEVENAGE", "SOUTHALL"];
+const IPC_STATIONS = ["LUTON BASE", "STEVENAGE"];
 const IPC_TARGETS = ["STATION", "VEHICLE", "OTHER"];
 type IpcDefault = { key: string; name: string; target: string; days: number; station?: string; q: string[] };
 const IPC_DEFAULT_TYPES: IpcDefault[] = [
