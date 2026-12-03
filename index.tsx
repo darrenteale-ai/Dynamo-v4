@@ -123,7 +123,7 @@ async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
     "safety_alerts", "safety_alert_acks", "app_settings", "case_notes", "case_note_entries", "gdpr_log",
-    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "assets", "asset_issues",
+    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "assets", "asset_issues",
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
@@ -282,7 +282,7 @@ async function runRestoreTest(key: string | null, auth: any) {
 const RESTORE_REPLACE = [
   "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
-  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
@@ -1330,6 +1330,9 @@ async function ensureSchema() {
     )
   `;
 
+  // ---- Infection Prevention and Control (3 Dec 2026) ----
+  await ensureIpcSchema();
+
   // ---- Medication: drug bags, sign-out / sign-in, history ----
   await sql`
     CREATE TABLE IF NOT EXISTS drug_bags (
@@ -1988,11 +1991,11 @@ function signToken(user: any, via?: string) {
 // Admins can use every section. Managers can only use the sidebar sections an
 // admin has switched on for them (Dashboard and Settings are always available).
 // Enforced here on the server for every request, not just by hiding menus.
-const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment", "rota"] as const;
+const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment", "rota", "ipc"] as const;
 const MENU_SECTION_LABELS: Record<string, string> = {
   safety: "Safety & Compliance", meetings: "Managers' Meetings", medication: "Medication",
   datix: "Datix", fleet: "Fleet", resources: "Resources", policies: "Policy Centre",
-  compliance: "Compliance Centre", recruitment: "Recruitment Centre", rota: "Rota",
+  compliance: "Compliance Centre", recruitment: "Recruitment Centre", rota: "Rota", ipc: "Infection Prevention and Control",
 };
 function cleanMenuAccess(v: any): string[] {
   const arr = Array.isArray(v) ? v : [];
@@ -2009,8 +2012,9 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   // The crew list lives on the Staff page but is also used to fill the rota.
   if (path.startsWith("/api/crew")) return ["resources", "rota"];
   // The rota picks call signs from the vehicle list.
-  if (path === "/api/fleet/vehicles" && method === "GET") return ["fleet", "medication", "rota"];
+  if (path === "/api/fleet/vehicles" && method === "GET") return ["fleet", "medication", "rota", "ipc"];
   if (path.startsWith("/api/rota")) return ["rota"];
+  if (path.startsWith("/api/ipc")) return ["ipc"];
   // Datix documents can be linked to an incident, so the Datix page reads the incident list.
   if ((path === "/api/incidents" || path === "/api/incidents/changes") && method === "GET") return ["safety", "datix"];
   if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
@@ -3749,6 +3753,7 @@ function auditSection(path: string, method: string, url: URL): string {
   if (path.startsWith("/api/public/incidents")) return "safety";
   if (path.startsWith("/api/public/vdi")) return "fleet";
   if (path.startsWith("/api/public/drug-bags")) return "medication";
+  if (path.startsWith("/api/public/gases")) return "ipc";
   if (path.startsWith("/api/gdpr")) return "admin";
   if (path.startsWith("/api/audit") || path.startsWith("/api/backups") || path.startsWith("/api/system") || path.startsWith("/api/email")) return "admin";
   if (path === "/api/staff") return "resources";
@@ -3956,6 +3961,8 @@ async function renderPrivacyPage() {
 <li><strong>If you're on the rota (crew list):</strong> your name, grade, phone number, email address if given, base, which rotas you work on, and the frontline shifts and event places you're booked on. Crew don't sign in to Dynamo; managers keep this list to plan the rota.</li>
 <li><strong>If you are mentioned in a document we receive from an NHS trust's Datix system</strong> (for example an incident report, feedback or a request for information about an incident involving our crews): whatever the trust has included, which may include names and information about a person's health. We store these documents so we can respond and investigate, and only four named senior staff can open them. We also keep the name and work email of our contact at each trust, if they give them to us.</li>
 <li><strong>If you make or witness a controlled drug register entry, or are named in one:</strong> your name, your role, the drug, quantity, date and time, and the patient record reference. We keep this because the Misuse of Drugs Regulations 2001 require a controlled drugs register.</li>
+<li><strong>If you sign a medical gas cylinder out or in</strong> (oxygen, Entonox): your name, the cylinder number, the vehicle and call sign, when it was signed out and in, how full it was, and any notes.</li>
+<li><strong>If you carry out an infection prevention and control (IPC) audit:</strong> your name, the station, vehicle or bag audited, the date, the answers and score, and any notes. Audits don't record the names of staff who are observed.</li>
 <li><strong>If a drug bag is signed out to you or returned by you:</strong> your name, the bag number, the seal colour, whether it was for an event (and which event) or frontline work, the vehicle and call sign, when it was signed out and returned, and whether any items were used.</li>
 <li><strong>If company equipment is issued to you:</strong> your name, the item, when it was issued and returned, and its condition on return.</li>
 <li><strong>Managers and administrators who use Dynamo:</strong> name, work email, phone number, role, sign-in credentials (stored only as a secure hash), and a record of actions taken on each incident.</li>
@@ -3986,7 +3993,8 @@ async function renderPrivacyPage() {
 <li>Vehicle daily checks: ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after the check, unless a defect from it is still open.</li>
 <li>Vehicle defects and out of service records: the record of the fault or the out of service time is kept as vehicle history, but the names of the crew are removed ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after it (once a defect is resolved).</li>
 <li>Controlled drugs register entries: at least 2 years from the last entry in that register section, as the Misuse of Drugs Regulations 2001 require. Register entries can't be changed or anonymised, because the register must stay complete; this is a legal obligation (UK GDPR Article 6(1)(c)).</li>
-<li>Drug bag and medication stock records: ${monthsLabel(r.medMonths, "in line with our records retention schedule (at least 2 years)")} after the bag is returned or the stock movement is made, after which names and notes are removed. Bag numbers, dates and quantities are kept for medicines accountability.</li>
+<li>Drug bag, medical gas and medication stock records: ${monthsLabel(r.medMonths, "in line with our records retention schedule (at least 2 years)")} after the bag or cylinder is returned or the stock movement is made, after which names and notes are removed. Bag numbers, dates and quantities are kept for medicines accountability.</li>
+<li>Infection prevention and control audits: kept as infection control records in line with our records retention schedule. If you ask us to, your name is removed from the audits you carried out.</li>
 <li>Documents received from NHS trusts' Datix systems: ${monthsLabel(r.datixMonths, "in line with our records retention schedule (at least 3 years)")} after they are uploaded, then deleted.</li>
 <li>Equipment issue records: for as long as the item is held by the company, so that we can account for it; you can ask for your name to be removed once the item is returned.</li>
 <li>Job applications: if you aren't offered a job, or withdraw, your application, CV and any checks are deleted ${monthsLabel(r.applicantMonths, "after a reasonable period (usually 6 months)")} after the decision. If you're hired, they're kept with your staff records.</li>
@@ -4268,13 +4276,13 @@ $("rPreview").onclick = async () => {
       list("Leaver accounts", p.staff, (r) => esc(r.name)) +
       list("Vehicle checks", p.vdiChecks, (r) => esc(r.vehicleReg) + " — " + esc(new Date(r.createdAt).toLocaleDateString("en-GB"))) +
       list("Drug bag sign-outs (names removed)", p.drugBagMovements, (r) => esc(r.bagNumber) + " — " + esc(new Date(r.signedOutAt).toLocaleDateString("en-GB"))) +
-      "<p>Drug bag history entries: " + p.drugBagEventCount + " · Stock movements: " + p.medMovementCount + " (names removed)</p>" +
+      "<p>Drug bag history entries: " + p.drugBagEventCount + " · Stock movements: " + p.medMovementCount + " · Medical gas sign-outs: " + (p.gasMovementCount || 0) + " (names removed)</p>" +
       "<p>Shift defects and out of service records: " + (p.fleetNameCount || 0) + " (crew names removed)</p>" +
       "<p>Removed crew members: " + (p.crewLeaverCount || 0) + " (details removed; rota history kept)</p>" +
       list("Datix documents (deleted)", p.datixDocuments, (r) => esc(r.fileName) + " — " + esc(new Date(r.uploadedAt).toLocaleDateString("en-GB"))) +
       list("Job applicants (deleted)", p.applicants || [], (r) => esc(r.name) + " — " + esc(r.stage));
     $("rRunBox").hidden = !(p.incidents.length || p.caseNotes.length || p.staff.length || p.vdiChecks.length ||
-      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.fleetNameCount || p.crewLeaverCount || p.datixDocuments.length || (p.applicants || []).length);
+      p.drugBagMovements.length || p.drugBagEventCount || p.medMovementCount || p.gasMovementCount || p.fleetNameCount || p.crewLeaverCount || p.datixDocuments.length || (p.applicants || []).length);
   } catch (e) { $("rOut").innerHTML = '<p class="warn">' + esc(e.message) + "</p>"; }
 };
 $("rRun").onclick = async () => {
@@ -4458,6 +4466,22 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
       `
     : [];
   const crewIds = (crewRecords as any[]).map((c) => c.id).concat([-1]);
+  // IPC: audits carried out by them, and medical gas cylinders signed out / in by them.
+  const ipcAudits = await sql`
+    SELECT ref, type_name, station, vehicle_reg, subject, audit_date, score, notes, auditor_name FROM ipc_audits
+    WHERE auditor_id = ${subject.user?.id ?? -1} OR (${subject.name}::text IS NOT NULL AND (auditor_name ILIKE ${like ?? ""} OR notes ILIKE ${like ?? ""}))
+    ORDER BY audit_date
+  `;
+  const ipcActionsOwned = await sql`
+    SELECT a.ref AS audit_ref, x.description, x.due_date, x.status FROM ipc_actions x JOIN ipc_audits a ON a.id = x.audit_id
+    WHERE x.owner_id = ${subject.user?.id ?? -1} ORDER BY x.created_at
+  `;
+  const medicalGasMovements = subject.name
+    ? await sql`
+        SELECT c.serial, c.gas_type, m.action, m.person_name, m.vehicle_reg, m.call_sign, m.level, m.notes, m.at FROM gas_movements m
+        JOIN gas_cylinders c ON c.id = m.cylinder_id WHERE m.person_name ILIKE ${like} OR m.recorded_by_name ILIKE ${like} ORDER BY m.at
+      `
+    : [];
   const subjUserId = subject.user?.id ?? -1;
   const rotaShifts = await sql`
     SELECT s.ref, s.shift_date, s.start_at, s.end_at, s.shift_type, s.status, s.area, COALESCE(s.call_sign, v.call_sign, v.reg) AS call_sign
@@ -4590,6 +4614,9 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     crewRecords,
     rotaShifts,
     rotaEventPlaces,
+    ipcAudits,
+    ipcActionsOwned,
+    medicalGasMovements,
     equipmentIssued,
     drugBagMovements,
     meetingMentions,
@@ -4664,6 +4691,22 @@ async function anonymiseSubject(
       RETURNING id
     `;
     summary.crewMembersAnonymised = crewRows.length;
+  }
+
+  // IPC audits (auditor's name) and medical gas sign-outs (person's name).
+  if (rx) {
+    const a = await sql`
+      UPDATE ipc_audits SET auditor_name = regexp_replace(auditor_name, ${rx}, ${label}, 'gi'),
+        notes = regexp_replace(notes, ${rx}, ${label}, 'gi'), updated_by_name = regexp_replace(updated_by_name, ${rx}, ${label}, 'gi')
+      WHERE auditor_name ~* ${rx} OR notes ~* ${rx} OR updated_by_name ~* ${rx} RETURNING id
+    `;
+    const g = await sql`
+      UPDATE gas_movements SET person_name = regexp_replace(person_name, ${rx}, ${label}, 'gi'),
+        recorded_by_name = regexp_replace(recorded_by_name, ${rx}, ${label}, 'gi'), notes = regexp_replace(notes, ${rx}, ${label}, 'gi')
+      WHERE person_name ~* ${rx} OR recorded_by_name ~* ${rx} OR notes ~* ${rx} RETURNING id
+    `;
+    summary.ipcAuditsAnonymised = a.length;
+    summary.medicalGasEntriesAnonymised = g.length;
   }
 
   // 2. Name in structured name fields on incidents.
@@ -4934,7 +4977,15 @@ async function retentionCandidates() {
         WHERE anonymised_at IS NULL AND removed_at IS NOT NULL AND removed_at < now() - make_interval(months => ${s.inactiveStaffMonths})
       `
     : [];
-  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, datixDocs, applicants, fleetNameCount, crewLeavers };
+  // Medical gas sign-outs / sign-ins: names removed after the medication records period.
+  const [{ count: gasMovementCount }] = s.medMonths
+    ? await sql`
+        SELECT COUNT(*)::int AS count FROM gas_movements
+        WHERE at < now() - make_interval(months => ${s.medMonths}) AND anonymised_at IS NULL
+          AND (person_name IS NOT NULL OR recorded_by_name IS NOT NULL OR notes IS NOT NULL)
+      `
+    : [{ count: 0 }];
+  return { settings: s, incidents, caseNotes, staff, vdiChecks, drugBagMovements, drugBagEventCount, medMovementCount, gasMovementCount, datixDocs, applicants, fleetNameCount, crewLeavers };
 }
 
 async function runRetention(auth: any) {
@@ -4995,6 +5046,7 @@ async function runRetention(auth: any) {
   }
   let drugBagEventsAnonymised = 0;
   let medMovementsAnonymised = 0;
+  let gasMovementsAnonymised = 0;
   if (settings.medMonths) {
     // Keep the record (bag, dates, seal colours, whether drugs were used,
     // quantities and balances) for medicines accountability; remove who.
@@ -5021,6 +5073,13 @@ async function runRetention(auth: any) {
       RETURNING id
     `;
     medMovementsAnonymised = mm.length;
+    const gm = await sql`
+      UPDATE gas_movements SET person_name = NULL, recorded_by_name = NULL, recorded_by = NULL, notes = NULL, anonymised_at = now()
+      WHERE at < now() - make_interval(months => ${settings.medMonths}) AND anonymised_at IS NULL
+        AND (person_name IS NOT NULL OR recorded_by_name IS NOT NULL OR notes IS NOT NULL)
+      RETURNING id
+    `;
+    gasMovementsAnonymised = gm.length;
   }
   let datixDeleted = 0;
   let datixErrors = 0;
@@ -5075,6 +5134,7 @@ async function runRetention(auth: any) {
     drugBagSignOutsAnonymised: drugBagMovements.length,
     drugBagHistoryAnonymised: drugBagEventsAnonymised,
     stockMovementsAnonymised: medMovementsAnonymised,
+    medicalGasEntriesAnonymised: gasMovementsAnonymised,
     datixDocumentsDeleted: datixDeleted,
     datixDeleteErrors: datixErrors,
   };
@@ -5250,6 +5310,7 @@ async function handleGdprRequest(req: Request, url: URL, path: string, method: s
       drugBagMovements: (c.drugBagMovements as any[]).map((r) => ({ id: r.id, bagNumber: r.bag_number, signedOutAt: r.signed_out_at })),
       drugBagEventCount: c.drugBagEventCount,
       medMovementCount: c.medMovementCount,
+      gasMovementCount: c.gasMovementCount,
       fleetNameCount: c.fleetNameCount,
       crewLeaverCount: (c.crewLeavers || []).length,
       datixDocuments: (c.datixDocs as any[]).map((r) => ({ id: r.id, fileName: r.file_name, uploadedAt: r.uploaded_at })),
@@ -8041,6 +8102,723 @@ async function returnDrugBag(bag: any, body: any, actor: BagActor): Promise<{ er
   return { sealMismatch: !sealMatches, needsRestock };
 }
 
+// ===========================================================================
+// Infection Prevention and Control (IPC) — 3 Dec 2026
+// Station, vehicle and bag audits filled in by managers in Dynamo, scored as
+// a percentage (Yes / (Yes + No); Not applicable left out) with green /
+// amber / red, actions for anything not met, and the medical gases
+// cylinder register with a no-login QR form to sign cylinders out and in.
+// Section switch key: "ipc".
+// ===========================================================================
+const IPC_STATIONS = ["LUTON BASE", "STEVENAGE", "SOUTHALL"];
+const IPC_TARGETS = ["STATION", "VEHICLE", "OTHER"];
+type IpcDefault = { key: string; name: string; target: string; days: number; station?: string; q: string[] };
+const IPC_DEFAULT_TYPES: IpcDefault[] = [
+  { key: "HAND_HYGIENE", name: "Hand hygiene audit", target: "STATION", days: 30, q: [
+    "Bare below the elbows (no wrist watch, long sleeves or wrist jewellery)",
+    "Nails short and clean, with no nail varnish, false or gel nails",
+    "Cuts and grazes covered with a waterproof dressing",
+    "Hand hygiene done before patient contact",
+    "Hand hygiene done before a clean or aseptic procedure",
+    "Hand hygiene done after a risk of body fluid exposure",
+    "Hand hygiene done after patient contact",
+    "Hand hygiene done after touching the patient's surroundings",
+    "Correct hand washing technique (all hand surfaces, 40–60 seconds)",
+    "Alcohol hand rub used correctly when hands aren't visibly dirty",
+    "Gloves removed and hand hygiene done straight after the task",
+    "Hand hygiene supplies available (soap, paper towels, alcohol rub)",
+  ] },
+  { key: "STATION", name: "Station audit", target: "STATION", days: 30, q: [
+    "Entrance and corridors clean, tidy and free of clutter",
+    "Floors clean and in good repair",
+    "Walls, doors and handles clean and in good repair",
+    "Clinical waste stored securely in locked bins, not overfilled",
+    "Sharps bins assembled, labelled, dated and below the fill line",
+    "Clinical and domestic waste separated correctly",
+    "Hand wash basins clean, with soap, paper towels and a hand hygiene poster",
+    "Alcohol hand rub available at entrances",
+    "Clean linen stored off the floor; used linen bagged correctly",
+    "Cleaning equipment colour-coded, clean and stored correctly",
+    "COSHH data sheets available for cleaning products",
+    "Body fluid spill kits available and in date",
+    "IPC notice board up to date",
+    "No food or drink in clinical storage areas",
+  ] },
+  { key: "MAKE_READY_KITCHEN", name: "Make ready kitchen", target: "STATION", days: 7, q: [
+    "Work surfaces clean and undamaged",
+    "Fridge clean, at 0–5°C, with the temperature recorded",
+    "No out-of-date or unlabelled food in the fridge or cupboards",
+    "Microwave, kettle and toaster clean",
+    "Sink clean, with hand soap and paper towels",
+    "Crockery and cutlery washed and stored clean",
+    "Floor clean, including under units",
+    "Bins lidded, foot-operated and emptied",
+    "Cleaning cloths colour-coded and changed daily",
+    "No clinical equipment or waste in the kitchen",
+  ] },
+  { key: "TOILET_MALE", name: "Toilets – male", target: "STATION", days: 7, q: [
+    "Toilets and urinals clean, with no limescale or staining",
+    "Hand wash basin clean, with liquid soap and paper towels",
+    "Hand hygiene poster displayed",
+    "Floor clean and dry",
+    "Waste bins lidded and emptied",
+    "Toilet roll stocked",
+    "Showers clean with no mould (if fitted)",
+    "Cleaning schedule displayed and signed",
+    "Ventilation working, no odour",
+    "Fixtures and fittings in good repair",
+  ] },
+  { key: "TOILET_FEMALE", name: "Toilets – female", target: "STATION", days: 7, q: [
+    "Toilets clean, with no limescale or staining",
+    "Hand wash basin clean, with liquid soap and paper towels",
+    "Hand hygiene poster displayed",
+    "Floor clean and dry",
+    "Sanitary bins serviced and not overfull",
+    "Toilet roll stocked",
+    "Showers clean with no mould (if fitted)",
+    "Cleaning schedule displayed and signed",
+    "Ventilation working, no odour",
+    "Fixtures and fittings in good repair",
+  ] },
+  { key: "GARAGE", name: "Garage clean", target: "STATION", days: 7, q: [
+    "Floor swept and free of spills, oil and debris",
+    "Vehicle wash area clean and draining",
+    "Clinical waste bins locked and not overfull",
+    "Mops and buckets colour-coded and stored dry",
+    "Chemicals stored safely, with COSHH data sheets",
+    "Hand wash facilities available and stocked",
+    "No equipment or stock stored on the floor",
+    "Spill kit available and in date",
+    "Hoses and pressure washer stored safely",
+    "Area well lit and free of trip hazards",
+  ] },
+  { key: "STATION_DEEP_CLEAN", name: "Monthly station deep clean", target: "STATION", days: 30, q: [
+    "High-level dusting done (vents, lights, ledges)",
+    "Walls and doors washed",
+    "Floors deep cleaned, including corners and under furniture",
+    "Kitchen deep cleaned (fridge emptied, oven, cupboards)",
+    "Toilets and showers descaled and deep cleaned",
+    "Storage shelving emptied and cleaned",
+    "Sluice deep cleaned",
+    "Soft furnishings cleaned or replaced",
+    "Garage deep cleaned",
+    "Deep clean recorded and signed off",
+  ] },
+  { key: "MAKE_READY_BAGS", name: "Make ready bag audit", target: "OTHER", days: 30, q: [
+    "Bag outside clean, undamaged and free of stains",
+    "Bag inside clean, free of dust, debris and body fluids",
+    "Contents stored in clean, sealed pouches",
+    "All single-use items in date, with packaging intact",
+    "No opened single-use items put back in the bag",
+    "Reusable items cleaned with approved wipes",
+    "PPE stocked (gloves, aprons, masks, eye protection)",
+    "Alcohol hand rub present and in date",
+    "Tamper seal applied and number recorded",
+    "Bag stored off the floor in a clean area",
+  ] },
+  { key: "IPC_SPOT_CHECK", name: "IPC spot check (crews on the road)", target: "VEHICLE", days: 30, q: [
+    "Crew bare below the elbows",
+    "Uniform clean and in good repair",
+    "Crew can describe the 5 moments of hand hygiene",
+    "Alcohol hand rub on the vehicle and in use",
+    "PPE available and used correctly",
+    "Vehicle saloon visibly clean",
+    "Clinical waste bag and sharps bin used correctly, not overfull",
+    "Linen changed between patients",
+    "Equipment cleaned between patients",
+    "Crew know the decontamination steps after an infectious patient",
+    "Spill kit on board and in date",
+  ] },
+  { key: "STEVENAGE_CLEAN", name: "Station clean – Stevenage", target: "STATION", days: 7, station: "STEVENAGE", q: [
+    "Crew room clean and tidy",
+    "Kitchen clean",
+    "Toilets clean and stocked",
+    "Floors swept and mopped",
+    "Bins emptied",
+    "Surfaces and door handles wiped",
+    "Clinical and stock rooms clean and tidy",
+    "Garage and parking area clear",
+    "Cleaning schedule signed",
+  ] },
+  { key: "DAILY_AMBULANCE_CLEAN", name: "Daily ambulance clean", target: "VEHICLE", days: 1, q: [
+    "Saloon floor cleaned",
+    "Stretcher and mattress cleaned and in good repair",
+    "Work surfaces and grab rails wiped with approved wipes",
+    "Cab wiped (steering wheel, controls, door handles)",
+    "Equipment cleaned and put back in its place",
+    "Clinical waste removed; sharps bin below the fill line",
+    "Linen replaced",
+    "Alcohol hand rub, wipes and PPE restocked",
+    "No visible blood or body fluids",
+    "Clean recorded on the vehicle cleaning log",
+  ] },
+  { key: "MAKE_READY_AMBULANCE", name: "Make ready ambulance audit", target: "VEHICLE", days: 30, q: [
+    "Vehicle cleaned to the make ready standard",
+    "Cupboards and lockers emptied and cleaned",
+    "All consumables in date, with packaging intact",
+    "Stock levels correct",
+    "Stretcher, carry chair and mattress clean and undamaged",
+    "Floor and walls free of damage that stops cleaning",
+    "Suction unit clean, with a new liner and tubing",
+    "Oxygen and Entonox cylinders secured and in date",
+    "Sharps bin assembled, labelled and dated",
+    "Clinical waste bin lined",
+    "Hand rub, wipes, spill kit and PPE stocked",
+    "Make ready label signed and dated",
+  ] },
+  { key: "SLUICE", name: "Sluice room", target: "STATION", days: 7, q: [
+    "Sluice room clean and tidy",
+    "Macerator / sluice hopper clean and working",
+    "Hand wash basin with soap and paper towels",
+    "Clean and dirty areas clearly separated",
+    "Cleaning equipment colour-coded and stored dry",
+    "Chlorine and other chemicals stored safely, with COSHH data sheets",
+    "Clinical waste separated correctly; bins lidded",
+    "Spill kits available and in date",
+    "No clean stock stored in the sluice",
+    "Door kept closed",
+  ] },
+];
+const GAS_TYPES: Record<string, string> = { OXYGEN: "Oxygen", ENTONOX: "Entonox", OTHER: "Other" };
+const GAS_LEVELS: Record<string, string> = { FULL: "Full", THREE_QUARTERS: "¾", HALF: "½", QUARTER: "¼", EMPTY: "Empty" };
+const GAS_STATUSES: Record<string, string> = { IN_STORE: "In store", SIGNED_OUT: "Signed out", EMPTY: "Empty – to return", RETURNED: "Returned to supplier", OUT_OF_SERVICE: "Out of service" };
+
+async function ensureIpcSchema() {
+  await sql`
+    CREATE TABLE IF NOT EXISTS ipc_audit_types (
+      id SERIAL PRIMARY KEY,
+      key TEXT UNIQUE,
+      name TEXT NOT NULL,
+      target TEXT NOT NULL DEFAULT 'STATION',
+      fixed_station TEXT,
+      frequency_days INTEGER NOT NULL DEFAULT 30,
+      questions JSONB NOT NULL DEFAULT '[]'::jsonb,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      sort INTEGER NOT NULL DEFAULT 0,
+      updated_by_name TEXT,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS ipc_audits (
+      id SERIAL PRIMARY KEY,
+      ref TEXT UNIQUE NOT NULL,
+      type_id INTEGER REFERENCES ipc_audit_types(id) ON DELETE SET NULL,
+      type_name TEXT NOT NULL,
+      station TEXT,
+      vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+      vehicle_reg TEXT,
+      subject TEXT,
+      audit_date DATE NOT NULL,
+      answers JSONB NOT NULL DEFAULT '[]'::jsonb,
+      yes_count INTEGER NOT NULL DEFAULT 0,
+      no_count INTEGER NOT NULL DEFAULT 0,
+      na_count INTEGER NOT NULL DEFAULT 0,
+      score NUMERIC(5,1),
+      notes TEXT,
+      auditor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      auditor_name TEXT,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_by_name TEXT
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS ipc_audits_type_date ON ipc_audits (type_id, audit_date DESC)`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS ipc_actions (
+      id SERIAL PRIMARY KEY,
+      audit_id INTEGER NOT NULL REFERENCES ipc_audits(id) ON DELETE CASCADE,
+      question TEXT,
+      description TEXT NOT NULL,
+      owner_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      due_date DATE,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      completed_at TIMESTAMPTZ,
+      completed_note TEXT,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS gas_cylinders (
+      id SERIAL PRIMARY KEY,
+      serial TEXT UNIQUE NOT NULL,
+      gas_type TEXT NOT NULL DEFAULT 'OXYGEN',
+      size TEXT,
+      base TEXT,
+      status TEXT NOT NULL DEFAULT 'IN_STORE',
+      level TEXT,
+      expiry_date DATE,
+      notes TEXT,
+      active BOOLEAN NOT NULL DEFAULT TRUE,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS gas_movements (
+      id SERIAL PRIMARY KEY,
+      cylinder_id INTEGER NOT NULL REFERENCES gas_cylinders(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      person_name TEXT,
+      vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+      vehicle_reg TEXT,
+      call_sign TEXT,
+      level TEXT,
+      notes TEXT,
+      via TEXT,
+      recorded_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      recorded_by_name TEXT,
+      at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      anonymised_at TIMESTAMPTZ
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS gas_movements_cyl ON gas_movements (cylinder_id, at DESC)`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ipc_green INTEGER NOT NULL DEFAULT 95`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS ipc_amber INTEGER NOT NULL DEFAULT 85`;
+  // Starter audits with standard questions; admins can edit them afterwards
+  // (existing ones are never overwritten).
+  let i = 0;
+  for (const t of IPC_DEFAULT_TYPES) {
+    i++;
+    const questions = t.q.map((text, n) => ({ id: `q${n + 1}`, text }));
+    await sql`
+      INSERT INTO ipc_audit_types (key, name, target, fixed_station, frequency_days, questions, sort)
+      VALUES (${t.key}, ${t.name}, ${t.target}, ${t.station || null}, ${t.days}, ${questions}, ${i * 10})
+      ON CONFLICT (key) DO NOTHING
+    `;
+  }
+}
+
+async function ipcThresholds() {
+  const [r] = await sql`SELECT ipc_green, ipc_amber FROM app_settings WHERE id = 1`;
+  return { green: r?.ipc_green ?? 95, amber: r?.ipc_amber ?? 85 };
+}
+function ipcRag(score: number | null, t: { green: number; amber: number }) {
+  if (score === null || score === undefined || Number.isNaN(Number(score))) return null;
+  const s = Number(score);
+  return s >= t.green ? "GREEN" : s >= t.amber ? "AMBER" : "RED";
+}
+function serializeIpcType(r: any) {
+  return {
+    id: r.id, key: r.key, name: r.name, target: r.target, fixedStation: r.fixed_station, frequencyDays: r.frequency_days,
+    questions: Array.isArray(r.questions) ? r.questions : [], active: r.active, sort: r.sort,
+    updatedByName: r.updated_by_name, updatedAt: r.updated_at,
+  };
+}
+function serializeIpcAudit(r: any, t: { green: number; amber: number }, full = true) {
+  const score = r.score === null || r.score === undefined ? null : Number(r.score);
+  const out: any = {
+    id: r.id, ref: r.ref, typeId: r.type_id, typeName: r.type_name, target: r.target || null, station: r.station,
+    vehicleId: r.vehicle_id, vehicleReg: r.vehicle_reg, callSign: r.call_sign || null, subject: r.subject,
+    auditDate: toDateStr(r.audit_date), yes: r.yes_count, no: r.no_count, na: r.na_count, score, rag: ipcRag(score, t),
+    auditorId: r.auditor_id, auditorName: r.auditor_name, createdAt: r.created_at, updatedAt: r.updated_at,
+    updatedByName: r.updated_by_name, openActions: r.open_actions ?? undefined,
+  };
+  if (full) { out.answers = Array.isArray(r.answers) ? r.answers : []; out.notes = r.notes; }
+  return out;
+}
+function serializeIpcAction(r: any) {
+  return {
+    id: r.id, auditId: r.audit_id, auditRef: r.audit_ref, auditType: r.type_name, station: r.station, vehicleReg: r.vehicle_reg,
+    question: r.question, description: r.description, ownerId: r.owner_id, ownerName: r.owner_name,
+    dueDate: toDateStr(r.due_date), status: r.status, completedAt: r.completed_at, completedNote: r.completed_note,
+    createdAt: r.created_at,
+    overdue: r.status === "OPEN" && r.due_date && toDateStr(r.due_date)! < new Date().toISOString().slice(0, 10),
+  };
+}
+function serializeGasCylinder(r: any) {
+  return {
+    id: r.id, serial: r.serial, gasType: r.gas_type, gasLabel: GAS_TYPES[r.gas_type] || r.gas_type, size: r.size, base: r.base,
+    status: r.status, statusLabel: GAS_STATUSES[r.status] || r.status, level: r.level, levelLabel: r.level ? GAS_LEVELS[r.level] || r.level : null,
+    expiryDate: toDateStr(r.expiry_date), notes: r.notes, active: r.active,
+    expiryStatus: r.expiry_date ? (toDateStr(r.expiry_date)! < new Date().toISOString().slice(0, 10) ? "OVERDUE"
+      : (new Date(toDateStr(r.expiry_date)!).getTime() - Date.now()) < 30 * 86400000 ? "DUE_SOON" : "OK") : null,
+    lastMovement: r.last_action ? {
+      action: r.last_action, at: r.last_at, personName: r.last_person, vehicleReg: r.last_vehicle_reg, callSign: r.last_call_sign,
+    } : null,
+  };
+}
+async function listGasCylinders(includeArchived: boolean) {
+  return sql`
+    SELECT c.*, m.action AS last_action, m.at AS last_at, m.person_name AS last_person, m.vehicle_reg AS last_vehicle_reg, m.call_sign AS last_call_sign
+    FROM gas_cylinders c
+    LEFT JOIN LATERAL (SELECT * FROM gas_movements WHERE cylinder_id = c.id ORDER BY at DESC, id DESC LIMIT 1) m ON TRUE
+    WHERE (${includeArchived} OR c.active = TRUE)
+    ORDER BY c.active DESC, c.gas_type, c.serial
+  `;
+}
+async function nextIpcRef() {
+  const [{ max }] = await sql`SELECT COALESCE(MAX(CAST(SUBSTRING(ref FROM 5) AS INT)), 0) AS max FROM ipc_audits WHERE ref ~ '^IPC-[0-9]+$'`;
+  return `IPC-${String((max || 0) + 1).padStart(4, "0")}`;
+}
+
+// Checks and scores the answers against the audit type's questions.
+function scoreIpcAnswers(type: any, raw: any): { error?: string; answers?: any[]; yes?: number; no?: number; na?: number; score?: number | null } {
+  const qs = Array.isArray(type.questions) ? type.questions : [];
+  const given = new Map<string, any>();
+  for (const a of Array.isArray(raw) ? raw : []) if (a && typeof a.qid === "string") given.set(a.qid, a);
+  const answers: any[] = [];
+  let yes = 0, no = 0, na = 0;
+  for (const q of qs) {
+    const a = given.get(q.id);
+    const ans = a && ["YES", "NO", "NA"].includes(a.answer) ? a.answer : null;
+    if (!ans) return { error: `Answer every question (missing: "${q.text}").` };
+    if (ans === "YES") yes++; else if (ans === "NO") no++; else na++;
+    answers.push({ qid: q.id, text: q.text, answer: ans, note: cleanText(a.note, 500) });
+  }
+  if (!qs.length) return { error: "This audit has no questions yet. An admin can add them under IPC Audits → Questions." };
+  const score = yes + no ? Math.round((yes / (yes + no)) * 1000) / 10 : null;
+  return { answers, yes, no, na, score };
+}
+
+function ipcDueStatus(lastDate: string | null, days: number) {
+  if (!lastDate) return "NOT_DONE";
+  const age = Math.floor((Date.now() - new Date(`${lastDate}T00:00:00Z`).getTime()) / 86400000);
+  if (age > days) return "OVERDUE";
+  if (age >= Math.max(1, Math.floor(days * 0.8))) return "DUE_SOON";
+  return "OK";
+}
+
+async function handleIpcRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/ipc")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+  const t = await ipcThresholds();
+  const body = method === "POST" || method === "PUT" ? await req.json().catch(() => ({})) : {};
+
+  // ---- Settings (RAG thresholds) ----
+  if (path === "/api/ipc/settings" && method === "GET") return json(t);
+  if (path === "/api/ipc/settings" && method === "PUT") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can change the IPC score bands." }, 403);
+    const green = Math.round(Number(body.green)), amber = Math.round(Number(body.amber));
+    if (!(green >= 1 && green <= 100 && amber >= 0 && amber < green)) return json({ error: "Green must be 1–100 and amber lower than green." }, 400);
+    await sql`UPDATE app_settings SET ipc_green = ${green}, ipc_amber = ${amber} WHERE id = 1`;
+    return json({ green, amber });
+  }
+
+  // ---- Audit types and their questions ----
+  if (path === "/api/ipc/types" && method === "GET") {
+    const rows = await sql`SELECT * FROM ipc_audit_types ORDER BY sort, id`;
+    return json(rows.map(serializeIpcType));
+  }
+  const typeMatch = path.match(/^\/api\/ipc\/types(?:\/(\d+))?$/);
+  if (typeMatch && (method === "POST" || (method === "PUT" && typeMatch[1]))) {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can change the audit questions." }, 403);
+    const name = cleanText(body.name, 120);
+    if (!name) return json({ error: "Give the audit a name." }, 400);
+    const target = IPC_TARGETS.includes(body.target) ? body.target : "STATION";
+    const days = Math.round(Number(body.frequencyDays));
+    if (!(days >= 1 && days <= 366)) return json({ error: "How often must be between 1 and 366 days." }, 400);
+    const fixedStation = target === "STATION" && IPC_STATIONS.includes(body.fixedStation) ? body.fixedStation : null;
+    const seen = new Set<string>();
+    const questions: any[] = [];
+    let n = 0;
+    for (const q of Array.isArray(body.questions) ? body.questions : []) {
+      const text = cleanText(q?.text, 300);
+      if (!text) continue;
+      let id = typeof q.id === "string" && /^q[\w-]{1,20}$/.test(q.id) && !seen.has(q.id) ? q.id : "";
+      while (!id || seen.has(id)) id = `q${Date.now().toString(36)}${n++}`;
+      seen.add(id);
+      questions.push({ id, text });
+    }
+    if (!questions.length) return json({ error: "Add at least one question." }, 400);
+    if (questions.length > 60) return json({ error: "Up to 60 questions per audit." }, 400);
+    const active = body.active !== false;
+    if (method === "POST") {
+      const [{ s }] = await sql`SELECT COALESCE(MAX(sort), 0) + 10 AS s FROM ipc_audit_types`;
+      const [row] = await sql`INSERT INTO ipc_audit_types (name, target, fixed_station, frequency_days, questions, active, sort, updated_by_name)
+        VALUES (${name}, ${target}, ${fixedStation}, ${days}, ${questions}, ${active}, ${s}, ${auth.name}) RETURNING *`;
+      return json(serializeIpcType(row), 201);
+    }
+    const [row] = await sql`UPDATE ipc_audit_types SET name = ${name}, target = ${target}, fixed_station = ${fixedStation}, frequency_days = ${days},
+      questions = ${questions}, active = ${active}, updated_by_name = ${auth.name}, updated_at = now() WHERE id = ${Number(typeMatch[1])} RETURNING *`;
+    if (!row) return json({ error: "Not found" }, 404);
+    return json(serializeIpcType(row));
+  }
+
+  // ---- Dashboard ----
+  if (path === "/api/ipc/summary" && method === "GET") {
+    const types = (await sql`SELECT * FROM ipc_audit_types WHERE active = TRUE ORDER BY sort, id`) as any[];
+    const vehicles = (await sql`SELECT id, reg, call_sign FROM vehicles WHERE active = TRUE ORDER BY call_sign NULLS LAST, reg`) as any[];
+    const last = (await sql`
+      SELECT DISTINCT ON (type_id, COALESCE(station, ''), COALESCE(vehicle_id, 0)) type_id, station, vehicle_id, audit_date, score, ref, id
+      FROM ipc_audits WHERE type_id IS NOT NULL ORDER BY type_id, COALESCE(station, ''), COALESCE(vehicle_id, 0), audit_date DESC, id DESC
+    `) as any[];
+    const avg = (await sql`
+      SELECT type_id, ROUND(AVG(score), 1) AS avg, COUNT(*)::int AS n FROM ipc_audits
+      WHERE audit_date >= current_date - 90 AND score IS NOT NULL GROUP BY type_id
+    `) as any[];
+    const rows = types.map((ty) => {
+      const targets: any[] = ty.target === "VEHICLE"
+        ? vehicles.map((v) => ({ key: `v${v.id}`, label: v.call_sign ? `${v.call_sign} (${v.reg})` : v.reg, vehicleId: v.id }))
+        : ty.target === "STATION"
+          ? (ty.fixed_station ? [ty.fixed_station] : IPC_STATIONS).map((s) => ({ key: s, label: s, station: s }))
+          : [{ key: "any", label: "All" }];
+      const items = targets.map((tg) => {
+        const l = ty.target === "OTHER"
+          ? last.filter((x) => x.type_id === ty.id).sort((a, b) => String(toDateStr(b.audit_date)).localeCompare(String(toDateStr(a.audit_date))))[0]
+          : last.find((x) => x.type_id === ty.id && (ty.target === "VEHICLE" ? x.vehicle_id === tg.vehicleId : x.station === tg.station));
+        const lastDate = l ? toDateStr(l.audit_date) : null;
+        const score = l && l.score !== null ? Number(l.score) : null;
+        return { ...tg, lastDate, lastRef: l?.ref || null, lastId: l?.id || null, score, rag: ipcRag(score, t), due: ipcDueStatus(lastDate, ty.frequency_days) };
+      });
+      const a = avg.find((x) => x.type_id === ty.id);
+      const avgScore = a ? Number(a.avg) : null;
+      return { typeId: ty.id, name: ty.name, target: ty.target, frequencyDays: ty.frequency_days, avg90: avgScore, avgRag: ipcRag(avgScore, t), count90: a?.n || 0, items };
+    });
+    const [counts] = await sql`
+      SELECT (SELECT COUNT(*)::int FROM ipc_audits WHERE audit_date >= date_trunc('month', current_date)) AS this_month,
+             (SELECT ROUND(AVG(score), 1) FROM ipc_audits WHERE audit_date >= current_date - 30 AND score IS NOT NULL) AS avg30,
+             (SELECT COUNT(*)::int FROM ipc_actions WHERE status = 'OPEN') AS open_actions,
+             (SELECT COUNT(*)::int FROM ipc_actions WHERE status = 'OPEN' AND due_date < current_date) AS overdue_actions,
+             (SELECT COUNT(*)::int FROM gas_cylinders WHERE active AND status = 'SIGNED_OUT') AS gas_out,
+             (SELECT COUNT(*)::int FROM gas_cylinders WHERE active AND status = 'EMPTY') AS gas_empty,
+             (SELECT COUNT(*)::int FROM gas_cylinders WHERE active AND expiry_date < current_date) AS gas_expired
+    `;
+    const avg30 = counts.avg30 === null ? null : Number(counts.avg30);
+    let overdue = 0, notDone = 0;
+    rows.forEach((r) => r.items.forEach((i: any) => { if (i.due === "OVERDUE") overdue++; if (i.due === "NOT_DONE") notDone++; }));
+    const recent = (await sql`SELECT a.*, ty.target FROM ipc_audits a LEFT JOIN ipc_audit_types ty ON ty.id = a.type_id ORDER BY a.audit_date DESC, a.id DESC LIMIT 8`) as any[];
+    return json({
+      thresholds: t, auditsThisMonth: counts.this_month, avg30, avg30Rag: ipcRag(avg30, t),
+      openActions: counts.open_actions, overdueActions: counts.overdue_actions, overdueAudits: overdue, notDoneAudits: notDone,
+      gasOut: counts.gas_out, gasEmpty: counts.gas_empty, gasExpired: counts.gas_expired,
+      types: rows, recent: recent.map((r) => serializeIpcAudit(r, t, false)),
+    });
+  }
+
+  // ---- Audits ----
+  if (path === "/api/ipc/audits" && method === "GET") {
+    const typeId = url.searchParams.get("type") ? Number(url.searchParams.get("type")) : null;
+    const station = url.searchParams.get("station") || null;
+    const vehicleId = url.searchParams.get("vehicle") ? Number(url.searchParams.get("vehicle")) : null;
+    const from = cleanDate(url.searchParams.get("from")), to = cleanDate(url.searchParams.get("to"));
+    const rows = await sql`
+      SELECT a.*, ty.target, (SELECT COUNT(*)::int FROM ipc_actions x WHERE x.audit_id = a.id AND x.status = 'OPEN') AS open_actions
+      FROM ipc_audits a LEFT JOIN ipc_audit_types ty ON ty.id = a.type_id
+      WHERE (${typeId}::int IS NULL OR a.type_id = ${typeId}) AND (${station}::text IS NULL OR a.station = ${station})
+        AND (${vehicleId}::int IS NULL OR a.vehicle_id = ${vehicleId})
+        AND (${from}::date IS NULL OR a.audit_date >= ${from}::date) AND (${to}::date IS NULL OR a.audit_date <= ${to}::date)
+      ORDER BY a.audit_date DESC, a.id DESC LIMIT 2000
+    `;
+    return json(rows.map((r: any) => serializeIpcAudit(r, t, false)));
+  }
+  const auditMatch = path.match(/^\/api\/ipc\/audits(?:\/(\d+))?$/);
+  if (auditMatch && (method === "POST" || (method === "PUT" && auditMatch[1]))) {
+    const existing = auditMatch[1] ? (await sql`SELECT * FROM ipc_audits WHERE id = ${Number(auditMatch[1])}`)[0] : null;
+    if (auditMatch[1] && !existing) return json({ error: "Not found" }, 404);
+    const typeId = existing ? existing.type_id : Number(body.typeId);
+    const [type] = typeId ? await sql`SELECT * FROM ipc_audit_types WHERE id = ${typeId}` : [];
+    if (!type) return json({ error: "Choose which audit this is." }, 400);
+    if (!existing && !type.active) return json({ error: "That audit has been switched off." }, 400);
+    // When editing, score against the questions the audit was done with.
+    const qType = existing ? { questions: (existing.answers || []).map((a: any) => ({ id: a.qid, text: a.text })) } : type;
+    const sc = scoreIpcAnswers(qType, body.answers);
+    if (sc.error) return json({ error: sc.error }, 400);
+    const auditDate = cleanDate(body.auditDate);
+    const today = new Date().toISOString().slice(0, 10);
+    if (!auditDate) return json({ error: "Enter the date of the audit." }, 400);
+    if (auditDate > today) return json({ error: "The audit date can't be in the future." }, 400);
+    let station: string | null = null, vehicleId: number | null = null, vehicleReg: string | null = null;
+    if (type.target === "STATION") {
+      station = type.fixed_station || (IPC_STATIONS.includes(body.station) ? body.station : null);
+      if (!station) return json({ error: "Choose the station." }, 400);
+    } else if (type.target === "VEHICLE") {
+      const [v] = body.vehicleId ? await sql`SELECT id, reg FROM vehicles WHERE id = ${Number(body.vehicleId)}` : [];
+      if (!v) return json({ error: "Choose the vehicle." }, 400);
+      vehicleId = v.id; vehicleReg = v.reg;
+      station = IPC_STATIONS.includes(body.station) ? body.station : null;
+    }
+    const subject = cleanText(body.subject, 200);
+    if (type.target === "OTHER" && !subject) return json({ error: "Say what was audited (for example the bag number)." }, 400);
+    const notes = cleanText(body.notes, 4000);
+    if (existing) {
+      const [row] = await sql`UPDATE ipc_audits SET station = ${station}, vehicle_id = ${vehicleId}, vehicle_reg = ${vehicleReg}, subject = ${subject},
+        audit_date = ${auditDate}, answers = ${sc.answers!}, yes_count = ${sc.yes!}, no_count = ${sc.no!}, na_count = ${sc.na!}, score = ${sc.score},
+        notes = ${notes}, updated_at = now(), updated_by_name = ${auth.name} WHERE id = ${existing.id} RETURNING *`;
+      return json(serializeIpcAudit({ ...row, target: type.target }, t));
+    }
+    const ref = await nextIpcRef();
+    const [row] = await sql`INSERT INTO ipc_audits (ref, type_id, type_name, station, vehicle_id, vehicle_reg, subject, audit_date, answers,
+        yes_count, no_count, na_count, score, notes, auditor_id, auditor_name)
+      VALUES (${ref}, ${type.id}, ${type.name}, ${station}, ${vehicleId}, ${vehicleReg}, ${subject}, ${auditDate}, ${sc.answers!},
+        ${sc.yes!}, ${sc.no!}, ${sc.na!}, ${sc.score}, ${notes}, ${auth.sub}, ${auth.name}) RETURNING *`;
+    // Actions for questions not met, if the auditor set them up on the form.
+    for (const a of Array.isArray(body.actions) ? body.actions.slice(0, 60) : []) {
+      const description = cleanText(a?.description, 1000);
+      if (!description) continue;
+      const q = sc.answers!.find((x) => x.qid === a.qid);
+      await sql`INSERT INTO ipc_actions (audit_id, question, description, owner_id, due_date, created_by)
+        VALUES (${row.id}, ${q?.text || null}, ${description}, ${a.ownerId ? Number(a.ownerId) : null}, ${cleanDate(a.dueDate)}, ${auth.sub})`;
+    }
+    return json(serializeIpcAudit({ ...row, target: type.target }, t), 201);
+  }
+  if (auditMatch && auditMatch[1] && method === "GET") {
+    const [row] = await sql`SELECT a.*, ty.target FROM ipc_audits a LEFT JOIN ipc_audit_types ty ON ty.id = a.type_id WHERE a.id = ${Number(auditMatch[1])}`;
+    if (!row) return json({ error: "Not found" }, 404);
+    const actions = await sql`SELECT x.*, u.name AS owner_name FROM ipc_actions x LEFT JOIN users u ON u.id = x.owner_id WHERE x.audit_id = ${row.id} ORDER BY x.id`;
+    return json({ ...serializeIpcAudit(row, t), actions: actions.map(serializeIpcAction) });
+  }
+  if (auditMatch && auditMatch[1] && method === "DELETE") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can delete an audit." }, 403);
+    const [row] = await sql`DELETE FROM ipc_audits WHERE id = ${Number(auditMatch[1])} RETURNING ref`;
+    if (!row) return json({ error: "Not found" }, 404);
+    return json({ ok: true, ref: row.ref });
+  }
+
+  // ---- Actions ----
+  if (path === "/api/ipc/actions" && method === "GET") {
+    const status = ["OPEN", "DONE"].includes(url.searchParams.get("status") || "") ? url.searchParams.get("status") : null;
+    const rows = await sql`
+      SELECT x.*, u.name AS owner_name, a.ref AS audit_ref, a.type_name, a.station, a.vehicle_reg FROM ipc_actions x
+      JOIN ipc_audits a ON a.id = x.audit_id LEFT JOIN users u ON u.id = x.owner_id
+      WHERE (${status}::text IS NULL OR x.status = ${status}) ORDER BY (x.status = 'OPEN') DESC, x.due_date NULLS LAST, x.id DESC LIMIT 2000
+    `;
+    return json(rows.map(serializeIpcAction));
+  }
+  const addActionMatch = path.match(/^\/api\/ipc\/audits\/(\d+)\/actions$/);
+  if (addActionMatch && method === "POST") {
+    const [a] = await sql`SELECT id, answers FROM ipc_audits WHERE id = ${Number(addActionMatch[1])}`;
+    if (!a) return json({ error: "Not found" }, 404);
+    const description = cleanText(body.description, 1000);
+    if (!description) return json({ error: "Describe what needs doing." }, 400);
+    const q = (a.answers || []).find((x: any) => x.qid === body.qid);
+    const [row] = await sql`INSERT INTO ipc_actions (audit_id, question, description, owner_id, due_date, created_by)
+      VALUES (${a.id}, ${q?.text || cleanText(body.question, 300)}, ${description}, ${body.ownerId ? Number(body.ownerId) : null}, ${cleanDate(body.dueDate)}, ${auth.sub}) RETURNING *`;
+    return json(serializeIpcAction(row), 201);
+  }
+  const actionMatch = path.match(/^\/api\/ipc\/actions\/(\d+)$/);
+  if (actionMatch && method === "PUT") {
+    const [x] = await sql`SELECT * FROM ipc_actions WHERE id = ${Number(actionMatch[1])}`;
+    if (!x) return json({ error: "Not found" }, 404);
+    const has = (k: string) => Object.prototype.hasOwnProperty.call(body, k);
+    const status = has("status") ? (["OPEN", "DONE"].includes(body.status) ? body.status : x.status) : x.status;
+    const description = has("description") ? cleanText(body.description, 1000) : x.description;
+    if (!description) return json({ error: "Describe what needs doing." }, 400);
+    const [row] = await sql`UPDATE ipc_actions SET description = ${description},
+      owner_id = ${has("ownerId") ? (body.ownerId ? Number(body.ownerId) : null) : x.owner_id},
+      due_date = ${has("dueDate") ? cleanDate(body.dueDate) : toDateStr(x.due_date)},
+      status = ${status}, completed_at = ${status === "DONE" ? (x.completed_at || new Date()) : null},
+      completed_note = ${has("completedNote") ? cleanText(body.completedNote, 1000) : x.completed_note}
+      WHERE id = ${x.id} RETURNING *`;
+    return json(serializeIpcAction(row));
+  }
+
+  // ---- Medical gases ----
+  if (path === "/api/ipc/gases" && method === "GET") {
+    return json(((await listGasCylinders(url.searchParams.get("archived") === "1")) as any[]).map(serializeGasCylinder));
+  }
+  const gasMatch = path.match(/^\/api\/ipc\/gases(?:\/(\d+))?$/);
+  if (gasMatch && (method === "POST" || (method === "PUT" && gasMatch[1]))) {
+    const serial = cleanText(body.serial, 60)?.toUpperCase().replace(/\s+/g, " ") || null;
+    if (!serial) return json({ error: "Enter the cylinder serial or ID number." }, 400);
+    const gasType = GAS_TYPES[body.gasType] ? body.gasType : "OXYGEN";
+    const fields = { size: cleanText(body.size, 20), base: IPC_STATIONS.includes(body.base) ? body.base : null, expiry: cleanDate(body.expiryDate), notes: cleanText(body.notes, 1000) };
+    const clash = await sql`SELECT id FROM gas_cylinders WHERE upper(serial) = ${serial} AND id <> ${gasMatch[1] ? Number(gasMatch[1]) : 0}`;
+    if (clash.length) return json({ error: `Cylinder ${serial} is already on the register.` }, 400);
+    if (method === "POST") {
+      const [row] = await sql`INSERT INTO gas_cylinders (serial, gas_type, size, base, expiry_date, notes, level)
+        VALUES (${serial}, ${gasType}, ${fields.size}, ${fields.base}, ${fields.expiry}, ${fields.notes}, 'FULL') RETURNING id`;
+      await sql`INSERT INTO gas_movements (cylinder_id, action, level, via, recorded_by, recorded_by_name, notes)
+        VALUES (${row.id}, 'ADDED', 'FULL', 'Dynamo', ${auth.sub}, ${auth.name}, 'Added to the register')`;
+      return json(serializeGasCylinder((await sql`SELECT * FROM gas_cylinders WHERE id = ${row.id}`)[0]), 201);
+    }
+    const [cur] = await sql`SELECT * FROM gas_cylinders WHERE id = ${Number(gasMatch[1])}`;
+    if (!cur) return json({ error: "Not found" }, 404);
+    // Managers can mark a cylinder empty, returned, out of service or back in store.
+    const status = GAS_STATUSES[body.status] && body.status !== "SIGNED_OUT" ? body.status : cur.status;
+    const active = body.active === false ? false : body.active === true ? true : cur.active;
+    const [row] = await sql`UPDATE gas_cylinders SET serial = ${serial}, gas_type = ${gasType}, size = ${fields.size}, base = ${fields.base},
+      expiry_date = ${fields.expiry}, notes = ${fields.notes}, status = ${status}, active = ${active},
+      level = ${status === "EMPTY" ? "EMPTY" : status === "IN_STORE" && cur.status !== "IN_STORE" && body.level && GAS_LEVELS[body.level] ? body.level : cur.level},
+      updated_at = now() WHERE id = ${cur.id} RETURNING *`;
+    if (status !== cur.status || active !== cur.active) {
+      await sql`INSERT INTO gas_movements (cylinder_id, action, level, via, recorded_by, recorded_by_name, notes)
+        VALUES (${cur.id}, ${active !== cur.active ? (active ? "RESTORED" : "ARCHIVED") : `STATUS_${status}`}, ${row.level}, 'Dynamo', ${auth.sub}, ${auth.name},
+          ${active !== cur.active ? (active ? "Put back on the register" : "Taken off the register") : `Marked ${GAS_STATUSES[status].toLowerCase()}`})`;
+    }
+    return json(serializeGasCylinder(row));
+  }
+  if (path === "/api/ipc/gas-movements" && method === "GET") {
+    const cyl = url.searchParams.get("cylinder") ? Number(url.searchParams.get("cylinder")) : null;
+    const rows = await sql`
+      SELECT m.*, c.serial, c.gas_type, c.size FROM gas_movements m JOIN gas_cylinders c ON c.id = m.cylinder_id
+      WHERE (${cyl}::int IS NULL OR m.cylinder_id = ${cyl}) ORDER BY m.at DESC, m.id DESC LIMIT 2000
+    `;
+    return json(rows.map((m: any) => ({
+      id: m.id, cylinderId: m.cylinder_id, serial: m.serial, gasLabel: GAS_TYPES[m.gas_type] || m.gas_type, size: m.size,
+      action: m.action, personName: m.person_name, vehicleReg: m.vehicle_reg, callSign: m.call_sign,
+      level: m.level, levelLabel: m.level ? GAS_LEVELS[m.level] || m.level : null, notes: m.notes, via: m.via,
+      recordedByName: m.recorded_by_name, at: m.at,
+    })));
+  }
+  return json({ error: "Not found" }, 404);
+}
+
+// ---- Medical gases QR form (no login): /gases ----
+const PUBLIC_GAS_WINDOW_MS = 60 * 60 * 1000;
+const PUBLIC_GAS_MAX_PER_IP = 40;
+async function handlePublicGasRequest(req: Request, path: string, method: string, ip: string): Promise<Response | null> {
+  if (!path.startsWith("/api/public/gases")) return null;
+  if (path === "/api/public/gases/setup" && method === "GET") {
+    // Cylinder numbers and whether they're in or out — never who has one.
+    const cyl = ((await listGasCylinders(false)) as any[]).map(serializeGasCylinder);
+    const vehicles = await sql`SELECT id, reg, call_sign FROM vehicles WHERE active = TRUE ORDER BY call_sign NULLS LAST, reg`;
+    return json({
+      cylinders: cyl.map((c) => ({
+        id: c.id, serial: c.serial, gasLabel: c.gasLabel, size: c.size, base: c.base,
+        state: c.status === "SIGNED_OUT" ? "SIGNED_OUT" : c.status === "IN_STORE" && c.expiryStatus !== "OVERDUE" && c.level !== "EMPTY" ? "AVAILABLE" : "UNAVAILABLE",
+        unavailableReason: c.status === "SIGNED_OUT" ? null : c.expiryStatus === "OVERDUE" ? "past its expiry date" : c.status !== "IN_STORE" ? c.statusLabel.toLowerCase() : c.level === "EMPTY" ? "empty" : null,
+      })),
+      vehicles: (vehicles as any[]).map((v) => ({ id: v.id, reg: v.reg, callSign: v.call_sign })),
+      levels: GAS_LEVELS,
+    });
+  }
+  if ((path === "/api/public/gases/sign-out" || path === "/api/public/gases/sign-in") && method === "POST") {
+    const key = `public-gas:${ip}`;
+    if (recentAttempts(key, PUBLIC_GAS_WINDOW_MS).length >= PUBLIC_GAS_MAX_PER_IP) {
+      return json({ error: "Too many submissions from this connection. Please try again later." }, 429);
+    }
+    recordAttempt(key);
+    const body = await req.json().catch(() => ({}));
+    const name = cleanText(body.name, 120);
+    if (!name) return json({ error: "Enter your name." }, 400);
+    const signOut = path.endsWith("/sign-out");
+    try {
+      const out = await sql.begin(async (tx: any) => {
+        const [c] = body.cylinderId ? await tx`SELECT * FROM gas_cylinders WHERE id = ${Number(body.cylinderId)} AND active = TRUE FOR UPDATE` : [];
+        if (!c) throw Object.assign(new Error("Choose the cylinder."), { status: 400 });
+        const [v] = body.vehicleId ? await tx`SELECT id, reg, call_sign FROM vehicles WHERE id = ${Number(body.vehicleId)}` : [];
+        if (signOut) {
+          if (c.status === "SIGNED_OUT") throw Object.assign(new Error(`Cylinder ${c.serial} is already signed out. Sign it in first.`), { status: 409 });
+          if (c.status !== "IN_STORE" || c.level === "EMPTY") throw Object.assign(new Error(`Cylinder ${c.serial} can't be signed out (${(GAS_STATUSES[c.status] || c.status).toLowerCase()}${c.level === "EMPTY" ? ", empty" : ""}).`), { status: 409 });
+          if (c.expiry_date && toDateStr(c.expiry_date)! < new Date().toISOString().slice(0, 10)) throw Object.assign(new Error(`Cylinder ${c.serial} is past its expiry date. Don't use it; tell a manager.`), { status: 409 });
+          if (!v) throw Object.assign(new Error("Choose the vehicle."), { status: 400 });
+          await tx`UPDATE gas_cylinders SET status = 'SIGNED_OUT', updated_at = now() WHERE id = ${c.id}`;
+          await tx`INSERT INTO gas_movements (cylinder_id, action, person_name, vehicle_id, vehicle_reg, call_sign, level, notes, via)
+            VALUES (${c.id}, 'SIGNED_OUT', ${name}, ${v.id}, ${v.reg}, ${cleanText(body.callSign, 20) || v.call_sign}, ${c.level || "FULL"}, ${cleanText(body.notes, 500)}, 'QR form')`;
+          return { serial: c.serial, action: "SIGNED_OUT" };
+        }
+        if (c.status !== "SIGNED_OUT") throw Object.assign(new Error(`Cylinder ${c.serial} isn't signed out.`), { status: 409 });
+        const level = GAS_LEVELS[body.level] ? body.level : null;
+        if (!level) throw Object.assign(new Error("Say how full the cylinder is."), { status: 400 });
+        const status = level === "EMPTY" ? "EMPTY" : "IN_STORE";
+        await tx`UPDATE gas_cylinders SET status = ${status}, level = ${level}, updated_at = now() WHERE id = ${c.id}`;
+        await tx`INSERT INTO gas_movements (cylinder_id, action, person_name, vehicle_id, vehicle_reg, call_sign, level, notes, via)
+          VALUES (${c.id}, 'SIGNED_IN', ${name}, ${v?.id || null}, ${v?.reg || null}, ${cleanText(body.callSign, 20) || v?.call_sign || null}, ${level}, ${cleanText(body.notes, 500)}, 'QR form')`;
+        return { serial: c.serial, action: "SIGNED_IN", empty: level === "EMPTY" };
+      });
+      return json({ ok: true, ...out }, 201);
+    } catch (err: any) {
+      if (err?.status) return json({ error: err.message }, err.status);
+      throw err;
+    }
+  }
+  return json({ error: "Not found" }, 404);
+}
+
 // ---- Crew QR form (no login): /drug-bag ----
 const PUBLIC_BAG_WINDOW_MS = 60 * 60 * 1000;
 const PUBLIC_BAG_MAX_PER_IP = 40;
@@ -10142,6 +10920,15 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
       });
     }
+    // Medical gases sign out / sign in: one code for all cylinders (the crew
+    // choose the cylinder on the form). No sign-in needed to print it.
+    if (path === "/ipc/gases/qr" && method === "GET") {
+      const formUrl = `${publicOrigin(req)}/gases`;
+      const svg = await QRCode.toString(formUrl, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+      return new Response(renderReportQrPage(formUrl, svg, { title: "Medical gases QR code", head: "MEDICAL GASES", sub: "Sign oxygen and Entonox cylinders out and in", colour: "#0f766e" }), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
     if (path === "/fleet/qr/sheet" && method === "GET") {
       return new Response(VEHICLE_SHEET_PAGE, {
         headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
@@ -10183,6 +10970,10 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (recruitmentResponse) return recruitmentResponse;
     const rotaResponse = await handleRotaRequest(req, url, path, method);
     if (rotaResponse) return rotaResponse;
+    const ipcResponse = await handleIpcRequest(req, url, path, method);
+    if (ipcResponse) return ipcResponse;
+    const publicGasResponse = await handlePublicGasRequest(req, path, method, ip);
+    if (publicGasResponse) return publicGasResponse;
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.

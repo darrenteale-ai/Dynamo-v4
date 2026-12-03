@@ -352,6 +352,25 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 
 .kpi-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 20px; }
 .kpi-grid.kpi-grid-5 { grid-template-columns: repeat(5, 1fr); }
+.ipc-chip { display: inline-block; font-size: 12px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--border); background: #f8fafc; white-space: nowrap; }
+.ipc-chip-ok { background: #dcfce7; border-color: #bbf7d0; color: #166534; }
+.ipc-chip-due_soon { background: #fef3c7; border-color: #fde68a; color: #92400e; }
+.ipc-chip-overdue { background: #fee2e2; border-color: #fecaca; color: #991b1b; }
+.ipc-chip-not_done { background: #f1f5f9; color: #475569; }
+.ipc-qs { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+.ipc-q { padding: 8px 12px; border-bottom: 1px solid var(--border); }
+.ipc-q:last-child { border-bottom: 0; }
+.ipc-q-no { background: #fff7f7; }
+.ipc-q-row { display: flex; gap: 12px; align-items: center; justify-content: space-between; }
+.ipc-q-text { flex: 1; }
+.ipc-yn { display: flex; gap: 4px; flex-shrink: 0; }
+.ipc-yn-btn { border: 1px solid var(--border); background: #fff; border-radius: 7px; padding: 5px 12px; font: inherit; font-size: 13px; cursor: pointer; }
+.ipc-yn-yes.active { background: #16a34a; border-color: #16a34a; color: #fff; }
+.ipc-yn-no.active { background: #dc2626; border-color: #dc2626; color: #fff; }
+.ipc-yn-na.active { background: #64748b; border-color: #64748b; color: #fff; }
+.ipc-q-extra { margin-top: 6px; display: grid; gap: 6px; }
+.ipc-action-row { display: grid; grid-template-columns: 1fr 180px 150px auto auto; gap: 6px; align-items: center; }
+.ipc-q-extra .ipc-action-row { grid-template-columns: 1fr 180px 150px; }
 .kpi-card { background: #fff; border: 1px solid var(--border); border-radius: 10px; padding: 18px; border-left: 4px solid var(--border); }
 .kpi-card-green { border-left-color: #16a34a; }
 .kpi-card-amber { border-left-color: #d97706; }
@@ -738,6 +757,27 @@ const api = {
   archiveSafetyAlert: (id) => request(`/safety-alerts/${id}`, { method: 'PUT', body: { active: false } }),
   runDigest: () => request('/digest/run', { method: 'POST' }),
   getPublicBagSetup: () => request('/public/drug-bags/setup'),
+  ipcSummary: () => request('/ipc/summary'),
+  ipcTypes: () => request('/ipc/types'),
+  createIpcType: (t) => request('/ipc/types', { method: 'POST', body: t }),
+  saveIpcType: (id, t) => request(`/ipc/types/${id}`, { method: 'PUT', body: t }),
+  ipcSettings: () => request('/ipc/settings'),
+  saveIpcSettings: (b) => request('/ipc/settings', { method: 'PUT', body: b }),
+  listIpcAudits: (f) => request('/ipc/audits', { params: { type: f.type || undefined, station: f.station || undefined, vehicle: f.vehicle || undefined, from: f.from || undefined, to: f.to || undefined } }),
+  getIpcAudit: (id) => request(`/ipc/audits/${id}`),
+  createIpcAudit: (a) => request('/ipc/audits', { method: 'POST', body: a }),
+  updateIpcAudit: (id, a) => request(`/ipc/audits/${id}`, { method: 'PUT', body: a }),
+  deleteIpcAudit: (id) => request(`/ipc/audits/${id}`, { method: 'DELETE' }),
+  listIpcActions: (status) => request('/ipc/actions', { params: { status: status || undefined } }),
+  addIpcAction: (auditId, a) => request(`/ipc/audits/${auditId}/actions`, { method: 'POST', body: a }),
+  updateIpcAction: (id, a) => request(`/ipc/actions/${id}`, { method: 'PUT', body: a }),
+  listGasCylinders: (archived) => request('/ipc/gases', { params: { archived: archived ? 1 : undefined } }),
+  createGasCylinder: (c) => request('/ipc/gases', { method: 'POST', body: c }),
+  saveGasCylinder: (id, c) => request(`/ipc/gases/${id}`, { method: 'PUT', body: c }),
+  listGasMovements: () => request('/ipc/gas-movements'),
+  getPublicGasSetup: () => request('/public/gases/setup'),
+  publicGasSignOut: (d) => request('/public/gases/sign-out', { method: 'POST', body: d }),
+  publicGasSignIn: (d) => request('/public/gases/sign-in', { method: 'POST', body: d }),
   publicBagSignOut: (data) => request('/public/drug-bags/sign-out', { method: 'POST', body: data }),
   publicBagSignIn: (data) => request('/public/drug-bags/sign-in', { method: 'POST', body: data }),
   getMedStoreSummary: () => request('/med-store/summary'),
@@ -936,6 +976,9 @@ const HELP_TOPICS = [
   ['/controlled-drugs', 'sec-controlled-medication', 'Controlled medication'],
   ['/datix', 'sec-datix-documents', 'Datix documents'],
   ['/fleet', 'sec-fleet-management', 'Fleet management'],
+  ['/ipc/audits', 'sec-ipc-audits', 'IPC audits'],
+  ['/ipc/gases', 'sec-medical-gases', 'Medical gases'],
+  ['/ipc', 'sec-ipc', 'Infection prevention and control'],
   ['/rota/frontline', 'sec-frontline-rota', 'Frontline rota'],
   ['/rota/events', 'sec-events-rota', 'Events rota'],
   ['/staff', 'sec-staff-accounts', 'Staff accounts'],
@@ -1085,6 +1128,7 @@ const MENU_SECTIONS = [
   { key: 'compliance', label: 'Compliance Centre', hint: 'Staff documents (DBS, registration, licence, right to work, ID) and mandatory training with expiry dates' },
   { key: 'recruitment', label: 'Recruitment Centre', hint: 'Vacancies, applicants, pre-employment checks and the online application form' },
   { key: 'rota', label: 'Rota', hint: 'Frontline and events rotas, and the crew list' },
+  { key: 'ipc', label: 'Infection Prevention and Control', hint: 'IPC audits, actions and medical gases' },
 ];
 function canUse(user, key) {
   if (!user) return false;
@@ -1126,6 +1170,13 @@ function buildNav(user) {
     nav.push({ section: 'ROTA', items: [
       { to: '/rota/frontline', label: 'Frontline Rota', icon: '🚑' },
       { to: '/rota/events', label: 'Events Rota', icon: '🎪' },
+    ] });
+  }
+  if (isAdmin && canUse(user, 'ipc')) {
+    nav.push({ section: 'INFECTION PREVENTION & CONTROL (IPC)', items: [
+      { to: '/ipc', label: 'IPC Dashboard', icon: '🧼' },
+      { to: '/ipc/audits', label: 'IPC Audits', icon: '📋' },
+      { to: '/ipc/gases', label: 'Medical Gases', icon: '🫁' },
     ] });
   }
   if (isAdmin && canUse(user, 'fleet')) {
@@ -1184,6 +1235,9 @@ function Layout({ children }) {
   const pageTitle = location.pathname.startsWith('/meetings/daily') ? 'Daily Meeting'
     : location.pathname.startsWith('/meetings/weekly') ? 'Weekly Meeting'
     : location.pathname.startsWith('/fleet') ? 'Fleet Management'
+    : location.pathname.startsWith('/ipc/audits') ? 'IPC Audits'
+    : location.pathname.startsWith('/ipc/gases') ? 'Medical Gases'
+    : location.pathname.startsWith('/ipc') ? 'IPC Dashboard'
     : location.pathname.startsWith('/rota/frontline') ? 'Frontline Rota'
     : location.pathname.startsWith('/rota/events') ? 'Events Rota'
     : location.pathname.startsWith('/datix') ? 'Datix'
@@ -12799,6 +12853,744 @@ function PublicVdi() {
 }
 
 // Crew drug bag sign out / sign in (QR code, no login).
+// ---------------------------------------------------------------------------
+// Infection Prevention and Control (IPC) — 3 Dec 2026. Managers fill in audits
+// (scored %, green/amber/red, actions); medical gases register with a QR form.
+// ---------------------------------------------------------------------------
+const IPC_STATIONS = ['LUTON BASE', 'STEVENAGE', 'SOUTHALL'];
+const IPC_TARGET_LABELS = { STATION: 'A station', VEHICLE: 'A vehicle', OTHER: 'Something else (e.g. a bag)' };
+const GAS_TYPE_LABELS = { OXYGEN: 'Oxygen', ENTONOX: 'Entonox', OTHER: 'Other' };
+const GAS_STATUS_LABELS = { IN_STORE: 'In store', SIGNED_OUT: 'Signed out', EMPTY: 'Empty – to return', RETURNED: 'Returned to supplier', OUT_OF_SERVICE: 'Out of service' };
+const GAS_LEVEL_LABELS = { FULL: 'Full', THREE_QUARTERS: '¾', HALF: '½', QUARTER: '¼', EMPTY: 'Empty' };
+const GAS_SIZES = ['CD', 'D', 'E', 'F', 'HX', 'ZD', 'ZX', 'Other'];
+
+function ipcRagBadge(score, rag) {
+  if (score === null || score === undefined) return <span className="badge badge-grey">No score</span>;
+  const cls = rag === 'GREEN' ? 'badge-green' : rag === 'AMBER' ? 'badge-amber' : 'badge-red';
+  return <span className={'badge ' + cls}>{Number(score).toLocaleString('en-GB', { maximumFractionDigits: 1 })}%</span>;
+}
+function ipcDueBadge(due) {
+  if (due === 'OVERDUE') return <span className="badge badge-red">Overdue</span>;
+  if (due === 'NOT_DONE') return <span className="badge badge-grey">Not done yet</span>;
+  if (due === 'DUE_SOON') return <span className="badge badge-amber">Due soon</span>;
+  return <span className="badge badge-green">Up to date</span>;
+}
+function ipcFreq(days) {
+  return days === 1 ? 'Daily' : days === 7 ? 'Weekly' : days === 14 ? 'Fortnightly' : days >= 28 && days <= 31 ? 'Monthly' : days === 90 ? 'Quarterly' : `Every ${days} days`;
+}
+function ipcWhere(a) {
+  return a.vehicleReg ? `${a.vehicleReg}${a.station ? ` · ${a.station}` : ''}` : a.station || a.subject || '—';
+}
+
+function IpcDashboard() {
+  const navigate = useNavigate();
+  const [d, setD] = useState(null);
+  const [error, setError] = useState('');
+  const [starting, setStarting] = useState(null);
+  const [viewing, setViewing] = useState(null);
+  const load = () => api.ipcSummary().then(setD).catch((e) => setError(e.message));
+  useEffect(() => { load(); }, []);
+  if (!d) return <div className="page-loading">{error || 'Loading…'}</div>;
+  const avgCls = d.avg30Rag === 'GREEN' ? 'kpi-card-green' : d.avg30Rag === 'AMBER' ? 'kpi-card-amber' : d.avg30Rag === 'RED' ? 'kpi-card-red' : '';
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>IPC Dashboard</h1><div className="page-sub">Infection prevention and control audits, actions and medical gases</div></div>
+        <button className="btn btn-primary" onClick={() => setStarting({})}>+ New audit</button>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      <div className="kpi-grid kpi-grid-5">
+        <div className={'kpi-card ' + avgCls}>
+          <div className="kpi-value">{d.avg30 === null ? '—' : `${d.avg30}%`}</div>
+          <div className="kpi-label">Average score</div>
+          <div className="kpi-sub">Last 30 days · green ≥ {d.thresholds.green}%, amber ≥ {d.thresholds.amber}%</div>
+        </div>
+        <div className="kpi-card row-clickable" onClick={() => navigate('/ipc/audits')}>
+          <div className="kpi-value">{d.auditsThisMonth}</div>
+          <div className="kpi-label">Audits this month</div>
+          <div className="kpi-sub">Since 1 {new Date().toLocaleDateString('en-GB', { month: 'long' })}</div>
+        </div>
+        <div className={'kpi-card ' + (d.overdueAudits ? 'kpi-card-red' : 'kpi-card-green')}>
+          <div className="kpi-value">{d.overdueAudits}</div>
+          <div className="kpi-label">Audits overdue</div>
+          <div className="kpi-sub">{d.notDoneAudits} not done yet</div>
+        </div>
+        <div className={'kpi-card row-clickable ' + (d.overdueActions ? 'kpi-card-red' : d.openActions ? 'kpi-card-amber' : 'kpi-card-green')} onClick={() => navigate('/ipc/audits?tab=actions')}>
+          <div className="kpi-value">{d.openActions}</div>
+          <div className="kpi-label">Open actions</div>
+          <div className="kpi-sub">{d.overdueActions} overdue</div>
+        </div>
+        <div className={'kpi-card row-clickable ' + (d.gasExpired || d.gasEmpty ? 'kpi-card-amber' : '')} onClick={() => navigate('/ipc/gases')}>
+          <div className="kpi-value">{d.gasOut}</div>
+          <div className="kpi-label">Gas cylinders signed out</div>
+          <div className="kpi-sub">{d.gasEmpty} empty to return{d.gasExpired ? ` · ${d.gasExpired} past expiry` : ''}</div>
+        </div>
+      </div>
+
+      <div className="card table-card">
+        <table className="table">
+          <thead><tr><th>Audit</th><th>How often</th><th>Average (90 days)</th><th>Latest by station / vehicle</th><th /></tr></thead>
+          <tbody>
+            {d.types.map((t) => (
+              <tr key={t.typeId}>
+                <td style={{ fontWeight: 700 }}>{t.name}</td>
+                <td>{ipcFreq(t.frequencyDays)}</td>
+                <td>{t.count90 ? <>{ipcRagBadge(t.avg90, t.avgRag)} <span className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>{t.count90} audit{t.count90 === 1 ? '' : 's'}</span></> : <span className="muted">—</span>}</td>
+                <td>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    {t.items.length === 0 && <span className="muted">No vehicles on the fleet list</span>}
+                    {t.items.map((i) => (
+                      <span key={i.key} className={'ipc-chip ipc-chip-' + i.due.toLowerCase() + (i.lastId ? ' row-clickable' : '')}
+                        title={i.lastDate ? `Last done ${shortDateStr(i.lastDate)}${i.score !== null ? ` — ${i.score}%` : ''}` : 'Not done yet'}
+                        onClick={() => i.lastId && api.getIpcAudit(i.lastId).then(setViewing)}>
+                        <strong>{i.label}</strong> {i.lastDate ? shortDateStr(i.lastDate) : 'not done'}{i.score !== null ? ` · ${i.score}%` : ''}
+                      </span>
+                    ))}
+                  </div>
+                </td>
+                <td style={{ textAlign: 'right' }}><button className="btn btn-ghost btn-sm" onClick={() => setStarting({ typeId: t.typeId })}>Start</button></td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div className="muted" style={{ fontSize: 12, padding: '8px 14px', fontStyle: 'normal' }}>
+          <span className="ipc-chip ipc-chip-ok">Up to date</span> <span className="ipc-chip ipc-chip-due_soon">Due soon</span> <span className="ipc-chip ipc-chip-overdue">Overdue</span> <span className="ipc-chip ipc-chip-not_done">Not done yet</span> · Click a done audit to open it.
+        </div>
+      </div>
+
+      <div className="card table-card">
+        <div className="kpi-panel-header" style={{ padding: '14px 14px 0' }}><div className="kpi-panel-title">Latest audits</div><button className="btn btn-ghost btn-sm" onClick={() => navigate('/ipc/audits')}>See all</button></div>
+        {d.recent.length === 0 ? <div className="empty">No audits yet. Click <strong>+ New audit</strong> to start one.</div> : (
+          <table className="table"><thead><tr><th>Ref</th><th>Date</th><th>Audit</th><th>Where</th><th>Score</th><th>By</th></tr></thead>
+            <tbody>{d.recent.map((a) => (
+              <tr key={a.id} className="row-clickable" onClick={() => api.getIpcAudit(a.id).then(setViewing)}>
+                <td><span className="ref-link">{a.ref}</span></td><td>{shortDateStr(a.auditDate)}</td><td>{a.typeName}</td><td>{ipcWhere(a)}</td>
+                <td>{ipcRagBadge(a.score, a.rag)}</td><td>{a.auditorName || '—'}</td>
+              </tr>
+            ))}</tbody></table>
+        )}
+      </div>
+      {starting && <IpcAuditModal initialTypeId={starting.typeId} onClose={() => setStarting(null)} onSaved={(a) => { setStarting(null); load(); api.getIpcAudit(a.id).then(setViewing); }} />}
+      {viewing && <IpcAuditView audit={viewing} onClose={() => setViewing(null)} onChanged={load} />}
+    </div>
+  );
+}
+
+function IpcAuditModal({ initialTypeId, existing, onClose, onSaved }) {
+  const { user } = useAuth();
+  const [types, setTypes] = useState([]);
+  const [vehicles, setVehicles] = useState([]);
+  const [staff, setStaff] = useState([]);
+  const [typeId, setTypeId] = useState(existing ? String(existing.typeId || '') : initialTypeId ? String(initialTypeId) : '');
+  const [station, setStation] = useState(existing?.station || '');
+  const [vehicleId, setVehicleId] = useState(existing?.vehicleId ? String(existing.vehicleId) : '');
+  const [subject, setSubject] = useState(existing?.subject || '');
+  const [auditDate, setAuditDate] = useState(existing?.auditDate || localDateStr(new Date()));
+  const [answers, setAnswers] = useState(() => {
+    const o = {};
+    (existing?.answers || []).forEach((a) => { o[a.qid] = { answer: a.answer, note: a.note || '' }; });
+    return o;
+  });
+  const [actions, setActions] = useState({});
+  const [notes, setNotes] = useState(existing?.notes || '');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    api.ipcTypes().then((t) => setTypes(t)).catch((e) => setError(e.message));
+    api.listVehicles(false).then((v) => setVehicles(v.filter((x) => x.active))).catch(() => {});
+    api.listStaff().then((s) => setStaff(s.filter((x) => x.active !== false))).catch(() => {});
+  }, []);
+  const type = types.find((t) => String(t.id) === typeId);
+  const questions = existing ? (existing.answers || []).map((a) => ({ id: a.qid, text: a.text })) : (type?.questions || []);
+  const target = existing ? (existing.vehicleId ? 'VEHICLE' : existing.subject && !existing.station ? 'OTHER' : (type?.target || 'STATION')) : type?.target;
+  useEffect(() => { if (type?.fixedStation && !existing) setStation(type.fixedStation); }, [typeId, types.length]);
+  const set = (qid, k, v) => setAnswers({ ...answers, [qid]: { ...(answers[qid] || {}), [k]: v } });
+  const yes = questions.filter((q) => answers[q.id]?.answer === 'YES').length;
+  const no = questions.filter((q) => answers[q.id]?.answer === 'NO').length;
+  const answered = questions.filter((q) => answers[q.id]?.answer).length;
+  const score = yes + no ? Math.round(yes / (yes + no) * 1000) / 10 : null;
+  function allYes() { const o = { ...answers }; questions.forEach((q) => { if (!o[q.id]?.answer) o[q.id] = { ...(o[q.id] || {}), answer: 'YES' }; }); setAnswers(o); }
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    if (answered < questions.length) { setError(`Answer every question (${questions.length - answered} left).`); return; }
+    setBusy(true);
+    const payload = {
+      typeId: Number(typeId), station, vehicleId: vehicleId || null, subject, auditDate, notes,
+      answers: questions.map((q) => ({ qid: q.id, answer: answers[q.id]?.answer, note: answers[q.id]?.note || '' })),
+      actions: Object.entries(actions).filter(([qid, a]) => answers[qid]?.answer === 'NO' && a.description).map(([qid, a]) => ({ qid, ...a })),
+    };
+    try { onSaved(existing ? await api.updateIpcAudit(existing.id, payload) : await api.createIpcAudit(payload)); }
+    catch (err) { setError(err.message || 'Could not save'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 860 }}>
+        <div className="modal-header"><h2>{existing ? `Edit audit ${existing.ref}` : 'New IPC audit'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field">
+            <label>Audit</label>
+            {existing ? <div style={{ fontWeight: 700, paddingTop: 6 }}>{existing.typeName}</div> : (
+              <select value={typeId} onChange={(e) => { setTypeId(e.target.value); setAnswers({}); setActions({}); }} required>
+                <option value="" disabled>Choose the audit</option>
+                {types.filter((t) => t.active).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+              </select>
+            )}
+          </div>
+          <div className="form-field">
+            <label>Date of audit</label>
+            <input type="date" value={auditDate} max={localDateStr(new Date())} onChange={(e) => setAuditDate(e.target.value)} required />
+          </div>
+          {target === 'STATION' && (
+            <div className="form-field">
+              <label>Station</label>
+              {type?.fixedStation ? <div style={{ paddingTop: 6 }}>{type.fixedStation}</div> : (
+                <select value={station} onChange={(e) => setStation(e.target.value)} required>
+                  <option value="" disabled>Choose the station</option>
+                  {IPC_STATIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              )}
+            </div>
+          )}
+          {target === 'VEHICLE' && (
+            <>
+              <div className="form-field">
+                <label>Vehicle</label>
+                <select value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} required>
+                  <option value="" disabled>Choose the vehicle</option>
+                  {vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}
+                </select>
+              </div>
+              <div className="form-field">
+                <label>Station (optional)</label>
+                <select value={station} onChange={(e) => setStation(e.target.value)}>
+                  <option value="">—</option>
+                  {IPC_STATIONS.map((s) => <option key={s} value={s}>{s}</option>)}
+                </select>
+              </div>
+            </>
+          )}
+          {target === 'OTHER' && (
+            <div className="form-field">
+              <label>What was audited</label>
+              <input value={subject} onChange={(e) => setSubject(e.target.value)} placeholder="e.g. Make ready bag 12" required />
+            </div>
+          )}
+          <div className="form-field">
+            <label>Auditor</label>
+            <div style={{ paddingTop: 6 }}>{existing ? existing.auditorName : user?.name}</div>
+          </div>
+        </div>
+
+        {questions.length > 0 && (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '14px 0 6px' }}>
+              <div className="settings-section-title" style={{ margin: 0 }}>Questions</div>
+              <span className="muted" style={{ fontStyle: 'normal', fontSize: 12 }}>{answered} of {questions.length} answered</span>
+              <span style={{ marginLeft: 'auto' }}>Score: {score === null ? '—' : <strong>{score}%</strong>}</span>
+              {!existing && <button type="button" className="btn btn-ghost btn-sm" onClick={allYes}>Mark the rest Yes</button>}
+            </div>
+            <div className="ipc-qs">
+              {questions.map((q, n) => {
+                const a = answers[q.id] || {};
+                return (
+                  <div key={q.id} className={'ipc-q' + (a.answer === 'NO' ? ' ipc-q-no' : '')}>
+                    <div className="ipc-q-row">
+                      <div className="ipc-q-text"><span className="muted" style={{ fontStyle: 'normal' }}>{n + 1}.</span> {q.text}</div>
+                      <div className="ipc-yn">
+                        {[['YES', 'Yes'], ['NO', 'No'], ['NA', 'N/A']].map(([v, l]) => (
+                          <button type="button" key={v} className={'ipc-yn-btn ipc-yn-' + v.toLowerCase() + (a.answer === v ? ' active' : '')} onClick={() => set(q.id, 'answer', v)}>{l}</button>
+                        ))}
+                      </div>
+                    </div>
+                    {a.answer === 'NO' && (
+                      <div className="ipc-q-extra">
+                        <input value={a.note || ''} onChange={(e) => set(q.id, 'note', e.target.value)} placeholder="What was wrong? (optional)" />
+                        {!existing && (
+                          <div className="ipc-action-row">
+                            <input value={actions[q.id]?.description || ''} onChange={(e) => setActions({ ...actions, [q.id]: { ...(actions[q.id] || {}), description: e.target.value } })} placeholder="Action needed (optional) — e.g. Replace sharps bin" />
+                            <select value={actions[q.id]?.ownerId || ''} onChange={(e) => setActions({ ...actions, [q.id]: { ...(actions[q.id] || {}), ownerId: e.target.value } })}>
+                              <option value="">Owner</option>
+                              {staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                            </select>
+                            <input type="date" value={actions[q.id]?.dueDate || ''} onChange={(e) => setActions({ ...actions, [q.id]: { ...(actions[q.id] || {}), dueDate: e.target.value } })} title="Due date" />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          </>
+        )}
+        <div className="form-field" style={{ marginTop: 10 }}>
+          <label>Notes (optional)</label>
+          <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="Anything else found. Don't record the names of staff observed." />
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !questions.length}>{busy ? 'Saving…' : existing ? 'Save changes' : 'Save audit'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function IpcAuditView({ audit, onClose, onChanged }) {
+  const { user } = useAuth();
+  const [a, setA] = useState(audit);
+  const [editing, setEditing] = useState(false);
+  const [adding, setAdding] = useState(null);
+  const [staff, setStaff] = useState([]);
+  const [error, setError] = useState('');
+  useEffect(() => { api.listStaff().then((s) => setStaff(s.filter((x) => x.active !== false))).catch(() => {}); }, []);
+  const reload = () => api.getIpcAudit(a.id).then(setA).then(() => onChanged && onChanged());
+  async function del() {
+    if (!window.confirm(`Delete audit ${a.ref}? This can't be undone.`)) return;
+    try { await api.deleteIpcAudit(a.id); onChanged && onChanged(); onClose(); } catch (e) { setError(e.message); }
+  }
+  async function addAction(e) {
+    e.preventDefault();
+    try { await api.addIpcAction(a.id, adding); setAdding(null); reload(); } catch (err) { setError(err.message); }
+  }
+  async function toggle(x) {
+    try { await api.updateIpcAction(x.id, { status: x.status === 'OPEN' ? 'DONE' : 'OPEN' }); reload(); } catch (err) { setError(err.message); }
+  }
+  if (editing) return <IpcAuditModal existing={a} onClose={() => setEditing(false)} onSaved={() => { setEditing(false); reload(); }} />;
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 820 }}>
+        <div className="modal-header"><h2>{a.ref} — {a.typeName}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Score</label><div style={{ fontSize: 20 }}>{ipcRagBadge(a.score, a.rag)}</div><small className="muted">{a.yes} yes · {a.no} no · {a.na} not applicable</small></div>
+          <div className="form-field"><label>Date</label><div>{fmtDate(a.auditDate)}</div></div>
+          <div className="form-field"><label>Where</label><div>{ipcWhere(a)}</div></div>
+          <div className="form-field"><label>Auditor</label><div>{a.auditorName || '—'}</div>{a.updatedByName && <small className="muted">Last changed by {a.updatedByName}</small>}</div>
+        </div>
+        <div className="ipc-qs" style={{ marginTop: 10 }}>
+          {(a.answers || []).map((q, n) => (
+            <div key={q.qid} className={'ipc-q' + (q.answer === 'NO' ? ' ipc-q-no' : '')}>
+              <div className="ipc-q-row">
+                <div className="ipc-q-text"><span className="muted" style={{ fontStyle: 'normal' }}>{n + 1}.</span> {q.text}{q.note ? <div className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>{q.note}</div> : null}</div>
+                <div>
+                  <span className={'badge ' + (q.answer === 'YES' ? 'badge-green' : q.answer === 'NO' ? 'badge-red' : 'badge-grey')}>{q.answer === 'NA' ? 'N/A' : q.answer === 'YES' ? 'Yes' : 'No'}</span>
+                  {q.answer === 'NO' && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 6 }} onClick={() => setAdding({ qid: q.qid, description: '', ownerId: '', dueDate: '' })}>+ Action</button>}
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+        {a.notes && <div className="form-field" style={{ marginTop: 10 }}><label>Notes</label><div className="policy-body">{a.notes}</div></div>}
+        <div className="settings-section-title settings-section-spaced">Actions ({(a.actions || []).length})</div>
+        {(a.actions || []).length === 0 && !adding && <div className="muted">No actions. Use <strong>+ Action</strong> next to any "No" answer.</div>}
+        {(a.actions || []).map((x) => (
+          <div key={x.id} className="kpi-list-row" style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+            <input type="checkbox" checked={x.status === 'DONE'} onChange={() => toggle(x)} title="Done" />
+            <div style={{ flex: 1 }}>
+              <div style={{ textDecoration: x.status === 'DONE' ? 'line-through' : 'none' }}>{x.description}</div>
+              <div className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>{x.question ? `${x.question} · ` : ''}{x.ownerName || 'No owner'}{x.dueDate ? ` · due ${shortDateStr(x.dueDate)}` : ''}</div>
+            </div>
+            {x.status === 'DONE' ? <span className="badge badge-green">Done</span> : x.overdue ? <span className="badge badge-red">Overdue</span> : <span className="badge badge-amber">Open</span>}
+          </div>
+        ))}
+        {adding && (
+          <form onSubmit={addAction} className="ipc-action-row" style={{ marginTop: 8 }}>
+            <input value={adding.description} onChange={(e) => setAdding({ ...adding, description: e.target.value })} placeholder="Action needed" autoFocus required />
+            <select value={adding.ownerId} onChange={(e) => setAdding({ ...adding, ownerId: e.target.value })}>
+              <option value="">Owner</option>{staff.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+            <input type="date" value={adding.dueDate} onChange={(e) => setAdding({ ...adding, dueDate: e.target.value })} />
+            <button className="btn btn-primary btn-sm" type="submit">Add</button>
+            <button className="btn btn-ghost btn-sm" type="button" onClick={() => setAdding(null)}>Cancel</button>
+          </form>
+        )}
+        <div className="modal-footer">
+          {user?.role === 'ADMIN' ? <button className="btn btn-ghost" style={{ color: 'var(--red)' }} onClick={del}>Delete audit</button> : <div />}
+          <div className="modal-footer-right"><button className="btn btn-ghost" onClick={() => setEditing(true)}>Edit answers</button><button className="btn btn-primary" onClick={onClose}>Close</button></div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function IpcAudits() {
+  const { user } = useAuth();
+  const isAdminUser = user?.role === 'ADMIN';
+  const [tab, setTab] = useState(() => new URLSearchParams(window.location.search).get('tab') || 'audits');
+  const [types, setTypes] = useState([]);
+  const [audits, setAudits] = useState([]);
+  const [actions, setActions] = useState([]);
+  const [vehicles, setVehicles] = useState([]);
+  const [f, setF] = useState({ type: '', station: '', vehicle: '', from: '', to: '' });
+  const [actionFilter, setActionFilter] = useState('OPEN');
+  const [creating, setCreating] = useState(false);
+  const [viewing, setViewing] = useState(null);
+  const [editingType, setEditingType] = useState(null);
+  const [bands, setBands] = useState(null);
+  const [error, setError] = useState('');
+  const loadTypes = () => api.ipcTypes().then(setTypes).catch(() => {});
+  const loadAudits = () => api.listIpcAudits(f).then(setAudits).catch((e) => setError(e.message));
+  const loadActions = () => api.listIpcActions(actionFilter).then(setActions).catch((e) => setError(e.message));
+  useEffect(() => { loadTypes(); api.listVehicles(false).then(setVehicles).catch(() => {}); api.ipcSettings().then(setBands).catch(() => {}); }, []);
+  useEffect(() => { loadAudits(); }, [f.type, f.station, f.vehicle, f.from, f.to]);
+  useEffect(() => { loadActions(); }, [actionFilter]);
+  const avg = audits.filter((a) => a.score !== null);
+  const avgScore = avg.length ? Math.round(avg.reduce((s, a) => s + a.score, 0) / avg.length * 10) / 10 : null;
+  function exportCsv() {
+    const rows = [['Ref', 'Date', 'Audit', 'Station', 'Vehicle', 'What was audited', 'Score %', 'Yes', 'No', 'N/A', 'Auditor']]
+      .concat(audits.map((a) => [a.ref, a.auditDate, a.typeName, a.station || '', a.vehicleReg || '', a.subject || '', a.score ?? '', a.yes, a.no, a.na, a.auditorName || '']));
+    const csv = rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\r\n');
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    link.download = `ipc-audits-${localDateStr(new Date())}.csv`;
+    link.click();
+  }
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>IPC Audits</h1><div className="page-sub">Every infection prevention and control audit, its score and actions</div></div>
+        <button className="btn btn-primary" onClick={() => setCreating(true)}>+ New audit</button>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      <div className="tabs">
+        <button className={'tab-btn' + (tab === 'audits' ? ' active' : '')} onClick={() => setTab('audits')}>Audits</button>
+        <button className={'tab-btn' + (tab === 'actions' ? ' active' : '')} onClick={() => setTab('actions')}>Actions</button>
+        <button className={'tab-btn' + (tab === 'questions' ? ' active' : '')} onClick={() => setTab('questions')}>Questions{isAdminUser ? '' : ' (view)'}</button>
+      </div>
+
+      {tab === 'audits' && (
+        <>
+          <div className="card filters-card form-grid" style={{ gridTemplateColumns: 'repeat(5, 1fr)' }}>
+            <div className="form-field"><label>Audit</label><select value={f.type} onChange={(e) => setF({ ...f, type: e.target.value })}><option value="">All</option>{types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}</select></div>
+            <div className="form-field"><label>Station</label><select value={f.station} onChange={(e) => setF({ ...f, station: e.target.value })}><option value="">All</option>{IPC_STATIONS.map((s) => <option key={s}>{s}</option>)}</select></div>
+            <div className="form-field"><label>Vehicle</label><select value={f.vehicle} onChange={(e) => setF({ ...f, vehicle: e.target.value })}><option value="">All</option>{vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}</select></div>
+            <div className="form-field"><label>From</label><input type="date" value={f.from} onChange={(e) => setF({ ...f, from: e.target.value })} /></div>
+            <div className="form-field"><label>To</label><input type="date" value={f.to} onChange={(e) => setF({ ...f, to: e.target.value })} /></div>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, margin: '0 0 10px' }}>
+            <span>{audits.length} audit{audits.length === 1 ? '' : 's'}{avgScore !== null ? <> · average {ipcRagBadge(avgScore, bands ? (avgScore >= bands.green ? 'GREEN' : avgScore >= bands.amber ? 'AMBER' : 'RED') : null)}</> : null}</span>
+            <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={exportCsv} disabled={!audits.length}>Download CSV</button>
+          </div>
+          <div className="card table-card">
+            {audits.length === 0 ? <div className="empty">No audits match.</div> : (
+              <table className="table"><thead><tr><th>Ref</th><th>Date</th><th>Audit</th><th>Where</th><th>Score</th><th>Open actions</th><th>Auditor</th></tr></thead>
+                <tbody><Paged items={audits} table>{(page) => page.map((a) => (
+                  <tr key={a.id} className="row-clickable" onClick={() => api.getIpcAudit(a.id).then(setViewing)}>
+                    <td><span className="ref-link">{a.ref}</span></td><td>{shortDateStr(a.auditDate)}</td><td>{a.typeName}</td><td>{ipcWhere(a)}</td>
+                    <td>{ipcRagBadge(a.score, a.rag)}</td><td>{a.openActions ? <span className="badge badge-amber">{a.openActions}</span> : <span className="muted">—</span>}</td><td>{a.auditorName || '—'}</td>
+                  </tr>
+                ))}</Paged></tbody></table>
+            )}
+          </div>
+        </>
+      )}
+
+      {tab === 'actions' && (
+        <>
+          <div style={{ display: 'flex', gap: 8, marginBottom: 10 }}>
+            {[['OPEN', 'Open'], ['DONE', 'Done'], ['', 'All']].map(([v, l]) => <button key={v} className={'btn btn-sm ' + (actionFilter === v ? 'btn-primary' : 'btn-ghost')} onClick={() => setActionFilter(v)}>{l}</button>)}
+          </div>
+          <div className="card table-card">
+            {actions.length === 0 ? <div className="empty">No actions{actionFilter === 'OPEN' ? ' open' : ''}.</div> : (
+              <table className="table"><thead><tr><th>Action</th><th>From audit</th><th>Owner</th><th>Due</th><th>Status</th><th /></tr></thead>
+                <tbody><Paged items={actions} table>{(page) => page.map((x) => (
+                  <tr key={x.id}>
+                    <td>{x.description}{x.question && <div className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>{x.question}</div>}</td>
+                    <td><span className="ref-link row-clickable" onClick={() => api.getIpcAudit(x.auditId).then(setViewing)}>{x.auditRef}</span><div className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>{x.auditType} · {x.vehicleReg || x.station || ''}</div></td>
+                    <td>{x.ownerName || '—'}</td><td>{x.dueDate ? shortDateStr(x.dueDate) : '—'}</td>
+                    <td>{x.status === 'DONE' ? <span className="badge badge-green">Done</span> : x.overdue ? <span className="badge badge-red">Overdue</span> : <span className="badge badge-amber">Open</span>}</td>
+                    <td><button className="btn btn-ghost btn-sm" onClick={() => api.updateIpcAction(x.id, { status: x.status === 'OPEN' ? 'DONE' : 'OPEN' }).then(loadActions)}>{x.status === 'OPEN' ? 'Mark done' : 'Reopen'}</button></td>
+                  </tr>
+                ))}</Paged></tbody></table>
+            )}
+          </div>
+        </>
+      )}
+
+      {tab === 'questions' && (
+        <>
+          <p className="muted" style={{ fontStyle: 'normal' }}>These are the audits and their questions. {isAdminUser ? 'Change a question, add or remove one, or switch an audit off. Audits already done keep the questions they were done with.' : 'Only admins can change them.'}</p>
+          {isAdminUser && bands && (
+            <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+              <strong>Score bands</strong> Green from <input type="number" style={{ width: 70 }} value={bands.green} onChange={(e) => setBands({ ...bands, green: e.target.value })} />%
+              Amber from <input type="number" style={{ width: 70 }} value={bands.amber} onChange={(e) => setBands({ ...bands, amber: e.target.value })} />% · Red below that
+              <button className="btn btn-ghost btn-sm" onClick={() => api.saveIpcSettings(bands).then((b) => { setBands(b); setError(''); }).catch((e) => setError(e.message))}>Save bands</button>
+            </div>
+          )}
+          <div className="card table-card">
+            <table className="table"><thead><tr><th>Audit</th><th>Of</th><th>How often</th><th>Questions</th><th>Status</th><th /></tr></thead>
+              <tbody>{types.map((t) => (
+                <tr key={t.id}>
+                  <td style={{ fontWeight: 700 }}>{t.name}</td>
+                  <td>{t.target === 'STATION' ? (t.fixedStation || 'Each station') : t.target === 'VEHICLE' ? 'Each vehicle' : 'Other'}</td>
+                  <td>{ipcFreq(t.frequencyDays)}</td><td>{t.questions.length}</td>
+                  <td>{t.active ? <span className="badge badge-green">In use</span> : <span className="badge badge-grey">Switched off</span>}</td>
+                  <td style={{ textAlign: 'right' }}><button className="btn btn-ghost btn-sm" onClick={() => setEditingType(t)}>{isAdminUser ? 'Edit' : 'View'}</button></td>
+                </tr>
+              ))}</tbody></table>
+          </div>
+          {isAdminUser && <button className="btn btn-ghost" onClick={() => setEditingType({ name: '', target: 'STATION', frequencyDays: 30, questions: [{ text: '' }], active: true })}>+ Add a new audit</button>}
+        </>
+      )}
+      {creating && <IpcAuditModal onClose={() => setCreating(false)} onSaved={(a) => { setCreating(false); loadAudits(); loadActions(); api.getIpcAudit(a.id).then(setViewing); }} />}
+      {viewing && <IpcAuditView audit={viewing} onClose={() => setViewing(null)} onChanged={() => { loadAudits(); loadActions(); }} />}
+      {editingType && <IpcTypeModal type={editingType} readOnly={!isAdminUser} onClose={() => setEditingType(null)} onSaved={() => { setEditingType(null); loadTypes(); }} />}
+    </div>
+  );
+}
+
+function IpcTypeModal({ type, readOnly, onClose, onSaved }) {
+  const [t, setT] = useState({ ...type, questions: (type.questions || []).map((q) => ({ ...q })) });
+  const [error, setError] = useState('');
+  const setQ = (i, text) => setT({ ...t, questions: t.questions.map((q, n) => (n === i ? { ...q, text } : q)) });
+  const move = (i, d) => { const qs = [...t.questions]; const j = i + d; if (j < 0 || j >= qs.length) return; [qs[i], qs[j]] = [qs[j], qs[i]]; setT({ ...t, questions: qs }); };
+  async function save(e) {
+    e.preventDefault();
+    try { await (t.id ? api.saveIpcType(t.id, t) : api.createIpcType(t)); onSaved(); } catch (err) { setError(err.message); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 760 }}>
+        <div className="modal-header"><h2>{t.id ? t.name : 'New audit'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <fieldset disabled={readOnly} style={{ border: 0, padding: 0, margin: 0 }}>
+          <div className="form-grid">
+            <div className="form-field"><label>Name</label><input value={t.name} onChange={(e) => setT({ ...t, name: e.target.value })} required /></div>
+            <div className="form-field"><label>How often (days)</label><input type="number" min="1" max="366" value={t.frequencyDays} onChange={(e) => setT({ ...t, frequencyDays: e.target.value })} required /><small className="muted">{ipcFreq(Number(t.frequencyDays))} — used for "overdue" on the dashboard</small></div>
+            <div className="form-field"><label>Audit of</label><select value={t.target} onChange={(e) => setT({ ...t, target: e.target.value })}>{Object.entries(IPC_TARGET_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+            {t.target === 'STATION' && <div className="form-field"><label>Station</label><select value={t.fixedStation || ''} onChange={(e) => setT({ ...t, fixedStation: e.target.value || null })}><option value="">Every station</option>{IPC_STATIONS.map((s) => <option key={s}>{s}</option>)}</select></div>}
+            <div className="form-field"><label>In use</label><label style={{ fontWeight: 400, display: 'flex', gap: 6, alignItems: 'center' }}><input type="checkbox" checked={t.active} onChange={(e) => setT({ ...t, active: e.target.checked })} /> Show this audit</label></div>
+          </div>
+          <div className="settings-section-title settings-section-spaced">Questions ({t.questions.length}) — "Yes" means it meets the standard</div>
+          <div style={{ maxHeight: '45vh', overflowY: 'auto' }}>
+            {t.questions.map((q, i) => (
+              <div key={q.id || `new${i}`} style={{ display: 'flex', gap: 6, marginBottom: 6, alignItems: 'center' }}>
+                <span className="muted" style={{ width: 22, fontStyle: 'normal' }}>{i + 1}.</span>
+                <input style={{ flex: 1 }} value={q.text} onChange={(e) => setQ(i, e.target.value)} />
+                {!readOnly && <>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => move(i, -1)} aria-label="Move up">↑</button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => move(i, 1)} aria-label="Move down">↓</button>
+                  <button type="button" className="btn btn-ghost btn-sm" onClick={() => setT({ ...t, questions: t.questions.filter((_, n) => n !== i) })} aria-label="Remove">✕</button>
+                </>}
+              </div>
+            ))}
+          </div>
+          {!readOnly && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setT({ ...t, questions: [...t.questions, { text: '' }] })}>+ Add question</button>}
+        </fieldset>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>{readOnly ? 'Close' : 'Cancel'}</button>
+          {!readOnly && <button type="submit" className="btn btn-primary">Save</button>}
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function IpcGases() {
+  const { user } = useAuth();
+  const [tab, setTab] = useState('cylinders');
+  const [cyl, setCyl] = useState([]);
+  const [moves, setMoves] = useState([]);
+  const [editing, setEditing] = useState(null);
+  const [showArchived, setShowArchived] = useState(false);
+  const [error, setError] = useState('');
+  const load = () => { api.listGasCylinders(showArchived).then(setCyl).catch((e) => setError(e.message)); api.listGasMovements().then(setMoves).catch(() => {}); };
+  useEffect(load, [showArchived]);
+  const counts = { store: cyl.filter((c) => c.active && c.status === 'IN_STORE').length, out: cyl.filter((c) => c.active && c.status === 'SIGNED_OUT').length,
+    empty: cyl.filter((c) => c.active && c.status === 'EMPTY').length, expired: cyl.filter((c) => c.active && c.expiryStatus === 'OVERDUE').length };
+  const statusBadge = (c) => {
+    const cls = c.status === 'IN_STORE' ? 'badge-green' : c.status === 'SIGNED_OUT' ? 'badge-blue' : c.status === 'EMPTY' ? 'badge-amber' : 'badge-grey';
+    return <span className={'badge ' + cls}>{GAS_STATUS_LABELS[c.status] || c.status}</span>;
+  };
+  const actionLabel = (a) => ({ SIGNED_OUT: 'Signed out', SIGNED_IN: 'Signed in', ADDED: 'Added', ARCHIVED: 'Taken off register', RESTORED: 'Put back on register' }[a] || (a.startsWith('STATUS_') ? `Marked ${(GAS_STATUS_LABELS[a.slice(7)] || a.slice(7)).toLowerCase()}` : a));
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>Medical Gases</h1><div className="page-sub">Oxygen and Entonox cylinders: register and sign out / sign in by QR code</div></div>
+        <div style={{ display: 'flex', gap: 8 }}>
+          <a className="btn btn-ghost" href="/ipc/gases/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR code</a>
+          <button className="btn btn-primary" onClick={() => setEditing({ serial: '', gasType: 'OXYGEN', size: 'CD', base: '', expiryDate: '', notes: '' })}>+ Add cylinder</button>
+        </div>
+      </div>
+      {error && <div className="error-banner">{error}</div>}
+      <div className="kpi-grid">
+        <div className="kpi-card kpi-card-green"><div className="kpi-value">{counts.store}</div><div className="kpi-label">In store</div></div>
+        <div className="kpi-card"><div className="kpi-value">{counts.out}</div><div className="kpi-label">Signed out</div></div>
+        <div className={'kpi-card ' + (counts.empty ? 'kpi-card-amber' : '')}><div className="kpi-value">{counts.empty}</div><div className="kpi-label">Empty – to return</div></div>
+        <div className={'kpi-card ' + (counts.expired ? 'kpi-card-red' : '')}><div className="kpi-value">{counts.expired}</div><div className="kpi-label">Past expiry date</div></div>
+      </div>
+      <div className="tabs">
+        <button className={'tab-btn' + (tab === 'cylinders' ? ' active' : '')} onClick={() => setTab('cylinders')}>Cylinders</button>
+        <button className={'tab-btn' + (tab === 'log' ? ' active' : '')} onClick={() => setTab('log')}>Sign out / sign in log</button>
+      </div>
+      {tab === 'cylinders' && (
+        <>
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontWeight: 400, marginBottom: 8 }}><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show cylinders taken off the register</label>
+          <div className="card table-card">
+            {cyl.length === 0 ? <div className="empty">No cylinders yet. Click <strong>+ Add cylinder</strong>.</div> : (
+              <table className="table"><thead><tr><th>Cylinder</th><th>Gas</th><th>Size</th><th>Base</th><th>Status</th><th>Level</th><th>Expiry</th><th>Last movement</th></tr></thead>
+                <tbody><Paged items={cyl} table>{(page) => page.map((c) => (
+                  <tr key={c.id} className="row-clickable" onClick={() => setEditing(c)} style={c.active ? undefined : { opacity: 0.55 }}>
+                    <td style={{ fontWeight: 700 }}>{c.serial}</td><td>{c.gasLabel}</td><td>{c.size || '—'}</td><td>{c.base || '—'}</td>
+                    <td>{statusBadge(c)}</td><td>{c.levelLabel || '—'}</td>
+                    <td>{c.expiryDate ? <span className={c.expiryStatus === 'OVERDUE' ? 'badge badge-red' : c.expiryStatus === 'DUE_SOON' ? 'badge badge-amber' : ''}>{shortDateStr(c.expiryDate)}</span> : '—'}</td>
+                    <td>{c.lastMovement ? <>{actionLabel(c.lastMovement.action)} {shortDateStr(c.lastMovement.at)}{c.lastMovement.personName ? ` · ${c.lastMovement.personName}` : ''}{c.lastMovement.callSign || c.lastMovement.vehicleReg ? ` · ${c.lastMovement.callSign || c.lastMovement.vehicleReg}` : ''}</> : '—'}</td>
+                  </tr>
+                ))}</Paged></tbody></table>
+            )}
+          </div>
+        </>
+      )}
+      {tab === 'log' && (
+        <div className="card table-card">
+          {moves.length === 0 ? <div className="empty">Nothing signed out or in yet.</div> : (
+            <table className="table"><thead><tr><th>When</th><th>Cylinder</th><th>What</th><th>Who</th><th>Vehicle</th><th>Level</th><th>Notes</th></tr></thead>
+              <tbody><Paged items={moves} table>{(page) => page.map((m) => (
+                <tr key={m.id}>
+                  <td>{shortDateStr(m.at)} {fmtTime(m.at)}</td><td>{m.serial} <span className="muted" style={{ fontStyle: 'normal' }}>{m.gasLabel}{m.size ? ` ${m.size}` : ''}</span></td>
+                  <td>{actionLabel(m.action)}{m.via ? <div className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>{m.via}</div> : null}</td>
+                  <td>{m.personName || m.recordedByName || '—'}</td><td>{[m.callSign, m.vehicleReg].filter(Boolean).join(' · ') || '—'}</td><td>{m.levelLabel || '—'}</td><td>{m.notes || ''}</td>
+                </tr>
+              ))}</Paged></tbody></table>
+          )}
+        </div>
+      )}
+      {editing && <GasCylinderModal cylinder={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+    </div>
+  );
+}
+
+function GasCylinderModal({ cylinder, onClose, onSaved }) {
+  const [c, setC] = useState({ ...cylinder, base: cylinder.base || '', expiryDate: cylinder.expiryDate || '', notes: cylinder.notes || '', size: cylinder.size || '' });
+  const [error, setError] = useState('');
+  async function save(e, extra) {
+    if (e) e.preventDefault();
+    try { await (c.id ? api.saveGasCylinder(c.id, { ...c, ...extra }) : api.createGasCylinder(c)); onSaved(); } catch (err) { setError(err.message); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 560 }}>
+        <div className="modal-header"><h2>{c.id ? `Cylinder ${cylinder.serial}` : 'Add cylinder'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Serial / ID number</label><input value={c.serial} onChange={(e) => setC({ ...c, serial: e.target.value })} required /></div>
+          <div className="form-field"><label>Gas</label><select value={c.gasType} onChange={(e) => setC({ ...c, gasType: e.target.value })}>{Object.entries(GAS_TYPE_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+          <div className="form-field"><label>Size</label><select value={c.size} onChange={(e) => setC({ ...c, size: e.target.value })}><option value="">—</option>{GAS_SIZES.map((s) => <option key={s}>{s}</option>)}</select></div>
+          <div className="form-field"><label>Base</label><select value={c.base} onChange={(e) => setC({ ...c, base: e.target.value })}><option value="">—</option>{IPC_STATIONS.map((s) => <option key={s}>{s}</option>)}</select></div>
+          <div className="form-field"><label>Expiry / test due date</label><input type="date" value={c.expiryDate} onChange={(e) => setC({ ...c, expiryDate: e.target.value })} /></div>
+          {c.id && <div className="form-field"><label>Status</label><div style={{ paddingTop: 6 }}>{GAS_STATUS_LABELS[c.status]}{c.levelLabel ? ` · ${c.levelLabel}` : ''}</div></div>}
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Notes</label><textarea rows={2} value={c.notes} onChange={(e) => setC({ ...c, notes: e.target.value })} /></div>
+        </div>
+        {c.id && (
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+            {c.status !== 'SIGNED_OUT' && c.status !== 'IN_STORE' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => save(null, { status: 'IN_STORE', level: 'FULL' })}>Back in store (full)</button>}
+            {c.status !== 'EMPTY' && c.status !== 'SIGNED_OUT' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => save(null, { status: 'EMPTY' })}>Mark empty</button>}
+            {c.status !== 'RETURNED' && c.status !== 'SIGNED_OUT' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => save(null, { status: 'RETURNED' })}>Returned to supplier</button>}
+            {c.status !== 'OUT_OF_SERVICE' && c.status !== 'SIGNED_OUT' && <button type="button" className="btn btn-ghost btn-sm" onClick={() => save(null, { status: 'OUT_OF_SERVICE' })}>Out of service</button>}
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => save(null, { active: !c.active })}>{c.active ? 'Take off register' : 'Put back on register'}</button>
+          </div>
+        )}
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary">{c.id ? 'Save' : 'Add cylinder'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+// ---- Public medical gases form (no login): /gases ----
+function PublicGases() {
+  const [setup, setSetup] = useState(null);
+  const [mode, setMode] = useState('out');
+  const [cylinderId, setCylinderId] = useState('');
+  const [name, setName] = useState('');
+  const [vehicleId, setVehicleId] = useState('');
+  const [callSign, setCallSign] = useState('');
+  const [level, setLevel] = useState('');
+  const [notes, setNotes] = useState('');
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(null);
+  const load = () => api.getPublicGasSetup().then(setSetup).catch((e) => setError(e.message || 'Could not load the form'));
+  useEffect(() => { load(); }, []);
+  const cyl = setup ? setup.cylinders : [];
+  const choices = cyl.filter((c) => (mode === 'out' ? c.state === 'AVAILABLE' : c.state === 'SIGNED_OUT'));
+  function chooseVehicle(v) {
+    setVehicleId(v);
+    const x = setup.vehicles.find((y) => String(y.id) === v);
+    if (x?.callSign) setCallSign(x.callSign);
+  }
+  async function submit(e) {
+    e.preventDefault();
+    setError(''); setBusy(true);
+    try {
+      const data = { cylinderId: Number(cylinderId), name, vehicleId: vehicleId || null, callSign, level, notes };
+      setDone(mode === 'out' ? await api.publicGasSignOut(data) : await api.publicGasSignIn(data));
+    } catch (err) { setError(err.message || 'Something went wrong — please try again'); } finally { setBusy(false); }
+  }
+  function reset() { setCylinderId(''); setLevel(''); setNotes(''); setDone(null); setError(''); load(); }
+  const brand = (<div className="public-report-brand"><div className="brand-icon brand-icon-light"><span className="brand-icon-letter">D</span><span className="brand-icon-dot"></span></div>DYNAMO</div>);
+  if (done) {
+    return (
+      <div className="public-report-page"><div className="public-report-card">{brand}
+        <h1>{done.action === 'SIGNED_OUT' ? 'Cylinder signed out' : 'Cylinder signed in'}</h1>
+        <div className={done.empty ? 'warning-banner' : 'success-banner'} style={{ marginTop: 10 }}>
+          {done.action === 'SIGNED_OUT' ? `Cylinder ${done.serial} is signed out to you. Sign it back in with this form when you return it.`
+            : done.empty ? `Cylinder ${done.serial} is signed in as empty. Put it in the empty cylinder area for return.` : `Cylinder ${done.serial} is signed back in. Thank you.`}
+        </div>
+        <button type="button" className="btn btn-primary" onClick={reset}>Done — another cylinder</button>
+      </div></div>
+    );
+  }
+  return (
+    <div className="public-report-page">
+      <form className="public-report-card" onSubmit={submit}>
+        {brand}
+        <h1>Medical gases sign out / sign in</h1>
+        <div className="page-sub">Oxygen and Entonox cylinders</div>
+        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+          <button type="button" className={'btn ' + (mode === 'out' ? 'btn-primary' : 'btn-ghost')} style={{ flex: 1 }} onClick={() => { setMode('out'); setCylinderId(''); }}>Sign out a cylinder</button>
+          <button type="button" className={'btn ' + (mode === 'in' ? 'btn-primary' : 'btn-ghost')} style={{ flex: 1 }} onClick={() => { setMode('in'); setCylinderId(''); }}>Sign in (return)</button>
+        </div>
+        {error && <div className="error-banner" style={{ marginTop: 10 }}>{error}</div>}
+        {!setup ? <div className="page-loading">Loading…</div> : (
+          <div className="form-grid" style={{ marginTop: 12 }}>
+            <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+              <label>Cylinder</label>
+              <select value={cylinderId} onChange={(e) => setCylinderId(e.target.value)} required>
+                <option value="" disabled>{choices.length ? 'Choose the cylinder' : mode === 'out' ? 'No cylinders available to sign out' : 'No cylinders are signed out'}</option>
+                {choices.map((c) => <option key={c.id} value={c.id}>{c.serial} — {c.gasLabel}{c.size ? ` ${c.size}` : ''}{c.base ? ` (${c.base})` : ''}</option>)}
+              </select>
+            </div>
+            <div className="form-field"><label>Your name</label><input value={name} onChange={(e) => setName(e.target.value)} placeholder="Full name" required /></div>
+            <div className="form-field"><label>Vehicle{mode === 'in' ? ' (optional)' : ''}</label>
+              <select value={vehicleId} onChange={(e) => chooseVehicle(e.target.value)} required={mode === 'out'}>
+                <option value="">{mode === 'out' ? 'Choose the vehicle' : '—'}</option>
+                {setup.vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}
+              </select>
+            </div>
+            <div className="form-field"><label>Call sign</label><input value={callSign} onChange={(e) => setCallSign(e.target.value)} /></div>
+            {mode === 'in' && (
+              <div className="form-field"><label>How full is it?</label>
+                <select value={level} onChange={(e) => setLevel(e.target.value)} required>
+                  <option value="" disabled>Select</option>
+                  {Object.entries(GAS_LEVEL_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}
+                </select>
+              </div>
+            )}
+            <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Notes (optional)</label><textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. valve damaged, label missing. No patient details." /></div>
+          </div>
+        )}
+        <button type="submit" className="btn btn-primary" disabled={busy || !setup} style={{ marginTop: 12, width: '100%' }}>{busy ? 'Saving…' : mode === 'out' ? 'Sign out' : 'Sign in'}</button>
+      </form>
+    </div>
+  );
+}
+
 function PublicDrugBag() {
   const [setup, setSetup] = useState(null);
   const [mode, setMode] = useState('out'); // 'out' | 'in'
@@ -13045,6 +13837,7 @@ function AppRoutes() {
       <Route path="/defect" element={<PublicDefect />} />
       <Route path="/oos" element={<PublicOos />} />
       <Route path="/drug-bag" element={<PublicDrugBag />} />
+      <Route path="/gases" element={<PublicGases />} />
       <Route path="/set-password" element={<SetPassword />} />
       <Route
         path="/*"
@@ -13058,6 +13851,9 @@ function AppRoutes() {
                 <Route path="/actions" element={<AdminRoute section="safety"><Actions /></AdminRoute>} />
                 <Route path="/safety-alerts" element={<AdminRoute section="safety"><SafetyAlerts /></AdminRoute>} />
                 <Route path="/fleet" element={<AdminRoute section="fleet"><FleetManagement /></AdminRoute>} />
+                <Route path="/ipc" element={<AdminRoute section="ipc"><IpcDashboard /></AdminRoute>} />
+                <Route path="/ipc/audits" element={<AdminRoute section="ipc"><IpcAudits /></AdminRoute>} />
+                <Route path="/ipc/gases" element={<AdminRoute section="ipc"><IpcGases /></AdminRoute>} />
                 <Route path="/rota/frontline" element={<AdminRoute section="rota"><FrontlineRota /></AdminRoute>} />
                 <Route path="/rota/events" element={<AdminRoute section="rota"><EventsRota /></AdminRoute>} />
                 <Route path="/medication" element={<AdminRoute section="medication"><Medication /></AdminRoute>} />
