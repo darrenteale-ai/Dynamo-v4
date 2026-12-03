@@ -128,7 +128,7 @@ async function snapshotDatabase() {
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
     "incident_deadline_alerts", "audit_log",
-    "policies", "policy_versions", "policy_events", "incident_policies",
+    "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
     "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
     "vacancies", "candidates", "candidate_checks", "candidate_events",
   ];
@@ -284,7 +284,7 @@ const RESTORE_REPLACE = [
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
   "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
-  "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies",
+  "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
   "vacancies", "candidates", "candidate_checks", "candidate_events",
 ];
@@ -331,9 +331,10 @@ async function restoreFromBackup(key: string, auth: any) {
       // 3. Put the backup's records back (parents first).
       for (const t of RESTORE_REPLACE) {
         if (!Array.isArray(data[t])) continue;
-        summary[t] = await insertRows(t, data[t], "", t === "incidents" ? ["related_incident_id"] : []);
+        summary[t] = await insertRows(t, data[t], "", t === "incidents" ? ["related_incident_id", "merged_into_id"] : []);
       }
       for (const r of data.incidents || []) if (r.related_incident_id) await tx`UPDATE incidents SET related_incident_id = ${r.related_incident_id} WHERE id = ${r.id}`;
+      for (const r of data.incidents || []) if (r.merged_into_id) await tx`UPDATE incidents SET merged_into_id = ${r.merged_into_id} WHERE id = ${r.id}`;
       // 4. Controlled drugs register: never deleted; add anything missing, relink incidents.
       if (Array.isArray(data.cd_drugs)) summary.cd_drugs = await upsertAll("cd_drugs", data.cd_drugs);
       if (Array.isArray(data.cd_entries)) {
@@ -992,6 +993,24 @@ async function ensureSchema() {
   await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS cqc_notifiable BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS related_incident_id INTEGER REFERENCES incidents(id) ON DELETE SET NULL`;
   await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS is_anonymous BOOLEAN NOT NULL DEFAULT FALSE`;
+  // Merging (3 Dec 2026): a duplicate incident is merged into the one kept.
+  // The duplicate stays (closed, read-only) and points at the kept incident.
+  await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS merged_into_id INTEGER REFERENCES incidents(id) ON DELETE SET NULL`;
+  await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS merged_at TIMESTAMPTZ`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS incident_merges (
+      id SERIAL PRIMARY KEY,
+      target_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+      source_id INTEGER NOT NULL REFERENCES incidents(id) ON DELETE CASCADE,
+      moved JSONB NOT NULL DEFAULT '{}'::jsonb,
+      previous JSONB NOT NULL DEFAULT '{}'::jsonb,
+      merged_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      merged_by_name TEXT,
+      merged_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      undone_at TIMESTAMPTZ,
+      undone_by_name TEXT
+    )
+  `;
   await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS likelihood TEXT`;
   await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS impact TEXT`;
 
@@ -2814,6 +2833,11 @@ function serializeIncident(row: any, daysToRespond: number, hoursToAllocate: num
     cqcNotifiable: row.cqc_notifiable,
     relatedIncidentId: row.related_incident_id,
     relatedIncidentRef: row.related_incident_ref,
+    mergedIntoId: row.merged_into_id || null,
+    mergedIntoRef: row.merged_into_ref || null,
+    mergedAt: row.merged_at || null,
+    mergedRefs: row.merged_refs || [],
+    displayRef: [row.ref, ...(row.merged_refs || [])].join(" + "),
     harmReported: row.harm_reported,
     harmLevel: row.harm_level,
     docNotifiable: row.doc_notifiable,
@@ -10773,14 +10797,14 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const rows =
         isMgrOrAdmin(auth)
           ? await sql`
-              SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+              SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
               LEFT JOIN users u ON u.id = i.reported_by
               LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
               ORDER BY i.created_at DESC
             `
           : await sql`
-              SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+              SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
               LEFT JOIN users u ON u.id = i.reported_by
               LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
@@ -10916,7 +10940,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const daysToRespond = await getDaysToRespond();
       const hoursToAllocate = await getHoursToAllocate();
       const [full] = await sql`
-        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
         LEFT JOIN users u ON u.id = i.reported_by
         LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
@@ -10958,7 +10982,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         );
       }
       const [full] = await sql`
-        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
         LEFT JOIN users u ON u.id = i.reported_by
         LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
@@ -10976,7 +11000,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (!auth) return json({ error: "Unauthorized" }, 401);
       const id = Number((incidentIdMatch || incidentOpenMatch)![1]);
       const [row] = await sql`
-        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
         LEFT JOIN users u ON u.id = i.reported_by
         LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
@@ -11015,10 +11039,145 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         LEFT JOIN users u ON u.id = ia.uploaded_by
         WHERE ia.incident_id = ${id} ORDER BY ia.created_at DESC
       `;
+      // Incidents merged into this one: their original reports are shown
+      // with it (and the viewing is recorded on each of them too).
+      const mergedRows = (await sql`
+        SELECT i.id, i.ref, i.occurred_at, i.created_at, i.location, i.category, i.severity, i.description, i.people_involved,
+               i.notified_by, i.call_sign, i.vehicle_reg, i.crew_names, i.cad_ref, i.is_anonymous, i.merged_at,
+               mg.merged_by_name
+        FROM incidents i
+        LEFT JOIN LATERAL (SELECT merged_by_name FROM incident_merges WHERE source_id = i.id AND target_id = ${id} AND undone_at IS NULL ORDER BY id DESC LIMIT 1) mg ON TRUE
+        WHERE i.merged_into_id = ${id} ORDER BY i.id
+      `) as any[];
+      if (incidentOpenMatch) {
+        for (const m of mergedRows) await logIncidentAudit(m.id, auth, "VIEWED", `Viewed by ${auth.name} as part of merged incident ${row.ref}`);
+      }
       return json({
         ...serializeIncident(row, daysToRespond, hoursToAllocate),
         attachments: attachments.map(serializeIncidentAttachment),
+        mergedIncidents: mergedRows.map((m) => ({
+          id: m.id, ref: m.ref, occurredAt: m.occurred_at, createdAt: m.created_at, location: m.location, category: m.category,
+          severity: m.severity, description: m.description, peopleInvolved: m.people_involved,
+          notifiedBy: m.is_anonymous ? null : m.notified_by, callSign: m.call_sign, vehicleReg: m.vehicle_reg,
+          crewNames: m.crew_names, cadRef: m.cad_ref, isAnonymous: !!m.is_anonymous, mergedAt: m.merged_at, mergedByName: m.merged_by_name,
+        })),
       });
+    }
+
+    // ---- Merging a duplicate incident into the one kept (3 Dec 2026) ----
+    // POST /api/incidents/:keepId/merge { sourceId }: managers with Safety &
+    // Compliance. The duplicate's photos, statements, actions, safety alerts,
+    // Datix documents, register links and policy links move to the kept
+    // incident; the higher severity and any RIDDOR / CQC / harm flag carry
+    // over; the duplicate is closed and points at the kept one. Everything
+    // moved is recorded so an admin can undo it.
+    const incidentMergeMatch = path.match(/^\/api\/incidents\/(\d+)\/merge$/);
+    if (incidentMergeMatch && method === "POST") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      const targetId = Number(incidentMergeMatch[1]);
+      const body = await req.json().catch(() => ({}));
+      const sourceId = Number(body.sourceId);
+      if (!Number.isInteger(sourceId) || sourceId <= 0) return json({ error: "Choose the incident to merge in." }, 400);
+      if (sourceId === targetId) return json({ error: "An incident can't be merged into itself." }, 400);
+      try {
+        const result = await sql.begin(async (tx: any) => {
+          const rows = await tx`SELECT * FROM incidents WHERE id IN (${targetId}, ${sourceId}) FOR UPDATE`;
+          const target = rows.find((r: any) => r.id === targetId);
+          const source = rows.find((r: any) => r.id === sourceId);
+          if (!target || !source) throw Object.assign(new Error("Incident not found."), { status: 404 });
+          if (target.merged_into_id) throw Object.assign(new Error(`This incident has already been merged into another one, so nothing can be merged into it.`), { status: 400 });
+          if (target.status === "CLOSED") throw Object.assign(new Error("This incident is closed, so nothing can be merged into it. Merge it the other way round, or pick an open incident to keep."), { status: 400 });
+          if (source.merged_into_id) throw Object.assign(new Error(`${source.ref} has already been merged into another incident.`), { status: 400 });
+          const [{ n }] = await tx`SELECT COUNT(*)::int AS n FROM incidents WHERE merged_into_id = ${sourceId}`;
+          if (n) throw Object.assign(new Error(`Other incidents have already been merged into ${source.ref}, so it can't be merged into another one. Merge this incident into ${source.ref} instead.`), { status: 400 });
+          const ids = async (q: any) => ((await q) as any[]).map((r) => r.id);
+          const moved: any = {
+            attachments: await ids(tx`UPDATE incident_attachments SET incident_id = ${targetId} WHERE incident_id = ${sourceId} RETURNING id`),
+            actions: await ids(tx`UPDATE corrective_actions SET incident_id = ${targetId} WHERE incident_id = ${sourceId} RETURNING id`),
+            safetyAlerts: await ids(tx`UPDATE safety_alerts SET incident_id = ${targetId} WHERE incident_id = ${sourceId} RETURNING id`),
+            datixDocuments: await ids(tx`UPDATE datix_documents SET incident_id = ${targetId} WHERE incident_id = ${sourceId} RETURNING id`),
+            cdEntries: await ids(tx`UPDATE cd_entries SET incident_id = ${targetId} WHERE incident_id = ${sourceId} RETURNING id`),
+            policyLinks: await ids(tx`UPDATE incident_policies SET incident_id = ${targetId} WHERE incident_id = ${sourceId}
+              AND policy_id NOT IN (SELECT policy_id FROM incident_policies WHERE incident_id = ${targetId}) RETURNING id`),
+          };
+          const previous = {
+            targetSeverity: target.severity, targetRiddor: !!target.riddor_reportable, targetCqc: !!target.cqc_notifiable,
+            targetHarm: target.harm_reported, sourceStatus: source.status,
+          };
+          const rank = (v: string) => INCIDENT_SEVERITIES.indexOf(v);
+          const severity = rank(source.severity) > rank(target.severity) ? source.severity : target.severity;
+          const riddor = !!target.riddor_reportable || !!source.riddor_reportable;
+          const cqc = !!target.cqc_notifiable || !!source.cqc_notifiable;
+          const harm = target.harm_reported === true || source.harm_reported === true ? true : target.harm_reported;
+          await tx`UPDATE incidents SET severity = ${severity}, riddor_reportable = ${riddor}, cqc_notifiable = ${cqc}, harm_reported = ${harm},
+            riddor_type = COALESCE(riddor_type, ${source.riddor_type}), cqc_type = COALESCE(cqc_type, ${source.cqc_type}),
+            cqc_flagged_at = CASE WHEN ${cqc} THEN COALESCE(cqc_flagged_at, ${source.cqc_flagged_at}, now()) ELSE cqc_flagged_at END
+            WHERE id = ${targetId}`;
+          await tx`UPDATE incidents SET status = 'CLOSED', merged_into_id = ${targetId}, merged_at = now() WHERE id = ${sourceId}`;
+          await tx`INSERT INTO incident_merges (target_id, source_id, moved, previous, merged_by, merged_by_name)
+            VALUES (${targetId}, ${sourceId}, ${moved}, ${previous}, ${auth.sub}, ${auth.name})`;
+          const count = Object.values(moved).reduce((a: number, v: any) => a + v.length, 0);
+          const carried = [severity !== target.severity ? `severity raised to ${severity}` : "", riddor && !target.riddor_reportable ? "RIDDOR flag" : "",
+            cqc && !target.cqc_notifiable ? "CQC flag" : "", harm === true && target.harm_reported !== true ? "harm reported" : ""].filter(Boolean);
+          await tx`INSERT INTO incident_audit_log (incident_id, action, actor_id, actor_name, details) VALUES
+            (${targetId}, 'MERGED_IN', ${auth.sub}, ${auth.name}, ${`${source.ref} merged into this incident by ${auth.name}. ${count} linked item${count === 1 ? "" : "s"} moved across${carried.length ? `; carried over: ${carried.join(", ")}` : ""}.`}),
+            (${sourceId}, 'MERGED', ${auth.sub}, ${auth.name}, ${`Merged into ${target.ref} by ${auth.name} and closed (was ${source.status}).`})`;
+          return { targetRef: target.ref, sourceRef: source.ref, moved: count };
+        });
+        return json({ ok: true, ...result });
+      } catch (err: any) {
+        if (err?.status) return json({ error: err.message }, err.status);
+        throw err;
+      }
+    }
+
+    // POST /api/incidents/:sourceId/unmerge: admins only. Moves back what the
+    // merge moved (items since re-linked elsewhere are left alone) and
+    // reopens the incident with its old status.
+    const incidentUnmergeMatch = path.match(/^\/api\/incidents\/(\d+)\/unmerge$/);
+    if (incidentUnmergeMatch && method === "POST") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isAdmin(auth)) return json({ error: "Only an admin can undo a merge." }, 403);
+      const sourceId = Number(incidentUnmergeMatch[1]);
+      try {
+        const result = await sql.begin(async (tx: any) => {
+          const [source] = await tx`SELECT * FROM incidents WHERE id = ${sourceId} FOR UPDATE`;
+          if (!source) throw Object.assign(new Error("Incident not found."), { status: 404 });
+          if (!source.merged_into_id) throw Object.assign(new Error("This incident hasn't been merged."), { status: 400 });
+          const targetId = source.merged_into_id;
+          const [target] = await tx`SELECT * FROM incidents WHERE id = ${targetId} FOR UPDATE`;
+          const [mg] = await tx`SELECT * FROM incident_merges WHERE source_id = ${sourceId} AND target_id = ${targetId} AND undone_at IS NULL ORDER BY id DESC LIMIT 1`;
+          const moved = mg?.moved || {};
+          const prev = mg?.previous || {};
+          const back = async (table: string, list: any) => {
+            const ids = (Array.isArray(list) ? list : []).map(Number).filter(Number.isInteger);
+            if (!ids.length) return 0;
+            const r = await tx.unsafe(`UPDATE ${table} SET incident_id = $1 WHERE incident_id = $2 AND id = ANY($3::int[]) RETURNING id`, [sourceId, targetId, ids]);
+            return r.length;
+          };
+          let count = 0;
+          count += await back("incident_attachments", moved.attachments);
+          count += await back("corrective_actions", moved.actions);
+          count += await back("safety_alerts", moved.safetyAlerts);
+          count += await back("datix_documents", moved.datixDocuments);
+          count += await back("cd_entries", moved.cdEntries);
+          count += await back("incident_policies", moved.policyLinks);
+          const status = INCIDENT_STATUSES.includes(prev.sourceStatus) ? prev.sourceStatus : "OPEN";
+          await tx`UPDATE incidents SET merged_into_id = NULL, merged_at = NULL, status = ${status} WHERE id = ${sourceId}`;
+          if (mg) await tx`UPDATE incident_merges SET undone_at = now(), undone_by_name = ${auth.name} WHERE id = ${mg.id}`;
+          await tx`INSERT INTO incident_audit_log (incident_id, action, actor_id, actor_name, details) VALUES
+            (${sourceId}, 'UNMERGED', ${auth.sub}, ${auth.name}, ${`Merge into ${target?.ref || "incident"} undone by ${auth.name}; status back to ${status}. ${count} item${count === 1 ? "" : "s"} moved back.`}),
+            (${targetId}, 'UNMERGED', ${auth.sub}, ${auth.name}, ${`${source.ref} separated from this incident by ${auth.name}. Severity and RIDDOR / CQC flags were left as they are: check them.`})`;
+          return { sourceRef: source.ref, targetRef: target?.ref, movedBack: count, status };
+        });
+        return json({ ok: true, ...result });
+      } catch (err: any) {
+        if (err?.status) return json({ error: err.message }, err.status);
+        throw err;
+      }
     }
 
     if (incidentIdMatch && method === "PUT") {
@@ -11028,7 +11187,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const id = Number(incidentIdMatch[1]);
       const body = await req.json();
       const [before] = await sql`
-        SELECT i.*, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+        SELECT i.*, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
         LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
         WHERE i.id = ${id}
@@ -11142,7 +11301,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         WHERE id = ${id}
       `;
       const [full] = await sql`
-        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
         LEFT JOIN users u ON u.id = i.reported_by
         LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
@@ -11215,7 +11374,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const from = url.searchParams.get("from") || undefined;
       const to = url.searchParams.get("to") || undefined;
       const rows = await sql`
-        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
         LEFT JOIN users u ON u.id = i.reported_by
         LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id
@@ -11251,7 +11410,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (!auth) return json({ error: "Unauthorized" }, 401);
       const id = Number(incidentExportMatch[1]);
       const [row] = await sql`
-        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref FROM incidents i
+        SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i
         LEFT JOIN users u ON u.id = i.reported_by
         LEFT JOIN users m ON m.id = i.responsible_manager_id
         LEFT JOIN incidents rel ON rel.id = i.related_incident_id

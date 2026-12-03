@@ -703,6 +703,8 @@ const api = {
   // you're its assigned investigator; getIncident refreshes an open incident.
   openIncident: (id, reason) => request(`/incidents/${id}/open`, { method: 'POST', body: { reason } }),
   getIncident: (id) => request(`/incidents/${id}`),
+  mergeIncident: (keepId, sourceId) => request(`/incidents/${keepId}/merge`, { method: 'POST', body: { sourceId } }),
+  unmergeIncident: (id) => request(`/incidents/${id}/unmerge`, { method: 'POST' }),
   createIncident: (data) => request('/incidents', { method: 'POST', body: data }),
   createPublicIncident: (formData) => uploadRequest('/public/incidents', formData),
   updateIncident: (id, data) => request(`/incidents/${id}`, { method: 'PUT', body: data }),
@@ -1718,7 +1720,7 @@ function OpenReasonModal({ incident, onClose, onOpened }) {
     <div className="modal-backdrop" onMouseDown={onClose}>
       <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={handleSubmit} style={{ maxWidth: 560 }}>
         <div className="modal-header">
-          <h2>Open incident {incident.ref}</h2>
+          <h2>Open incident {incident.displayRef || incident.ref}</h2>
           <button type="button" className="modal-close" onClick={onClose}>✕</button>
         </div>
         {error && <div className="error-banner">{error}</div>}
@@ -1743,6 +1745,72 @@ function OpenReasonModal({ incident, onClose, onOpened }) {
             <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Opening…' : 'Open incident'}</button>
           </div>
         </div>
+      </form>
+    </div>
+  );
+}
+
+// Merge a duplicate report into the incident being kept (3 Dec 2026).
+function MergeIncidentModal({ keep, candidates, onClose, onMerged }) {
+  const [sourceId, setSourceId] = useState('');
+  const [q, setQ] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const options = candidates
+    .filter((i) => !i.mergedIntoId && !(i.mergedRefs || []).length)
+    .filter((i) => {
+      if (!q.trim()) return true;
+      const h = [i.ref, i.location, i.callSign, i.vehicleReg, i.cadRef, CATEGORY_LABELS[i.category]].filter(Boolean).join(' ').toLowerCase();
+      return h.includes(q.trim().toLowerCase());
+    });
+  const src = candidates.find((i) => String(i.id) === String(sourceId));
+  async function submit(e) {
+    e.preventDefault();
+    if (!src || !confirm) return;
+    setBusy(true); setError('');
+    try { onMerged(await api.mergeIncident(keep.id, src.id)); } catch (err) { setError(err.message || 'Could not merge'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" style={{ zIndex: 1100 }} onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit} style={{ maxWidth: 620 }}>
+        <div className="modal-header"><h2>Merge a duplicate into {keep.displayRef || keep.ref}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <p className="muted" style={{ fontStyle: 'normal', fontSize: 13, marginTop: 0 }}>
+          Use this when two reports are about the same incident. <strong>{keep.ref}</strong> is the one you keep and work on.
+        </p>
+        <div className="form-field">
+          <label>Find the duplicate report</label>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search by reference, location, call sign, vehicle or CAD ref" />
+        </div>
+        <div className="form-field">
+          <label>Duplicate to merge in</label>
+          <select value={sourceId} onChange={(e) => setSourceId(e.target.value)} size={Math.min(8, Math.max(3, options.length))} style={{ height: 'auto' }}>
+            {options.map((i) => (
+              <option key={i.id} value={i.id}>{i.ref} — {fmtDate(i.occurredAt)} · {CATEGORY_LABELS[i.category] || 'No category'}{i.location ? ` · ${i.location}` : ''}{i.callSign ? ` · ${i.callSign}` : ''}{i.status === 'CLOSED' ? ' (closed)' : ''}</option>
+            ))}
+          </select>
+          {options.length === 0 && <small className="muted">No incidents match.</small>}
+        </div>
+        {src && (
+          <div className="warning-banner" style={{ fontSize: 13 }}>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>The reference will become {[keep.ref, ...(keep.mergedRefs || []), src.ref].join(' + ')}</div>
+            <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+              <li>{src.ref}'s report is shown inside {keep.ref}, under "Merged reports".</li>
+              <li>Its photos, statements, actions, safety alerts, Datix documents, drugs register links and policy links move to {keep.ref}.</li>
+              <li>{keep.ref} takes the higher severity, and any RIDDOR, CQC or harm flag on {src.ref}.</li>
+              <li>{src.ref} is closed and kept read-only as the original record. Only an admin can undo the merge.</li>
+            </ul>
+          </div>
+        )}
+        <label style={{ display: 'flex', gap: 8, alignItems: 'flex-start', fontWeight: 400, marginTop: 8 }}>
+          <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} disabled={!src} />
+          <span>I've checked these reports are about the same incident.</span>
+        </label>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={!src || !confirm || busy}>{busy ? 'Merging…' : 'Merge'}</button>
+        </div></div>
       </form>
     </div>
   );
@@ -1816,6 +1884,18 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
   const [renameBusy, setRenameBusy] = useState(false);
 
   const isClosed = full.status === 'CLOSED';
+  const [showMerge, setShowMerge] = useState(false);
+  const [merging, setMerging] = useState(false);
+  const [mergeMsg, setMergeMsg] = useState('');
+  async function handleUnmerge() {
+    if (!window.confirm(`Separate ${full.ref} from ${full.mergedIntoRef} again? Its photos, statements and actions move back to it and it goes back to its old status.`)) return;
+    setMerging(true); setError(''); setMergeMsg('');
+    try {
+      const r = await api.unmergeIncident(full.id);
+      setMergeMsg(`Merge undone. ${r.sourceRef} is separate again (status ${r.status}). Check the severity and RIDDOR / CQC flags on ${r.targetRef}.`);
+      await reload(); await reloadAudit();
+    } catch (err) { setError(err.message || 'Could not undo the merge'); } finally { setMerging(false); }
+  }
   const canEdit = isAdmin && !isClosed;
   const canUpload = (isAdmin || incident.reportedBy === user?.id) && !isClosed;
 
@@ -2144,14 +2224,35 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+        {showMerge && (
+          <MergeIncidentModal
+            keep={full}
+            candidates={allIncidents}
+            onClose={() => setShowMerge(false)}
+            onMerged={async (r) => {
+              setShowMerge(false);
+              setMergeMsg(`${r.sourceRef} has been merged into this incident${r.moved ? `. ${r.moved} linked item${r.moved === 1 ? '' : 's'} (photos, statements, actions and so on) moved across` : ''}.`);
+              await reload(); await reloadAudit(); reloadActions();
+              api.listIncidents().then((rows) => setAllIncidents(rows.filter((i) => i.id !== incident.id))).catch(() => {});
+            }}
+          />
+        )}
         <div className="modal-header">
-          <h2>Incident {incident.ref}</h2>
+          <h2>Incident {full.displayRef || incident.ref}</h2>
           <button type="button" className="modal-close" onClick={onClose}>✕</button>
         </div>
 
         {error && <div className="error-banner" style={{ whiteSpace: 'pre-line' }}>{error}</div>}
+        {mergeMsg && <div className="success-banner" style={{ marginBottom: 10 }}>{mergeMsg}</div>}
 
-        {isClosed && (
+        {full.mergedIntoId && (
+          <div className="warning-banner" style={{ marginBottom: 10, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span style={{ flex: 1 }}>This report was merged into <strong>{full.mergedIntoRef}</strong>{full.mergedAt ? ` on ${fmtDate(full.mergedAt)}` : ''}. Its photos, statements and actions are now on that incident. It's kept here, read-only, as the original record.</span>
+            {user?.role === 'ADMIN' && <button type="button" className="btn btn-ghost btn-sm" onClick={handleUnmerge} disabled={merging}>Undo merge</button>}
+          </div>
+        )}
+
+        {isClosed && !full.mergedIntoId && (
           <div className="success-banner" style={{ marginBottom: 10 }}>
             This incident is closed and is now read-only.
           </div>
@@ -2179,6 +2280,11 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
           <button type="button" className="btn btn-ghost btn-sm" onClick={handleExport} disabled={exporting}>
             {exporting ? 'Preparing…' : 'Download as PDF (Investigation form)'}
           </button>
+          {isAdmin && !isClosed && !full.mergedIntoId && (
+            <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 8 }} onClick={() => setShowMerge(true)}>
+              Merge a duplicate into this incident
+            </button>
+          )}
         </div>
 
         <div className="form-grid">
@@ -2297,6 +2403,33 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
             </div>
           )}
         </div>
+
+        {(full.mergedIncidents || []).length > 0 && (
+          <div>
+            <div className="settings-section-title settings-section-spaced">Merged reports ({full.mergedIncidents.length})</div>
+            <p className="muted" style={{ fontStyle: 'normal', fontSize: 13, marginTop: -4 }}>These reports were about the same incident and have been joined to this one. Their photos, statements and actions are listed with this incident.</p>
+            {full.mergedIncidents.map((m) => (
+              <div key={m.id} className="card" style={{ background: '#f8fafc', marginBottom: 10, padding: 12 }}>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
+                  <strong>{m.ref}</strong>
+                  <span className={'badge ' + severityBadgeClass(m.severity)}>{m.severity}</span>
+                  <span className="muted" style={{ fontStyle: 'normal', fontSize: 12 }}>
+                    Occurred {fmtDate(m.occurredAt)} {fmtTime(m.occurredAt)} · {CATEGORY_LABELS[m.category] || 'No category'}
+                    {m.mergedAt ? ` · merged ${fmtDate(m.mergedAt)}${m.mergedByName ? ` by ${m.mergedByName}` : ''}` : ''}
+                  </span>
+                </div>
+                <div className="form-grid">
+                  <div className="form-field"><label>Reported by</label><div>{m.isAnonymous ? 'Anonymous' : (m.notifiedBy || '—')}</div></div>
+                  <div className="form-field"><label>Location</label><div>{m.location || '—'}</div></div>
+                  <div className="form-field"><label>Call sign / vehicle</label><div>{[m.callSign, m.vehicleReg].filter(Boolean).join(' · ') || '—'}</div></div>
+                  <div className="form-field"><label>CAD ref</label><div>{m.cadRef || '—'}</div></div>
+                  <div className="form-field form-field-wide"><label>What happened</label><div className="policy-body">{m.description}</div></div>
+                  {m.peopleInvolved && <div className="form-field form-field-wide"><label>People involved</label><div className="policy-body">{m.peopleInvolved}</div></div>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
 
         {canUpload && (
           <div>
@@ -6432,7 +6565,7 @@ function allocationStatusBadge(allocationStatus) {
   );
 }
 
-const EMPTY_FILTERS = { status: '', severity: '', category: '', managerId: '', from: '', to: '', riddor: false, cqc: false, unallocated: false, regAction: false, q: '' };
+const EMPTY_FILTERS = { status: '', severity: '', category: '', managerId: '', from: '', to: '', riddor: false, cqc: false, unallocated: false, regAction: false, showMerged: false, q: '' };
 
 function Incidents() {
   const { user } = useAuth();
@@ -6514,6 +6647,9 @@ function Incidents() {
   const qrSrc = '/report/qr.svg';
 
   const filtered = incidents.filter((i) => {
+    // Merged duplicates are kept for the record but hidden unless asked for
+    // (searching for a merged reference still finds the incident it's in).
+    if (i.mergedIntoId && !filters.showMerged) return false;
     if (filters.status && i.status !== filters.status) return false;
     if (filters.severity && i.severity !== filters.severity) return false;
     if (filters.category && i.category !== filters.category) return false;
@@ -6526,7 +6662,7 @@ function Incidents() {
     if (filters.regAction && !hasComplianceAction(i)) return false;
     if (filters.q) {
       const q = filters.q.trim().toLowerCase();
-      const haystack = [i.ref, i.location, i.reporterName, i.notifiedBy, i.investigatorName, i.responsibleManagerName, i.cadRef, i.callSign, i.vehicleReg]
+      const haystack = [i.displayRef || i.ref, i.location, i.reporterName, i.notifiedBy, i.investigatorName, i.responsibleManagerName, i.cadRef, i.callSign, i.vehicleReg]
         .filter(Boolean).join(' ').toLowerCase();
       if (!haystack.includes(q)) return false;
     }
@@ -6632,6 +6768,10 @@ function Incidents() {
               <input type="checkbox" checked={filters.regAction} onChange={(e) => setFilters({ ...filters, regAction: e.target.checked })} />
               Candour / RIDDOR / CQC action due
             </label>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 400 }}>
+              <input type="checkbox" checked={filters.showMerged} onChange={(e) => setFilters({ ...filters, showMerged: e.target.checked })} />
+              Show merged duplicates
+            </label>
           </div>
         </div>
         {filtersActive && (
@@ -6668,7 +6808,11 @@ function Incidents() {
             <tbody>
               <Paged items={filtered} table>{(pageItems) => pageItems.map((i) => (
                 <tr key={i.id} className="row-clickable" onClick={() => requestOpen(i)}>
-                  <td><span className="ref-link">{i.ref}</span></td>
+                  <td>
+                    <span className="ref-link">{i.displayRef || i.ref}</span>
+                    {(i.mergedRefs || []).length > 0 && <div><span className="badge badge-blue" style={{ marginTop: 3 }}>Merged · {i.mergedRefs.length + 1} reports</span></div>}
+                    {i.mergedIntoRef && <div className="muted" style={{ fontSize: 12, fontStyle: 'normal' }}>Merged into {i.mergedIntoRef}</div>}
+                  </td>
                   <td>{fmtDate(i.occurredAt)} {fmtTime(i.occurredAt)}</td>
                   <td>{i.location || '—'}</td>
                   <td>{CATEGORY_LABELS[i.category] || '—'}</td>
@@ -6716,7 +6860,7 @@ function Incidents() {
       {viewing && (
         <IncidentDetailModal
           incident={viewing}
-          onClose={() => setViewing(null)}
+          onClose={() => { setViewing(null); load(); }}
           onSaved={() => { setViewing(null); load(); }}
         />
       )}
@@ -7240,7 +7384,8 @@ function Dashboard() {
   const hasSafety = canUse(user, 'safety');
   useEffect(() => {
     if (!hasSafety) { setLoading(false); return; }
-    api.listIncidents().then(setIncidents).finally(() => setLoading(false));
+    // Merged duplicates aren't counted twice.
+    api.listIncidents().then((rows) => setIncidents(rows.filter((r) => !r.mergedIntoId))).finally(() => setLoading(false));
     if (isAdmin) {
       api.listActions({ overdue: 1 }).then(setOverdueActions).catch(() => {});
     }
@@ -7497,7 +7642,7 @@ function Dashboard() {
             <tbody>
               {flagged.map((i) => (
                 <tr key={i.id}>
-                  <td><span className="ref-link">{i.ref}</span></td>
+                  <td><span className="ref-link">{i.displayRef || i.ref}</span></td>
                   <td>{fmtDate(i.occurredAt)} {fmtTime(i.occurredAt)}</td>
                   <td>{CATEGORY_LABELS[i.category] || '—'}</td>
                   <td>
@@ -7534,7 +7679,7 @@ function Dashboard() {
             <tbody>
               {recent.map((i) => (
                 <tr key={i.id}>
-                  <td><span className="ref-link">{i.ref}</span></td>
+                  <td><span className="ref-link">{i.displayRef || i.ref}</span></td>
                   <td>{fmtDate(i.occurredAt)} {fmtTime(i.occurredAt)}</td>
                   <td>{CATEGORY_LABELS[i.category] || '—'}</td>
                   <td><span className={'badge ' + severityBadgeClass(i.severity)}>{i.severity}</span></td>
