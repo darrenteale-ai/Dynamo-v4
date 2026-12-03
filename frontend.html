@@ -357,6 +357,11 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 .ipc-chip-due_soon { background: #fef3c7; border-color: #fde68a; color: #92400e; }
 .ipc-chip-overdue { background: #fee2e2; border-color: #fecaca; color: #991b1b; }
 .ipc-chip-not_done { background: #f1f5f9; color: #475569; }
+.ipc-qr-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 12px; }
+.ipc-qr-tag { background: #fff; border: 2px solid #0f766e; border-radius: 10px; padding: 12px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.ipc-qr-head { background: #0f766e; color: #fff; font-weight: 800; letter-spacing: .06em; border-radius: 6px; padding: 1px 8px; font-size: 11px; }
+.ipc-qr-svg { width: 150px; margin: 6px 0; }
+.ipc-qr-svg svg { width: 100%; height: auto; display: block; }
 .ipc-qs { border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
 .ipc-q { padding: 8px 12px; border-bottom: 1px solid var(--border); }
 .ipc-q:last-child { border-bottom: 0; }
@@ -775,6 +780,7 @@ const api = {
   createGasCylinder: (c) => request('/ipc/gases', { method: 'POST', body: c }),
   saveGasCylinder: (id, c) => request(`/ipc/gases/${id}`, { method: 'PUT', body: c }),
   listGasMovements: () => request('/ipc/gas-movements'),
+  ipcQr: () => request('/ipc/qr'),
   getPublicGasSetup: () => request('/public/gases/setup'),
   getPublicIpcSetup: () => request('/public/ipc/setup'),
   publicIpcAudit: (d) => request('/public/ipc/audits', { method: 'POST', body: d }),
@@ -12899,7 +12905,7 @@ function IpcDashboard() {
       <div className="page-header">
         <div><h1>IPC Dashboard</h1><div className="page-sub">Infection prevention and control audits, actions and medical gases</div></div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <a className="btn btn-ghost" href="/ipc/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print audit QR codes</a>
+          <button className="btn btn-ghost" onClick={() => navigate('/ipc/audits?tab=qr')}>Audit QR codes</button>
           <button className="btn btn-primary" onClick={() => setStarting({})}>+ New audit</button>
         </div>
       </div>
@@ -13267,7 +13273,9 @@ function IpcAudits() {
         <button className={'tab-btn' + (tab === 'audits' ? ' active' : '')} onClick={() => setTab('audits')}>Audits</button>
         <button className={'tab-btn' + (tab === 'actions' ? ' active' : '')} onClick={() => setTab('actions')}>Actions</button>
         <button className={'tab-btn' + (tab === 'questions' ? ' active' : '')} onClick={() => setTab('questions')}>Questions{isAdminUser ? '' : ' (view)'}</button>
+        <button className={'tab-btn' + (tab === 'qr' ? ' active' : '')} onClick={() => setTab('qr')}>QR codes</button>
       </div>
+      {tab === 'qr' && <IpcQrCodes />}
 
       {tab === 'audits' && (
         <>
@@ -13350,6 +13358,39 @@ function IpcAudits() {
   );
 }
 
+// QR codes for the no-login audit form, shown on screen (scan straight from it
+// or print them as stickers).
+function IpcQrCodes() {
+  const [d, setD] = useState(null);
+  const [f, setF] = useState('');
+  const [error, setError] = useState('');
+  useEffect(() => { api.ipcQr().then(setD).catch((e) => setError(e.message)); }, []);
+  if (!d) return <div className="page-loading">{error || 'Loading…'}</div>;
+  const list = d.codes.filter((c) => c.typeId === null || !f || String(c.typeId) === f);
+  return (
+    <div>
+      <div className="card" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span>Anyone can scan these to fill in an audit without logging in. The code opens the right audit, with the station or vehicle already chosen.</span>
+        <select value={f} onChange={(e) => setF(e.target.value)} style={{ marginLeft: 'auto' }}>
+          <option value="">All audits</option>{d.types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
+        </select>
+        <a className="btn btn-primary" href={'/ipc/qr' + (f ? `?audit=${f}` : '')} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print stickers</a>
+      </div>
+      <div className="ipc-qr-grid">
+        {list.map((c) => (
+          <div key={c.key} className="ipc-qr-tag">
+            <div className="ipc-qr-head">IPC AUDIT</div>
+            <div style={{ fontWeight: 800 }}>{c.name}</div>
+            <div className="muted" style={{ fontStyle: 'normal', fontSize: 13 }}>{c.where || '\u00a0'}</div>
+            <div className="ipc-qr-svg" dangerouslySetInnerHTML={{ __html: c.svg }} />
+            <a href={c.url} target="_blank" rel="noopener" style={{ fontSize: 12 }}>Open the form</a>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function IpcTypeModal({ type, readOnly, onClose, onSaved }) {
   const [t, setT] = useState({ ...type, questions: (type.questions || []).map((q) => ({ ...q })) });
   const [error, setError] = useState('');
@@ -13404,6 +13445,8 @@ function IpcGases() {
   const [moves, setMoves] = useState([]);
   const [editing, setEditing] = useState(null);
   const [showArchived, setShowArchived] = useState(false);
+  const [showQr, setShowQr] = useState(false);
+  const [gasQr, setGasQr] = useState(null);
   const [error, setError] = useState('');
   const load = () => { api.listGasCylinders(showArchived).then(setCyl).catch((e) => setError(e.message)); api.listGasMovements().then(setMoves).catch(() => {}); };
   useEffect(load, [showArchived]);
@@ -13419,7 +13462,7 @@ function IpcGases() {
       <div className="page-header">
         <div><h1>Medical Gases</h1><div className="page-sub">Oxygen and Entonox cylinders: register and sign out / sign in by QR code</div></div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <a className="btn btn-ghost" href="/ipc/gases/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR code</a>
+          <button className="btn btn-ghost" onClick={() => { setShowQr(true); if (!gasQr) api.ipcQr().then(setGasQr).catch((e) => setError(e.message)); }}>Show QR code</button>
           <button className="btn btn-primary" onClick={() => setEditing({ serial: '', gasType: 'OXYGEN', size: 'CD', base: '', expiryDate: '', notes: '' })}>+ Add cylinder</button>
         </div>
       </div>
@@ -13467,6 +13510,21 @@ function IpcGases() {
         </div>
       )}
       {editing && <GasCylinderModal cylinder={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {showQr && (
+        <div className="modal-backdrop" onMouseDown={() => setShowQr(false)}>
+          <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 340, textAlign: 'center' }}>
+            <div className="modal-header"><h2>Medical gases QR code</h2><button type="button" className="modal-close" onClick={() => setShowQr(false)}>✕</button></div>
+            {!gasQr ? <div className="page-loading">Loading…</div> : (
+              <>
+                <div className="ipc-qr-svg" style={{ width: 220, margin: '0 auto' }} dangerouslySetInnerHTML={{ __html: gasQr.gasesSvg }} />
+                <p className="muted" style={{ fontStyle: 'normal', fontSize: 13 }}>Crew scan this to sign cylinders out and in (no login).</p>
+                <p style={{ fontSize: 12, wordBreak: 'break-all' }}><a href={gasQr.gasesUrl} target="_blank" rel="noopener">{gasQr.gasesUrl}</a></p>
+              </>
+            )}
+            <a className="btn btn-primary" href="/ipc/gases/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none', display: 'inline-block', marginTop: 6 }}>Print (A4 poster or stickers)</a>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

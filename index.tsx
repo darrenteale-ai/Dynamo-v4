@@ -8562,7 +8562,8 @@ async function handleIpcRequest(req: Request, url: URL, path: string, method: st
         codes.push({ key: `${t.id}${tg.q}`, typeId: t.id, title: "IPC AUDIT", name: t.name, where: tg.where, url, svg: await qr(url) });
       }
     }
-    return json({ types: types.map((t) => ({ id: t.id, name: t.name })), codes });
+    const gasesUrl = `${origin}/gases`;
+    return json({ types: types.map((t) => ({ id: t.id, name: t.name })), codes, gasesUrl, gasesSvg: await qr(gasesUrl) });
   }
 
   // ---- Dashboard ----

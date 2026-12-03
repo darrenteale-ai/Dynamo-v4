@@ -92,7 +92,7 @@ flowchart TD
 | ROTA | Frontline Rota | `/rota/frontline` | Managers, admins (section `rota`) | rota_shifts, rota_shift_crew (+ crew_members, users.grade, vehicles) |
 | | Events Rota | `/rota/events` | Same | rota_events, rota_event_resources, rota_event_places |
 | INFECTION PREVENTION & CONTROL (IPC) | IPC Dashboard | `/ipc` | Managers, admins (section `ipc`) | ipc_audit_types, ipc_audits, ipc_actions, gas_cylinders |
-| | IPC Audits (tabs: Audits, Actions, Questions) | `/ipc/audits` | Same (questions, score bands and deleting audits: admins only) | ipc_audit_types, ipc_audits, ipc_actions |
+| | IPC Audits (tabs: Audits, Actions, Questions, QR codes) | `/ipc/audits` | Same (questions, score bands and deleting audits: admins only) | ipc_audit_types, ipc_audits, ipc_actions |
 | | Medical Gases (tabs: Cylinders, Sign out / sign in log) | `/ipc/gases` | Same | gas_cylinders, gas_movements |
 | FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects, vehicle_oos |
 | RESOURCES | Staff (+ Removed staff, Crew, Removed crew tabs) | `/staff` | Managers, admins (only admins manage admin accounts); Crew tabs also with Rota | users, crew_members |
@@ -130,7 +130,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v4.7; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v4.8; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -258,3 +258,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 3 Dec 2026 | **Southall removed** (no longer an MES station): incident QR form Location dropdown is now LUTON BASE / STEVENAGE; rota area suggestions Luton / Stevenage; guide updated. Existing records that say Southall are kept unchanged. Guide v4.5. | Claude for Darren |
 | 3 Dec 2026 | **Infection Prevention and Control (IPC).** New section switch `ipc` (sidebar: IPC Dashboard `/ipc`, IPC Audits `/ipc/audits`, Medical Gases `/ipc/gases`). Audits filled in by managers only (Darren's choice): 13 starter audit types with standard questions (`ipc_audit_types`, seeded by key, admins edit questions/frequency/active; existing audits keep their own copy of the questions). Answers Yes/No/N/A; score = Yes ÷ (Yes + No); green ≥95, amber ≥85 (`app_settings.ipc_green/ipc_amber`, admins). Refs IPC-xxxx (`ipc_audits`), actions with owner/due (`ipc_actions`). Dashboard due status per station (Luton Base, Stevenage) or per vehicle from each type's frequency. Medical gases register (`gas_cylinders`) and movements (`gas_movements`) with public QR form `/gases` (`/api/public/gases/setup`, `/sign-out`, `/sign-in`) and print page `/ipc/gases/qr`. All new tables in backups/restore. GDPR: export (`ipcAudits`, `ipcActionsOwned`, `medicalGasMovements`), anonymise (auditor and gas names), retention (gas names removed after the medication records period), privacy notice. Previewed on branch `ipc-preview`. Guide v4.6. | Claude for Darren |
 | 3 Dec 2026 | **IPC audits by QR code (no login)** — Darren's choice, changing the earlier managers-only rule. Public form `/ipc-audit` (`GET /api/public/ipc/setup`, `POST /api/public/ipc/audits`; name required; same scoring; 14-day date window; 30/hour/IP), new column `ipc_audits.source` (DYNAMO / QR; blue QR label and CSV column). QR codes from `GET /api/ipc/qr` (general + per audit and station / per vehicle) printed at `/ipc/qr`; *Print audit QR codes* buttons on IPC Dashboard and IPC Audits. Privacy notice line updated. Previewed on branch `ipc-qr-preview`. Guide v4.7. | Claude for Darren |
+| 3 Dec 2026 | **IPC QR codes on screen**: new *QR codes* tab on IPC Audits (every audit code shown and scannable, filter, Open the form, Print stickers); IPC Dashboard button *Audit QR codes* opens it; Medical Gases *Show QR code* window (code on screen + print). `/api/ipc/qr` also returns `gasesUrl`/`gasesSvg`. Guide v4.8. No new personal data. | Claude for Darren |
