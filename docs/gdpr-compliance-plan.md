@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 3 December 2026 (Infection Prevention and Control)
+
+- **IPC audits and medical gases.** New personal data: the **auditor's name** on each IPC audit (managers only; audits don't record the names of staff observed, and the notes box says so) and **crew names on medical gas cylinder sign-outs / sign-ins** made through the no-login QR form `/gases` (name, cylinder, vehicle and call sign, times, level, notes). Access: managers/admins with the IPC section (server-enforced); the public form's cylinder list shows no names. Covered by: subject access export (`ipcAudits`, `ipcActionsOwned`, `medicalGasMovements`), anonymise (auditor and gas movement names replaced), retention (gas movement names and notes removed after the "Medication records" period; audits kept as infection control records), backups, privacy notice (new lines for both, and gas records added to the medication retention line). Lawful basis: legal obligation / legitimate interests in infection control and medicines management (oxygen and Entonox are medicines). No new outside service.
+
 ## Update — 3 December 2026 (merging duplicate incidents)
 
 - **Merging duplicate incident reports.** No new personal data and no new outside service. A merged duplicate isn't deleted: it's closed and kept read-only as the original record, so subject access exports, anonymise and retention still find it as before. Its photos, statements and other linked records move to the kept incident and are then covered by that incident's retention. The kept incident shows the duplicate's report, and each time it's opened a VIEWED entry is written to the duplicate's audit trail too (same accountability as opening it directly). Merges and undos (admins only) are recorded in both incidents' audit trails and in `incident_merges` (included in backups).
@@ -139,6 +143,8 @@ Remaining clean-up:
 | `vehicles` | none (registrations, due dates) | — |
 | `crew_members`, `rota_shifts`, `rota_shift_crew`, `rota_events`, `rota_event_resources`, `rota_event_places` | crew names, grades, phone/email, base, notes; who works which shift/event | Added 2 Dec; in exports; anonymised on request and after the leavers period once removed |
 | `vdi_checks`, `vehicle_defects`, `vehicle_oos` | crew member names, defect notes and photos, out of service reasons and times | Low risk; retention setting available (names removed) |
+| `ipc_audit_types`, `ipc_audits`, `ipc_actions` | auditor's name and account, action owners, free-text notes | Added 3 Dec; in exports; auditor name anonymised on request; kept as infection control records |
+| `gas_cylinders`, `gas_movements` | crew names on cylinder sign-out / sign-in, vehicle, call sign, notes | Added 3 Dec; in exports; anonymise; names removed after the "Medication records" period |
 | `drug_bags`, `drug_bag_movements`, `drug_bag_events` | crew names, crew mate, event attended, who signed in/out | Covered by export and anonymise; "Medication records" retention setting |
 | `med_items`, `med_batches`, `med_movements` | name of person making each stock movement | "Medication records" retention setting |
 | `cd_drugs`, `cd_entries` | person making each entry, witness name/role, administered by, patient record reference | Controlled drugs register (added 27 Nov): in subject-access exports; kept ≥ 2 years from last entry; not anonymised (Misuse of Drugs Regulations 2001, legal obligation) |

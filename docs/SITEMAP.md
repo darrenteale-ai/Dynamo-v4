@@ -51,6 +51,8 @@ flowchart TD
   D --> S3[Medication]
   D --> S4[Datix]
   D --> S12[Rota]
+  D --> S13[Infection Prevention & Control]
+  S13 --> S13a[IPC Dashboard] & S13b[IPC Audits] & S13c[Medical Gases]
   S12 --> S12a[Frontline Rota] & S12b[Events Rota]
   D --> S5[Fleet]
   D --> S6[Resources]
@@ -65,13 +67,13 @@ flowchart TD
   S7 --> S7a[Settings] --> G[/guide/]
   D --> S8[Admin, admins only]
   S8 --> S8a[System Health] & S8b[Backups] & S8c[Audit Log]
-  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/] & Q4[/apply/] & Q5[/defect/] & Q6[/oos/]
+  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/] & Q4[/apply/] & Q5[/defect/] & Q6[/oos/] & Q7[/gases/]
   P --> P1[/privacy/] & P2[/gdpr admins/]
 ```
 
 ### Signed-in screens (managers and admins, two-factor required)
 
-**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`, `compliance`, `recruitment`, `rota`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet, Medication or Rota), crew list (Resources or Rota). "Who sees it" below means admins, plus managers with that section switched on.
+**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`, `compliance`, `recruitment`, `rota`, `ipc`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet, Medication, Rota or IPC), crew list (Resources or Rota). "Who sees it" below means admins, plus managers with that section switched on.
 
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
@@ -89,6 +91,9 @@ flowchart TD
 | | Datix Documents | `/datix` | Same as above | Same, files in bucket `datix/` |
 | ROTA | Frontline Rota | `/rota/frontline` | Managers, admins (section `rota`) | rota_shifts, rota_shift_crew (+ crew_members, users.grade, vehicles) |
 | | Events Rota | `/rota/events` | Same | rota_events, rota_event_resources, rota_event_places |
+| INFECTION PREVENTION & CONTROL (IPC) | IPC Dashboard | `/ipc` | Managers, admins (section `ipc`) | ipc_audit_types, ipc_audits, ipc_actions, gas_cylinders |
+| | IPC Audits (tabs: Audits, Actions, Questions) | `/ipc/audits` | Same (questions, score bands and deleting audits: admins only) | ipc_audit_types, ipc_audits, ipc_actions |
+| | Medical Gases (tabs: Cylinders, Sign out / sign in log) | `/ipc/gases` | Same | gas_cylinders, gas_movements |
 | FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects, vehicle_oos |
 | RESOURCES | Staff (+ Removed staff, Crew, Removed crew tabs) | `/staff` | Managers, admins (only admins manage admin accounts); Crew tabs also with Rota | users, crew_members |
 | | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
@@ -112,6 +117,7 @@ Any unknown address sends you to the Dashboard.
 | Out of service (OOS) | `/oos` (one code for all vehicles; `&defect=<id>` links a defect) | Start/finish times, reason, crew names; same code again to go back in service | `/fleet/qr/oos` (A4 poster or 9 stickers, no sign-in) |
 | Vehicle QR sheet | `/fleet/qr/sheet` (`?vehicle=<id>` picks one) | One A4 page per vehicle with all four crew codes: that vehicle's daily check, vehicle defect, out of service, incident report. Needs a manager sign-in (reads `/api/fleet/qr`, which now also returns the shared codes) | Fleet Management → Crew QR forms → Print vehicle sheets |
 | Drug bag | `/drug-bag` | Sign a drug bag out or in | `/medication/qr` |
+| Medical gases | `/gases` | Sign an oxygen / Entonox cylinder out (cylinder, name, vehicle) or in (how full). Cylinder list shows no names; expired cylinders can't be signed out; 40 per hour per connection | `/ipc/gases/qr` (A4 poster or 9 stickers, no sign-in) |
 | Incident QR print page | `/report/qr` (image `/report/qr.svg`) | Printable incident-report QR: A4 poster or 9 stickers. Holds only the public form address, no sign-in needed. | Incident Reporting → Show QR code → Print QR code |
 | Job application form | `/apply` (`?job=<id>` pre-selects a vacancy; QR image `/apply/qr.svg`) | Candidates apply for open public vacancies or generally; optional CV; privacy consent; spam trap; 10 per hour per connection | Recruitment Centre → Application form tab |
 | Set password | `/set-password?token=…` | Staff set their own password from a one-time invite (72 h) or reset (24 h) link | — |
@@ -123,7 +129,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v4.5; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v4.6; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -146,6 +152,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/fleet/*` | Fleet |
 | `/api/rota/*` (shifts, copy-week, events, resources, people, availability, summary) | Rota |
 | `/api/crew*` | Crew list (Staff → Crew; Resources or Rota) |
+| `/api/ipc/*` (summary, types, settings, audits, actions, gases, gas-movements) | Infection Prevention and Control |
 | `/api/staff*`, `/api/case-notes` | Resources |
 | `/api/settings` | Settings |
 | `/api/staff/:id/link`, `/api/staff/reset-password` | Make one-time invite / reset links (Staff page, Settings) |
@@ -156,7 +163,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/email/status`, `/settings`, `/test`, `/digest-now` | Settings → Emails from Dynamo (status for managers; changes admins only) |
 | `/api/staff/invite-all` | Staff page: email invites to everyone not set up (admins only) |
 | `/api/backups`, `/run`, `/test`, `/restore`, `/settings`, `/purge`, `/download`, `/upload` | Backups page (admins only) |
-| `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*`, `/api/public/vacancies`, `/api/public/apply` | Crew QR pages and the job application form (no login) |
+| `/api/public/incidents`, `/api/public/vdi*`, `/api/public/drug-bags*`, `/api/public/gases*`, `/api/public/vacancies`, `/api/public/apply` | Crew QR pages and the job application form (no login) |
 | `/api/gdpr/*` | Data protection tools (export, anonymise, retention, log, search, storage) |
 | `/api/cron/sweep`, `/api/digest/run` | Deadline sweep, weekly digest (need `DIGEST_SECRET`) |
 | `/api/assets*` | **Leftover code.** Company Assets was removed on 6 Nov; this code is still in `index.tsx` but not connected. Safe to delete in a future tidy-up. |
@@ -248,3 +255,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 2 Dec 2026 | **Rota.** New section switch `rota` (sidebar ROTA: Frontline Rota `/rota/frontline`, Events Rota `/rota/events`). Crew list (no sign-in) on Staff → Crew / Removed crew (`/api/crew`, table `crew_members`); managers can be rostered via `users.grade`. Frontline: week grid by call sign (vehicles list), shifts with 2 crew places, type/status/area, repeat, copy last week (as Draft), print, CSV (`rota_shifts`, `rota_shift_crew`, refs FL-xxxx). Events (option A): events with any number of vehicles/teams, each with times and any number of crew places with grade needed (`rota_events`, `rota_event_resources`, `rota_event_places`, refs EV-xxxx). Server refuses double booking across both rotas and a vehicle on two jobs at once. New table names avoid the old start-up DROP list. All new tables in backups/restore. GDPR: export (`crewRecords`, `rotaShifts`, `rotaEventPlaces`), anonymise (crew details removed, history kept), retention (removed crew anonymised after the leavers period), privacy notice. Previewed on branch `rota-preview` first. Guide v4.3. | Claude for Darren |
 | 3 Dec 2026 | **Merging duplicate incidents.** On an incident: *Merge a duplicate into this incident* (`POST /api/incidents/:keepId/merge {sourceId}`; managers with Safety & Compliance). The duplicate's attachments, corrective actions, safety alerts, Datix documents, CD register links and policy links move to the kept incident; kept incident takes the higher severity and any RIDDOR/CQC/harm flag; duplicate is closed, read-only, `incidents.merged_into_id`/`merged_at` set. Everything moved is recorded in new table `incident_merges` (in backups/restore) so an admin can undo (`POST /api/incidents/:id/unmerge`). Joined reference (`displayRef`, e.g. `0009 + 0010`) in list, dashboard and incident header; merged reports shown inside the kept incident (opening it logs a VIEWED entry on each duplicate); duplicates hidden from the list unless *Show merged duplicates* is ticked and not counted twice on the dashboard. Previewed on branch `merge-preview`. Guide v4.4. No new personal data. | Claude for Darren |
 | 3 Dec 2026 | **Southall removed** (no longer an MES station): incident QR form Location dropdown is now LUTON BASE / STEVENAGE; rota area suggestions Luton / Stevenage; guide updated. Existing records that say Southall are kept unchanged. Guide v4.5. | Claude for Darren |
+| 3 Dec 2026 | **Infection Prevention and Control (IPC).** New section switch `ipc` (sidebar: IPC Dashboard `/ipc`, IPC Audits `/ipc/audits`, Medical Gases `/ipc/gases`). Audits filled in by managers only (Darren's choice): 13 starter audit types with standard questions (`ipc_audit_types`, seeded by key, admins edit questions/frequency/active; existing audits keep their own copy of the questions). Answers Yes/No/N/A; score = Yes ÷ (Yes + No); green ≥95, amber ≥85 (`app_settings.ipc_green/ipc_amber`, admins). Refs IPC-xxxx (`ipc_audits`), actions with owner/due (`ipc_actions`). Dashboard due status per station (Luton Base, Stevenage) or per vehicle from each type's frequency. Medical gases register (`gas_cylinders`) and movements (`gas_movements`) with public QR form `/gases` (`/api/public/gases/setup`, `/sign-out`, `/sign-in`) and print page `/ipc/gases/qr`. All new tables in backups/restore. GDPR: export (`ipcAudits`, `ipcActionsOwned`, `medicalGasMovements`), anonymise (auditor and gas names), retention (gas names removed after the medication records period), privacy notice. Previewed on branch `ipc-preview`. Guide v4.6. | Claude for Darren |
