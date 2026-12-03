@@ -96,7 +96,7 @@ Organisational items in §2 below still apply.
 
 ### QR incident report form (6 Nov)
 
-- Location on `/report` is now a required dropdown: LUTON BASE, STEVENAGE, SOUTHALL. No new personal data.
+- Location on `/report` is now a required dropdown: LUTON BASE, STEVENAGE (Southall removed 3 Dec 2026, no longer an MES station). No new personal data.
 
 ### Live now
 

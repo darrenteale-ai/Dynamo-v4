@@ -6967,7 +6967,7 @@ function localTimeStr(d) {
   return `${hh}:${mi}`;
 }
 
-const PUBLIC_REPORT_LOCATIONS = ['LUTON BASE', 'STEVENAGE', 'SOUTHALL'];
+const PUBLIC_REPORT_LOCATIONS = ['LUTON BASE', 'STEVENAGE'];
 
 function PublicReport() {
   const [occurredDate, setOccurredDate] = useState(localDateStr(new Date()));
@@ -11197,7 +11197,7 @@ const ROTA_GRADE_LABELS = { PARA: 'PARA', NQP1: 'NQP1', TECH: 'TECH', ECA: 'ECA'
 const ROTA_TYPES = { CORE: 'Core', RRV: 'RRV', RELIEF: 'Relief', TRAINING: 'Training', STANDBY: 'Standby' };
 const ROTA_TYPE_COLOURS = { CORE: '#2563eb', RRV: '#7c3aed', RELIEF: '#0891b2', TRAINING: '#ca8a04', STANDBY: '#64748b' };
 const ROTA_STATUSES = { DRAFT: 'Draft', CONFIRMED: 'Confirmed', COMPLETED: 'Completed', CANCELLED: 'Cancelled' };
-const ROTA_AREAS = ['Luton', 'Stevenage', 'Southall'];
+const ROTA_AREAS = ['Luton', 'Stevenage'];
 const CREW_ROTA_LABELS = { BOTH: 'Frontline + Events', FRONTLINE: 'Frontline', EVENTS: 'Events' };
 
 function mondayOf(d) {
