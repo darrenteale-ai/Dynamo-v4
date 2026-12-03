@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 3 December 2026 (merging duplicate incidents)
+
+- **Merging duplicate incident reports.** No new personal data and no new outside service. A merged duplicate isn't deleted: it's closed and kept read-only as the original record, so subject access exports, anonymise and retention still find it as before. Its photos, statements and other linked records move to the kept incident and are then covered by that incident's retention. The kept incident shows the duplicate's report, and each time it's opened a VIEWED entry is written to the duplicate's audit trail too (same accountability as opening it directly). Merges and undos (admins only) are recorded in both incidents' audit trails and in `incident_merges` (included in backups).
+
 ## Update — 2 December 2026 (rota)
 
 - **Frontline and events rota, with a crew list.** New personal data: **crew members who don't sign in** (name, grade, phone, optional email, base, which rota, free-text notes) in `crew_members`, plus who is booked on which frontline shift / event place (`rota_shift_crew`, `rota_event_places`); managers' rota grade (`users.grade`). Access: managers/admins with the Rota or Resources section only (server-enforced). Covered by: subject access export (`crewRecords`, `rotaShifts`, `rotaEventPlaces`, matched by name/email and by staff account), anonymise (crew details replaced with "Removed crew member #id", phone/email/notes cleared; rota history kept without the name), retention (crew removed from the list are anonymised after the "leavers" period), backups, privacy notice (new crew list wording and retention line). Lawful basis: employment/contract and legitimate interests in planning cover. Notes field should not hold health details (e.g. reasons for sickness). No new outside service.

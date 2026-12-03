@@ -51,13 +51,13 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 4.3, 2 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 4.4, 3 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
 <main>
 <h2 id="sec-1-introduction">1. Introduction</h2>
-<blockquote><p><strong>New in December 2026:</strong> Dynamo's own address (dynamo.medicalemergencysolutions.co.uk); hover over the <strong>?</strong> at the top of any page for help on that page; long lists show 50 lines per page; the incident list updates itself; vehicle mileage on the Fleet page; printable incident QR posters and stickers; importing the medication store from a spreadsheet, with "Expiry to confirm" for stock whose expiry hasn't been checked yet; the <strong>Policy Centre</strong> for company policies, with approval, review dates and links to incidents; the <strong>Compliance Centre</strong> for staff documents and training; the <strong>Recruitment Centre</strong> with an online application form; vehicle defect and out of service QR forms; and the <strong>Frontline Rota</strong> and <strong>Events Rota</strong> with a crew list.</p></blockquote>
+<blockquote><p><strong>New in December 2026:</strong> Dynamo's own address (dynamo.medicalemergencysolutions.co.uk); hover over the <strong>?</strong> at the top of any page for help on that page; long lists show 50 lines per page; the incident list updates itself; vehicle mileage on the Fleet page; printable incident QR posters and stickers; importing the medication store from a spreadsheet, with "Expiry to confirm" for stock whose expiry hasn't been checked yet; the <strong>Policy Centre</strong> for company policies, with approval, review dates and links to incidents; the <strong>Compliance Centre</strong> for staff documents and training; the <strong>Recruitment Centre</strong> with an online application form; vehicle defect and out of service QR forms; the <strong>Frontline Rota</strong> and <strong>Events Rota</strong> with a crew list; and <strong>merging duplicate incident reports</strong> into one incident with a joined reference.</p></blockquote>
 <p>Dynamo is where we record, investigate and learn from incidents, near misses, complaints and safety concerns. It also keeps track of our legal reporting duties (duty of candour, RIDDOR and CQC notifications), runs vehicle daily checks, tracks drug bags and medication stock, and stores documents we receive from NHS trusts' Datix systems.</p>
 <p>There are two ways people use Dynamo:</p>
 <div class="tbl"><table>
@@ -180,6 +180,7 @@ hr { display:none; }
 <li><strong>RIDDOR</strong> / <strong>CQC</strong> — incidents flagged for either.</li>
 <li><strong>Unallocated overdue</strong> — no manager assigned and the allocation deadline has passed.</li>
 <li><strong>Candour / RIDDOR / CQC action due</strong> — anything with a regulatory step still outstanding.</li>
+<li><strong>Show merged duplicates</strong> — also show reports that have been merged into another incident (hidden otherwise).</li>
 </ul>
 <h3 id="sec-deadlines-on-every-incident">Deadlines on every incident</h3>
 <div class="tbl"><table>
@@ -254,7 +255,18 @@ hr { display:none; }
 </tbody>
 </table></div>
 <h3 id="sec-linking-related-incidents">Linking related incidents</h3>
-<p>If two reports describe the same event, or one follows from another, choose it under <strong>Related / duplicate incident</strong>.</p>
+<p>If one report follows from another but they are separate incidents, choose it under <strong>Related / duplicate incident</strong>. If two reports are about the <em>same</em> incident (for example both crew members reported it), merge them instead (below).</p>
+<h3 id="sec-merging-duplicate-incidents">Merging duplicate incidents</h3>
+<p>Open the incident you want to keep and work on, and click <strong>Merge a duplicate into this incident</strong>. Search for the other report by reference, location, call sign, vehicle or CAD number, pick it, tick to confirm they are about the same incident, and click <strong>Merge</strong>. Managers with Safety &amp; Compliance can merge.</p>
+<ul>
+<li>The reference becomes both numbers joined, for example <em>03/12/2026 - 0009 + 03/12/2026 - 0010</em>, in the incident list, on the dashboard and at the top of the incident. Searching for either number finds it. The list shows a <em>Merged · 2 reports</em> tag.</li>
+<li>The duplicate's original report is shown inside the kept incident under <strong>Merged reports</strong>. Opening the kept incident is recorded in the duplicate's audit trail too.</li>
+<li>The duplicate's photos, statements, corrective actions, safety alerts, Datix documents, drugs register links and policy links move to the kept incident.</li>
+<li>The kept incident takes the higher of the two severities, and any RIDDOR, CQC or "someone was hurt" flag from the duplicate.</li>
+<li>The duplicate is closed and kept read-only as the original record, with a note saying which incident it was merged into. It's hidden from the list unless you tick <strong>Show merged duplicates</strong>, and isn't counted twice on the dashboard.</li>
+<li>You can't merge into a closed incident (a closed report can still be merged into an open one), or merge a report that has already been merged.</li>
+</ul>
+<p><strong>Undoing a merge (admins only):</strong> open the merged duplicate (tick <em>Show merged duplicates</em>) and click <strong>Undo merge</strong>. Its photos, statements and other linked items move back and it returns to its old status. The kept incident's severity and RIDDOR / CQC flags aren't changed back, so check them. Merges and undos are recorded in both incidents' audit trails.</p>
 <hr />
 <h2 id="sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</h2>
 <p>The <strong>duty of candour</strong> (CQC Regulation 20) is a legal duty to be open with people when something goes wrong in their care and causes moderate harm or worse. Dynamo records each step so we can show CQC we did it.</p>
