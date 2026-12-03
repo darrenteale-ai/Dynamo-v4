@@ -671,6 +671,49 @@ async function getMgrAndAdminEmails(): Promise<string[]> {
   return rows.map((r: any) => r.email).filter(Boolean);
 }
 
+// Admins, plus managers who have the Safety & Compliance section (the people
+// who can open the incident).
+async function getIncidentAlertEmails(): Promise<string[]> {
+  const rows = await sql`SELECT email FROM users WHERE active = TRUE AND (role = 'ADMIN' OR (role = 'MANAGER' AND 'safety' = ANY(menu_access)))`;
+  return rows.map((r: any) => r.email).filter(Boolean);
+}
+
+// "New incident reported" email for every new report (QR form or in Dynamo),
+// unless an URGENT / HIGH-severity alert has already gone for it. Never
+// includes the description. Can be switched off in Settings → Emails.
+async function notifyNewIncident(o: { ref: string; category: string | null; location: string | null; occurredAt: any; via: string; origin: string; exclude?: string | null }) {
+  const [st] = await sql`SELECT new_incident_emails FROM app_settings WHERE id = 1`;
+  if (st && st.new_incident_emails === false) return false;
+  const emails = (await getIncidentAlertEmails()).filter((e) => !o.exclude || e.toLowerCase() !== o.exclude.toLowerCase());
+  if (!emails.length) return false;
+  const cat = o.category ? CATEGORY_LABEL_MAP[o.category] || o.category : "Not specified";
+  const d = new Date(o.occurredAt);
+  const when = isNaN(d.getTime()) ? String(o.occurredAt || "") : d.toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" });
+  const link = `${o.origin}/incidents`;
+  return await sendAlertEmail(
+    emails,
+    `New incident reported — ${o.ref}`,
+    `A new incident has been reported.
+
+Reference: ${o.ref}
+Category: ${cat}
+Location: ${o.location || "Not specified"}
+` +
+      `When it happened: ${when}
+Reported: ${o.via}
+
+Open Dynamo to read the report and allocate a responsible manager:
+${link}`,
+    `<p>A new incident has been reported.</p>` +
+      `<p><strong>Reference:</strong> ${escapeHtml(o.ref)}<br/><strong>Category:</strong> ${escapeHtml(cat)}<br/>` +
+      `<strong>Location:</strong> ${escapeHtml(o.location || "Not specified")}<br/><strong>When it happened:</strong> ${escapeHtml(when)}<br/>` +
+      `<strong>Reported:</strong> ${escapeHtml(o.via)}</p>` +
+      `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600">Open Incident Reporting</a></p>` +
+      `<p>The description isn't included in emails; read it in Dynamo.</p>`,
+    "New incident"
+  );
+}
+
 async function notifyHighSeverityIncident(ref: string, category: string | null, location: string | null, _description: string) {
   const emails = await getMgrAndAdminEmails();
   // Data minimisation: the incident description can contain patient health
@@ -1122,6 +1165,8 @@ async function ensureSchema() {
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS backup_auto BOOLEAN NOT NULL DEFAULT TRUE`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS backup_keep_days INTEGER NOT NULL DEFAULT 30`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_auto BOOLEAN NOT NULL DEFAULT TRUE`;
+  // Email managers about every new incident report (3 Dec 2026).
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS new_incident_emails BOOLEAN NOT NULL DEFAULT TRUE`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_last_sent_at TIMESTAMPTZ`;
   await sql`
     CREATE TABLE IF NOT EXISTS backup_jobs (
@@ -11150,12 +11195,13 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       if (path === "/api/email/status" && method === "GET") {
         const provider = mailProvider();
         if (!isAdmin(auth)) return json({ enabled: !!provider });
-        const [st] = await sql`SELECT digest_auto, digest_last_sent_at FROM app_settings WHERE id = 1`;
+        const [st] = await sql`SELECT digest_auto, digest_last_sent_at, new_incident_emails FROM app_settings WHERE id = 1`;
         const [last] = await sql`SELECT at, action, details FROM audit_log WHERE action IN ('EMAIL_SENT','EMAIL_FAILED') ORDER BY at DESC, id DESC LIMIT 1`;
         const recent = await sql`SELECT at, action, record_type, details FROM audit_log WHERE action IN ('EMAIL_SENT','EMAIL_FAILED') ORDER BY at DESC, id DESC LIMIT 20`;
         return json({
           enabled: !!provider, provider, from: mailFromAddress(),
           digestAuto: st?.digest_auto !== false, digestLastSentAt: st?.digest_last_sent_at || null,
+          newIncidentEmails: st?.new_incident_emails !== false, newIncidentRecipients: (await getIncidentAlertEmails()).length,
           last: last ? { at: last.at, ok: last.action === "EMAIL_SENT", details: last.details } : null,
           recent: (recent as any[]).map((r) => ({ at: r.at, ok: r.action === "EMAIL_SENT", kind: r.record_type, details: r.details })),
         });
@@ -11163,10 +11209,18 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
       if (!isAdmin(auth)) return json({ error: "Email settings are for admins only." }, 403);
       if (path === "/api/email/settings" && method === "PUT") {
         const b = await req.json().catch(() => ({}));
-        const on = b?.digestAuto !== false;
-        await sql`UPDATE app_settings SET digest_auto = ${on} WHERE id = 1`;
-        await logGdpr(auth, "EMAIL_SETTINGS_CHANGED", `Weekly summary email turned ${on ? "on" : "off"}`);
-        return json({ ok: true, digestAuto: on });
+        const out: any = { ok: true };
+        if (typeof b?.digestAuto === "boolean") {
+          await sql`UPDATE app_settings SET digest_auto = ${b.digestAuto} WHERE id = 1`;
+          await logGdpr(auth, "EMAIL_SETTINGS_CHANGED", `Weekly summary email turned ${b.digestAuto ? "on" : "off"}`);
+          out.digestAuto = b.digestAuto;
+        }
+        if (typeof b?.newIncidentEmails === "boolean") {
+          await sql`UPDATE app_settings SET new_incident_emails = ${b.newIncidentEmails} WHERE id = 1`;
+          await logGdpr(auth, "EMAIL_SETTINGS_CHANGED", `New incident emails turned ${b.newIncidentEmails ? "on" : "off"}`);
+          out.newIncidentEmails = b.newIncidentEmails;
+        }
+        return json(out);
       }
       if (path === "/api/email/test" && method === "POST") {
         const r = await sendMail({
@@ -11868,6 +11922,9 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         notifyUrgentPublicReport(ref, category, body.location || null, urgentReasons).catch((err) =>
           console.log(`Urgent report notify failed for ${ref}: ${err}`)
         );
+      } else {
+        notifyNewIncident({ ref, category, location: body.location || null, occurredAt: body.occurredAt, via: "QR form (crew)", origin: publicOrigin(req) })
+          .catch((err) => console.log(`New incident notify failed for ${ref}: ${err}`));
       }
       const daysToRespond = await getDaysToRespond();
       const hoursToAllocate = await getHoursToAllocate();
@@ -11912,6 +11969,9 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         notifyHighSeverityIncident(ref, category, body.location || null, body.description || "").catch((err) =>
           console.log(`High-severity notify failed for ${ref}: ${err}`)
         );
+      } else {
+        notifyNewIncident({ ref, category, location: body.location || null, occurredAt: body.occurredAt, via: `In Dynamo by ${auth.name}`, origin: publicOrigin(req), exclude: auth.email })
+          .catch((err) => console.log(`New incident notify failed for ${ref}: ${err}`));
       }
       const [full] = await sql`
         SELECT i.*, u.name AS reporter_name, m.name AS responsible_manager_name, rel.ref AS related_incident_ref, (SELECT x.ref FROM incidents x WHERE x.id = i.merged_into_id) AS merged_into_ref, (SELECT array_agg(x.ref ORDER BY x.id) FROM incidents x WHERE x.merged_into_id = i.id) AS merged_refs FROM incidents i

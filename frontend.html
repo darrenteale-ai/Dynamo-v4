@@ -6069,13 +6069,18 @@ function EmailSettingsCard() {
               ? <>Dynamo sends emails from <strong>{st.from}</strong>{st.provider === 'microsoft' ? ' (your Microsoft 365)' : ''}.</>
               : <>Email sending <strong>isn't set up yet</strong>. Until it is, invite and reset links are shown for you to send, and alerts only appear in Dynamo.</>}
           </p>
-          <p className="muted" style={{ marginTop: -4 }}>Dynamo emails: staff invites and password reset links, urgent and high-severity incident alerts, overdue response and RIDDOR/CQC deadline alerts, receipts to people who report an incident, and the weekly summary. Emails never include incident descriptions or patient details.</p>
+          <p className="muted" style={{ marginTop: -4 }}>Dynamo emails: staff invites and password reset links, new incident reports, urgent and high-severity incident alerts, overdue response and RIDDOR/CQC deadline alerts, receipts to people who report an incident, and the weekly summary. Emails never include incident descriptions or patient details.</p>
           {st.last && <p style={{ fontSize: 13 }}>Last email: {fmt(st.last.at)} — {st.last.ok ? <span style={{ color: '#15803d', fontWeight: 600 }}>sent</span> : <span style={{ color: '#b91c1c', fontWeight: 600 }}>failed</span>}</p>}
           <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '10px 0' }}>
             <input type="checkbox" checked={st.digestAuto} disabled={!!busy} onChange={(e) => act('save', () => api.saveEmailSettings({ digestAuto: e.target.checked }), (r) => `Weekly summary turned ${r.digestAuto ? 'on' : 'off'}.`)} />
             Send the weekly summary to all managers and admins every Monday at 7am
           </label>
           <p className="muted" style={{ fontSize: 13, marginTop: -4 }}>Last weekly summary: {fmt(st.digestLastSentAt)}</p>
+          <label style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '10px 0' }}>
+            <input type="checkbox" checked={st.newIncidentEmails !== false} disabled={!!busy} onChange={(e) => act('save', () => api.saveEmailSettings({ newIncidentEmails: e.target.checked }), (r) => `New incident emails turned ${r.newIncidentEmails ? 'on' : 'off'}.`)} />
+            Email managers when a new incident is reported
+          </label>
+          <p className="muted" style={{ fontSize: 13, marginTop: -4 }}>Goes to admins and managers with the Safety &amp; Compliance section{typeof st.newIncidentRecipients === 'number' ? ` (${st.newIncidentRecipients} people now)` : ''}. Urgent and high-severity reports get their own alert instead.</p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy || !st.enabled} onClick={() => act('test', api.testEmail, (r) => `Test email sent to ${r.to}. Check your inbox.`)}>{busy === 'test' ? <><Spinner /> Sending…</> : 'Send me a test email'}</button>
             <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy || !st.enabled} onClick={() => act('digest', api.sendDigestNow, (r) => `Weekly summary sent to ${r.recipientCount} manager${r.recipientCount === 1 ? '' : 's'} and admins.`)}>{busy === 'digest' ? <><Spinner /> Sending…</> : 'Send weekly summary now'}</button>
