@@ -7002,7 +7002,7 @@ const KPI_FIELDS: KpiField[] = [
   { key: "skillMix", label: "Skill mix", kind: "pct", public: true, group: "shifts" },
   { key: "logOnCompliance", label: "Log-on compliance", kind: "pct", public: true, group: "shifts" },
   { key: "pfshHours", label: "PFSH provided", kind: "num", public: true, group: "shifts" },
-  { key: "pfshPct", label: "PFSH provided %", kind: "pct", public: true, group: "shifts" },
+  { key: "pfshPct", label: "PFSH provided", kind: "pct", public: true, group: "shifts" },
   { key: "thisWeekNotes", label: "This week", kind: "text", public: true, group: "shifts" },
   { key: "nextWeekFilled", label: "Next week: filled shifts", kind: "int", public: true, group: "shifts" },
   { key: "nextWeekPartial", label: "Next week: partly filled shifts", kind: "int", public: true, group: "shifts" },
