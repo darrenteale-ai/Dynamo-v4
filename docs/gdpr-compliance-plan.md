@@ -182,7 +182,7 @@ Remaining clean-up:
 | `backup_jobs` | name of the admin who ran each backup/restore task | Added 30 Nov |
 | `policies`, `policy_versions`, `policy_events`, `incident_policies` (+ files in EU bucket under `policies/`) | staff account ids of policy owner, uploader, approver, archiver and who linked a policy; names in history notes | Added 1 Dec; in subject access exports; history anonymised with the person; kept as governance records |
 | `vacancies`, `candidates`, `candidate_checks`, `candidate_events` (+ files under `recruitment/`) | job applicants' details, CVs, interview notes, pre-employment checks incl. DBS (criminal offence data) | Added 1 Dec; DBS/CVs HR access only; retention "Unsuccessful job applicants"; export + delete on request |
-| `compliance_types`, `compliance_records`, `compliance_exemptions`, `compliance_events` (+ files under `compliance/`) | staff DBS (criminal offence data), registration, licence, right to work, ID, training records and copies | Added 1 Dec; DBS details HR access only; deleted when the staff account is anonymised; in exports |
+| `compliance_types`, `compliance_records`, `compliance_exemptions`, `compliance_events` (+ files under `compliance/`) | staff and crew DBS (criminal offence data), registration, licence, right to work, ID, training records and copies | Added 1 Dec (crew 5 Dec); DBS details HR access only; deleted when the staff account or crew-list entry is anonymised; in exports |
 
 ## 2. Organisational work still needed (can't be done in code)
 
