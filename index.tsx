@@ -1326,8 +1326,11 @@ async function ensureSchema() {
     )
   `;
   await sql`CREATE INDEX IF NOT EXISTS rota_shifts_date ON rota_shifts (shift_date)`;
-  // 5 Dec 2026: MES frontline shifts are Core or Ad-hoc only (RRV, Relief, Training, Standby removed at Darren's request).
-  await sql`UPDATE rota_shifts SET shift_type = 'CORE' WHERE shift_type NOT IN ('CORE', 'AD_HOC')`;
+  // 5 Dec 2026: MES frontline shifts are Core, Short or Ad-hoc only (RRV, Relief, Training, Standby removed at Darren's request).
+  await sql`UPDATE rota_shifts SET shift_type = 'CORE' WHERE shift_type NOT IN ('CORE', 'SHORT', 'AD_HOC')`;
+  // Grades that can fill each crew place (comma-separated, e.g. "PARA,NQP1,NQP2"); shown when the place is unfilled.
+  await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS place1_grades TEXT`;
+  await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS place2_grades TEXT`;
   await sql`
     CREATE TABLE IF NOT EXISTS rota_shift_crew (
       id SERIAL PRIMARY KEY,
@@ -6579,14 +6582,23 @@ async function recruitmentSummary() {
 // People on the rota are either crew members (crew_members) or Dynamo users
 // (managers/admins). A person can't be in two overlapping places.
 // ---------------------------------------------------------------------------
-const ROTA_GRADES = ["PARA", "NQP1", "TECH", "ECA", "FAR", "OTHER"];
-const ROTA_SHIFT_TYPES = ["CORE", "AD_HOC"]; // Core and Ad-hoc only (5 Dec 2026)
+const ROTA_GRADES = ["PARA", "NQP1", "NQP2", "TECH", "ECA", "AAP", "FAR", "OTHER"];
+const ROTA_SHIFT_TYPES = ["CORE", "SHORT", "AD_HOC"]; // Core, Short and Ad-hoc only (5 Dec 2026)
 const ROTA_STATUSES = ["DRAFT", "CONFIRMED", "COMPLETED", "CANCELLED"];
 const CREW_ROTAS = ["FRONTLINE", "EVENTS", "BOTH"];
 
 function cleanGrade(v: any): string | null {
   const g = String(v ?? "").trim().toUpperCase();
   return ROTA_GRADES.includes(g) ? g : null;
+}
+// A list of grades for one crew place, stored as "PARA,NQP1" (or null for any grade).
+function cleanGradeList(v: any): string | null {
+  const list = Array.isArray(v) ? v : String(v ?? "").split(",");
+  const out = ROTA_GRADES.filter((g) => list.map((x: any) => String(x ?? "").trim().toUpperCase()).includes(g));
+  return out.length ? out.join(",") : null;
+}
+function placeGrades(b: any, i: number): string | null {
+  return Array.isArray(b.placeGrades) ? cleanGradeList(b.placeGrades[i]) : null;
 }
 // Person keys used by the screens: "c:<crew id>" or "u:<user id>".
 function parsePersonKey(v: any): { crewId: number | null; userId: number | null } {
@@ -6705,7 +6717,8 @@ async function loadShifts(where: { from?: string | null; to?: string | null; id?
     const places = [1, 2].map((pos) => {
       const c = (byShift.get(s.id) || []).find((x) => x.position === pos);
       const key = c ? personKey(c.crew_id, c.user_id) : null;
-      return { position: pos, person: key, name: c ? (c.crew_name || c.user_name || null) : null, grade: c ? (c.crew_grade || c.user_grade || null) : null };
+      const needed = String((pos === 1 ? s.place1_grades : s.place2_grades) || "").split(",").filter(Boolean);
+      return { position: pos, person: key, name: c ? (c.crew_name || c.user_name || null) : null, grade: c ? (c.crew_grade || c.user_grade || null) : null, gradesNeeded: needed };
     });
     return {
       id: s.id, ref: s.ref, date: toDateStr(s.shift_date), startAt: s.start_at, endAt: s.end_at,
@@ -6906,8 +6919,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const s = new Date(t.start!.getTime() + d * 86400000), e = new Date(t.end!.getTime() + d * 86400000);
       const day = new Date(new Date(`${date}T12:00:00Z`).getTime() + d * 86400000).toISOString().slice(0, 10);
       const [row] = await sql`
-        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, created_by, updated_by)
-        VALUES (${day}, ${s}, ${e}, ${vehicleId}, ${cleanText(b.callSign, 40)}, ${type}, ${status}, ${cleanText(b.area, 80)}, ${cleanText(b.notes, 1000)}, ${auth.sub}, ${auth.sub})
+        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, place1_grades, place2_grades, created_by, updated_by)
+        VALUES (${day}, ${s}, ${e}, ${vehicleId}, ${cleanText(b.callSign, 40)}, ${type}, ${status}, ${cleanText(b.area, 80)}, ${cleanText(b.notes, 1000)}, ${placeGrades(b, 0)}, ${placeGrades(b, 1)}, ${auth.sub}, ${auth.sub})
         RETURNING id
       `;
       await sql`UPDATE rota_shifts SET ref = ${"FL-" + String(row.id).padStart(4, "0")} WHERE id = ${row.id}`;
@@ -6935,8 +6948,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const crew = s.crew.map((c) => (c.person && !busy.has(c.person) ? c.person : null));
       cleared += s.crew.filter((c, i) => c.person && !crew[i]).length;
       const [row] = await sql`
-        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, created_by, updated_by)
-        SELECT ${day}, ${start}, ${end}, vehicle_id, call_sign, shift_type, 'DRAFT', area, notes, ${auth.sub}, ${auth.sub}
+        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, place1_grades, place2_grades, created_by, updated_by)
+        SELECT ${day}, ${start}, ${end}, vehicle_id, call_sign, shift_type, 'DRAFT', area, notes, place1_grades, place2_grades, ${auth.sub}, ${auth.sub}
         FROM rota_shifts WHERE id = ${s.id} RETURNING id
       `;
       await sql`UPDATE rota_shifts SET ref = ${"FL-" + String(row.id).padStart(4, "0")} WHERE id = ${row.id}`;
@@ -6963,6 +6976,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
         vehicle_id = ${vehicleId}, call_sign = ${b.callSign === undefined ? null : cleanText(b.callSign, 40)},
         shift_type = ${ROTA_SHIFT_TYPES.includes(b.type) ? b.type : cur.type}, status = ${status},
         area = ${b.area === undefined ? cur.area : cleanText(b.area, 80)}, notes = ${b.notes === undefined ? cur.notes : cleanText(b.notes, 1000)},
+        place1_grades = ${Array.isArray(b.placeGrades) ? placeGrades(b, 0) : (cur.crew[0].gradesNeeded.join(",") || null)},
+        place2_grades = ${Array.isArray(b.placeGrades) ? placeGrades(b, 1) : (cur.crew[1].gradesNeeded.join(",") || null)},
         updated_by = ${auth.sub}, updated_at = now()
       WHERE id = ${id}
     `;
