@@ -6743,11 +6743,58 @@ function serializeCrew(r: any) {
 }
 
 // Everyone who can be put on the rota (for pickers): active crew + active managers/admins.
+// Compliance Centre check for the rotas (5 Dec 2026, Darren): a crew member with any
+// required document or training missing, or anything expired, can't be newly added to
+// a shift or event place. Items marked Not applicable don't count; "due soon" is allowed.
+// No override. Returns crew id -> list like ["DBS check (enhanced) missing", "Basic life support expired"].
+async function crewComplianceGaps(crewIds: number[]): Promise<Map<number, string[]>> {
+  const out = new Map<number, string[]>();
+  const ids = [...new Set(crewIds.filter((x) => Number.isFinite(x)))];
+  if (!ids.length) return out;
+  const types = await complianceTypes();
+  const recs = (await sql`
+    SELECT DISTINCT ON (crew_id, type_id) crew_id, type_id, expiry_date FROM compliance_records
+    WHERE crew_id IN ${sql(ids)} ORDER BY crew_id, type_id, COALESCE(issued_date, recorded_at::date) DESC, id DESC
+  `) as any[];
+  const ex = (await sql`SELECT crew_id, type_id FROM compliance_exemptions WHERE crew_id IN ${sql(ids)}`) as any[];
+  const recMap = new Map(recs.map((r) => [`${r.crew_id}:${r.type_id}`, r]));
+  const exSet = new Set(ex.map((e) => `${e.crew_id}:${e.type_id}`));
+  for (const id of ids) {
+    const gaps: string[] = [];
+    for (const t of types) {
+      const st = complianceStatus(t, recMap.get(`${id}:${t.id}`), exSet.has(`${id}:${t.id}`));
+      if (st === "MISSING") gaps.push(`${t.name} missing`);
+      else if (st === "EXPIRED") gaps.push(`${t.name} expired`);
+    }
+    if (gaps.length) out.set(id, gaps);
+  }
+  return out;
+}
+function gapSummary(g: string[]): string {
+  return g.length > 3 ? `${g.slice(0, 3).join(", ")} and ${g.length - 3} more` : g.join(", ");
+}
+// Only people newly added are checked (someone already booked in that place stays).
+async function checkCrewCompliance(keys: (string | null)[], existing: (string | null)[] = []): Promise<string | null> {
+  const before = new Set(existing.filter(Boolean));
+  const added = keys.filter((k) => k && k.startsWith("c:") && !before.has(k)) as string[];
+  if (!added.length) return null;
+  const gaps = await crewComplianceGaps(added.map((k) => Number(k.slice(2))));
+  for (const k of added) {
+    const g = gaps.get(Number(k.slice(2)));
+    if (g) {
+      const [c] = await sql`SELECT name FROM crew_members WHERE id = ${Number(k.slice(2))}`;
+      return `${c?.name || "This crew member"} can't be added: their Compliance Centre record isn't complete (${gapSummary(g)}). Update the Compliance Centre first.`;
+    }
+  }
+  return null;
+}
+
 async function rotaPeople() {
   const crew = await sql`SELECT id, name, grade, rotas FROM crew_members WHERE active = TRUE AND removed_at IS NULL ORDER BY name`;
   const users = await sql`SELECT id, name, grade, role FROM users WHERE active = TRUE AND anonymised_at IS NULL ORDER BY name`;
+  const gaps = await crewComplianceGaps((crew as any[]).map((c) => c.id));
   return [
-    ...(crew as any[]).map((c) => ({ key: `c:${c.id}`, name: c.name, grade: c.grade, kind: "CREW", rotas: c.rotas })),
+    ...(crew as any[]).map((c) => ({ key: `c:${c.id}`, name: c.name, grade: c.grade, kind: "CREW", rotas: c.rotas, complianceGaps: gaps.get(c.id) || [] })),
     ...(users as any[]).map((u) => ({ key: `u:${u.id}`, name: u.name, grade: u.grade, kind: u.role, rotas: "BOTH" })),
   ];
 }
@@ -7101,7 +7148,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     // Check every copy for clashes first, so nothing is half-saved.
     for (const d of offsets) {
       const s = new Date(t.start!.getTime() + d * 86400000), e = new Date(t.end!.getTime() + d * 86400000);
-      const err = checkCrewOnly(crew) || await checkRotaPeople(crew, s, e, {}, status);
+      const err = checkCrewOnly(crew) || (d === 0 ? await checkCrewCompliance(crew) : null) || await checkRotaPeople(crew, s, e, {}, status);
       if (err) return json({ error: offsets.length > 1 ? `${err} (on ${new Date(s).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short" })})` : err }, 400);
     }
     // Locked vehicle: needs a reason and comment (applies to every copy when repeating).
@@ -7142,7 +7189,9 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     if (shiftDays === 0) return json({ error: "Those are the same week." }, 400);
     const endFrom = new Date(new Date(`${from}T12:00:00Z`).getTime() + 6 * dayMs).toISOString().slice(0, 10);
     const src = (await loadShifts({ from, to: endFrom })).filter((s) => s.status !== "CANCELLED");
-    let copied = 0, cleared = 0, vehiclesCleared = 0;
+    let copied = 0, cleared = 0, vehiclesCleared = 0, complianceCleared = 0;
+    const srcCrewIds = src.flatMap((s) => s.crew.map((c: any) => c.person)).filter((k: any) => k && k.startsWith("c:")).map((k: string) => Number(k.slice(2)));
+    const copyGaps = await crewComplianceGaps(srcCrewIds);
     for (const s of src) {
       const start = new Date(new Date(s.startAt).getTime() + shiftDays * dayMs);
       const end = new Date(new Date(s.endAt).getTime() + shiftDays * dayMs);
@@ -7150,8 +7199,11 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       // People already busy in the new week are left out (their place shows unfilled).
       const busy = await rotaBusy(start, end);
       // Managers/admins aren't copied (crew only); people busy in the new week are left out too.
-      const crew = s.crew.map((c) => (c.person && !c.person.startsWith("u:") && !busy.has(c.person) ? c.person : null));
-      cleared += s.crew.filter((c, i) => c.person && !crew[i]).length;
+      // Crew whose Compliance Centre record isn't complete aren't copied either.
+      const notCompliant = (k: string) => k.startsWith("c:") && copyGaps.has(Number(k.slice(2)));
+      complianceCleared += s.crew.filter((c) => c.person && !c.person.startsWith("u:") && notCompliant(c.person)).length;
+      const crew = s.crew.map((c) => (c.person && !c.person.startsWith("u:") && !busy.has(c.person) && !notCompliant(c.person) ? c.person : null));
+      cleared += s.crew.filter((c, i) => c.person && !crew[i] && !notCompliant(c.person)).length;
       // A vehicle that is locked in the new week is left off the copy (the manager picks one, or overrides).
       const vClash = s.vehicleId ? await rotaVehicleClash(s.vehicleId, start, end) : null;
       if (vClash) vehiclesCleared++;
@@ -7164,7 +7216,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       await saveShiftCrew(row.id, crew);
       copied++;
     }
-    return json({ copied, cleared, vehiclesCleared });
+    return json({ copied, cleared, vehiclesCleared, complianceCleared });
   }
   const shiftMatch = path.match(/^\/api\/rota\/shifts\/(\d+)$/);
   if (shiftMatch && method === "PUT") {
@@ -7176,7 +7228,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     if (t.error) return json({ error: t.error }, 400);
     const status = ROTA_STATUSES.includes(b.status) ? b.status : cur.status;
     const crew: (string | null)[] = Array.isArray(b.crew) ? [b.crew[0] || null, b.crew[1] || null] : cur.crew.map((c: any) => c.person);
-    const err = checkCrewOnly(crew, cur.crew.map((c: any) => c.person)) || await checkRotaPeople(crew, t.start!, t.end!, { excludeShiftId: id }, status);
+    const err = checkCrewOnly(crew, cur.crew.map((c: any) => c.person)) || await checkCrewCompliance(crew, cur.crew.map((c: any) => c.person)) || await checkRotaPeople(crew, t.start!, t.end!, { excludeShiftId: id }, status);
     if (err) return json({ error: err }, 400);
     const vehicleId = b.vehicleId === undefined ? cur.vehicleId : Number(b.vehicleId) || null;
     // Locked vehicle check. An override already on this shift for the same vehicle is kept unless a new one is given.
@@ -7315,7 +7367,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     }));
     if (!places.length) return json({ error: "Add at least one crew place." }, 400);
     const existingPeople = rid ? ((await sql`SELECT crew_id, user_id FROM rota_event_places WHERE resource_id = ${rid}`) as any[]).map((p) => personKey(p.crew_id, p.user_id)) : [];
-    const err = checkCrewOnly(places.map((p: any) => p.person), existingPeople) || await checkRotaPeople(places.map((p: any) => p.person), t.start!, t.end!, { excludeResourceId: rid }, ev.status);
+    const err = checkCrewOnly(places.map((p: any) => p.person), existingPeople) || await checkCrewCompliance(places.map((p: any) => p.person), existingPeople) || await checkRotaPeople(places.map((p: any) => p.person), t.start!, t.end!, { excludeResourceId: rid }, ev.status);
     if (err) return json({ error: err }, 400);
     if (vehicleId && ev.status !== "CANCELLED") {
       const [clash] = await sql`

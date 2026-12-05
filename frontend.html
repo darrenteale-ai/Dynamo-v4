@@ -11377,7 +11377,10 @@ function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKi
   const hiddenCount = othersAll.length - others.length;
   const opt = (p) => {
     const b = busy && busy[p.key] && p.key !== value;
-    return <option key={p.key} value={p.key} disabled={!!b}>{p.name}{p.grade ? ` (${ROTA_GRADE_LABELS[p.grade] || p.grade})` : ''}{b ? ` — busy: ${busy[p.key]}` : ''}</option>;
+    // Compliance Centre: missing or expired items mean they can't be newly added (someone already booked here stays).
+    const gaps = p.key !== value && p.complianceGaps && p.complianceGaps.length ? p.complianceGaps : null;
+    const why = gaps ? ` — not compliant: ${gaps.slice(0, 2).join(', ')}${gaps.length > 2 ? ` +${gaps.length - 2} more` : ''}` : (b ? ` — busy: ${busy[p.key]}` : '');
+    return <option key={p.key} value={p.key} disabled={!!b || !!gaps}>{p.name}{p.grade ? ` (${ROTA_GRADE_LABELS[p.grade] || p.grade})` : ''}{why}</option>;
   };
   return (
     <select value={value || ''} onChange={(e) => { if (e.target.value === '__others') { setShowOthers(true); return; } if (e.target.value === '__hide') { setShowOthers(false); return; } onChange(e.target.value || null); }} aria-label={label}>
@@ -11618,7 +11621,7 @@ function FrontlineRota() {
     if (!confirm(`Copy every shift from the week of ${weekLabel(addDays(mon, -7))} into this week? The copies are saved as Draft. Anyone already busy this week is left off (their place shows unfilled).`)) return;
     try {
       const r = await api.copyRotaWeek({ fromWeek: localDateStr(addDays(mon, -7)), toWeek: from });
-      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}${r.vehiclesCleared ? `; ${r.vehiclesCleared} shift${r.vehiclesCleared === 1 ? '' : 's'} left without a vehicle because it's already in use then` : ''}.`);
+      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}${r.vehiclesCleared ? `; ${r.vehiclesCleared} shift${r.vehiclesCleared === 1 ? '' : 's'} left without a vehicle because it's already in use then` : ''}${r.complianceCleared ? `; ${r.complianceCleared} crew place${r.complianceCleared === 1 ? '' : 's'} left unfilled because the person's Compliance Centre record isn't complete` : ''}.`);
       load();
     } catch (err) { alert(err.message); }
   }
