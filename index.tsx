@@ -6736,6 +6736,13 @@ async function personNames(keys: string[]) {
 }
 
 // Checks the chosen people exist, aren't chosen twice and aren't booked elsewhere.
+// Only crew can be allocated on the rotas (5 Dec 2026, Darren). Managers/admins already booked in a place
+// can stay there (so old shifts still save), but can't be newly added.
+function checkCrewOnly(keys: (string | null)[], existing: (string | null)[] = []): string | null {
+  const before = new Set(existing.filter(Boolean));
+  for (const k of keys) if (k && k.startsWith("u:") && !before.has(k)) return "Only crew can be put on the rota. Managers and admins can't be allocated to shifts.";
+  return null;
+}
 async function checkRotaPeople(keys: (string | null)[], start: Date, end: Date, exclude: { excludeShiftId?: number | null; excludeResourceId?: number | null }, status: string) {
   const chosen = keys.filter(Boolean) as string[];
   if (new Set(chosen).size !== chosen.length) return "The same person is in two places on this shift.";
@@ -7016,7 +7023,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     // Check every copy for clashes first, so nothing is half-saved.
     for (const d of offsets) {
       const s = new Date(t.start!.getTime() + d * 86400000), e = new Date(t.end!.getTime() + d * 86400000);
-      const err = await checkRotaPeople(crew, s, e, {}, status);
+      const err = checkCrewOnly(crew) || await checkRotaPeople(crew, s, e, {}, status);
       if (err) return json({ error: offsets.length > 1 ? `${err} (on ${new Date(s).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short" })})` : err }, 400);
     }
     // Locked vehicle: needs a reason and comment (applies to every copy when repeating).
@@ -7064,7 +7071,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const day = new Date(new Date(`${s.date}T12:00:00Z`).getTime() + shiftDays * dayMs).toISOString().slice(0, 10);
       // People already busy in the new week are left out (their place shows unfilled).
       const busy = await rotaBusy(start, end);
-      const crew = s.crew.map((c) => (c.person && !busy.has(c.person) ? c.person : null));
+      // Managers/admins aren't copied (crew only); people busy in the new week are left out too.
+      const crew = s.crew.map((c) => (c.person && !c.person.startsWith("u:") && !busy.has(c.person) ? c.person : null));
       cleared += s.crew.filter((c, i) => c.person && !crew[i]).length;
       // A vehicle that is locked in the new week is left off the copy (the manager picks one, or overrides).
       const vClash = s.vehicleId ? await rotaVehicleClash(s.vehicleId, start, end) : null;
@@ -7090,7 +7098,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     if (t.error) return json({ error: t.error }, 400);
     const status = ROTA_STATUSES.includes(b.status) ? b.status : cur.status;
     const crew: (string | null)[] = Array.isArray(b.crew) ? [b.crew[0] || null, b.crew[1] || null] : cur.crew.map((c: any) => c.person);
-    const err = await checkRotaPeople(crew, t.start!, t.end!, { excludeShiftId: id }, status);
+    const err = checkCrewOnly(crew, cur.crew.map((c: any) => c.person)) || await checkRotaPeople(crew, t.start!, t.end!, { excludeShiftId: id }, status);
     if (err) return json({ error: err }, 400);
     const vehicleId = b.vehicleId === undefined ? cur.vehicleId : Number(b.vehicleId) || null;
     // Locked vehicle check. An override already on this shift for the same vehicle is kept unless a new one is given.
@@ -7228,7 +7236,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       gradeNeeded: cleanGrade(p.gradeNeeded), person: p.person || null,
     }));
     if (!places.length) return json({ error: "Add at least one crew place." }, 400);
-    const err = await checkRotaPeople(places.map((p: any) => p.person), t.start!, t.end!, { excludeResourceId: rid }, ev.status);
+    const existingPeople = rid ? ((await sql`SELECT crew_id, user_id FROM rota_event_places WHERE resource_id = ${rid}`) as any[]).map((p) => personKey(p.crew_id, p.user_id)) : [];
+    const err = checkCrewOnly(places.map((p: any) => p.person), existingPeople) || await checkRotaPeople(places.map((p: any) => p.person), t.start!, t.end!, { excludeResourceId: rid }, ev.status);
     if (err) return json({ error: err }, 400);
     if (vehicleId && ev.status !== "CANCELLED") {
       const [clash] = await sql`

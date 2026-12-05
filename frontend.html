@@ -11351,7 +11351,8 @@ function RotaStyles() { return <style>{rotaCss}</style>; }
 
 // ---- Person picker: shows grade, greys out anyone busy at that time ----
 function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKinds }) {
-  const list = people.filter((p) => !allowKinds || allowKinds.includes(p.rotas) || p.kind !== 'CREW' || p.key === value);
+  // Crew only (5 Dec 2026). A manager/admin already booked here is still shown so the shift keeps them until changed.
+  const list = people.filter((p) => (p.kind === 'CREW' && (!allowKinds || allowKinds.includes(p.rotas))) || p.key === value);
   const crew = list.filter((p) => p.kind === 'CREW');
   const mgrs = list.filter((p) => p.kind !== 'CREW');
   const opt = (p) => {
@@ -11362,7 +11363,7 @@ function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKi
     <select value={value || ''} onChange={(e) => onChange(e.target.value || null)} aria-label={label}>
       <option value="">— Unfilled{gradeHint ? ` (${gradeHint})` : ''} —</option>
       {crew.length > 0 && <optgroup label="Crew">{crew.map(opt)}</optgroup>}
-      {mgrs.length > 0 && <optgroup label="Managers and admins">{mgrs.map(opt)}</optgroup>}
+      {mgrs.length > 0 && <optgroup label="Booked before crew-only rule (change to a crew member)">{mgrs.map(opt)}</optgroup>}
     </select>
   );
 }
