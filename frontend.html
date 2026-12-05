@@ -11302,6 +11302,10 @@ const rotaCss = `
 .rota-grid td.rowhead small{display:block;font-weight:400;color:#6b7280}
 .rota-grid td.cell{cursor:pointer}
 .rota-grid td.cell:hover{background:#f8fafc}
+.rota-grid td.day{height:260px}
+.rota-grid td.today{background:#f8fbff}
+.rota-shift .cs{font-weight:800;font-size:12.5px;display:flex;justify-content:space-between;align-items:baseline;gap:4px;border-bottom:1px solid #f1f5f9;padding-bottom:2px;margin-bottom:2px}
+.rota-shift .cs small{font-weight:500;font-size:10.5px;color:#64748b}
 .rota-add{color:#94a3b8;font-size:11px;visibility:hidden}
 .rota-grid td.cell:hover .rota-add{visibility:visible}
 .rota-shift{border:1px solid #cbd5e1;border-left:4px solid #2563eb;border-radius:6px;padding:4px 6px;background:#fff;margin-bottom:4px;cursor:pointer}
@@ -11490,14 +11494,6 @@ function FrontlineRota() {
   const hours = Math.round(live.reduce((n, s) => n + s.hours * s.crew.filter((c) => c.person).length, 0));
   const areas = [...new Set([...ROTA_AREAS, ...(shifts || []).map((s) => s.area).filter(Boolean)])];
 
-  // Rows: every active vehicle, plus any vehicle/call sign used this week, plus "No vehicle".
-  const rows = [];
-  vehicles.filter((v) => v.active).forEach((v) => rows.push({ key: `v${v.id}`, vehicleId: v.id, title: v.callSign || v.reg, sub: [v.callSign ? v.reg : null, v.vehicleType].filter(Boolean).join(' · ') }));
-  (shifts || []).forEach((s) => {
-    if (s.vehicleId && !rows.some((r) => r.vehicleId === s.vehicleId)) rows.push({ key: `v${s.vehicleId}`, vehicleId: s.vehicleId, title: s.callSign || s.vehicleReg, sub: s.vehicleReg });
-  });
-  if ((shifts || []).some((s) => !s.vehicleId) || rows.length === 0) rows.push({ key: 'none', vehicleId: null, title: 'No vehicle', sub: 'Shifts without a call sign' });
-
   async function copyLastWeek() {
     if (!confirm(`Copy every shift from the week of ${weekLabel(addDays(mon, -7))} into this week? The copies are saved as Draft. Anyone already busy this week is left off (their place shows unfilled).`)) return;
     try {
@@ -11516,7 +11512,7 @@ function FrontlineRota() {
     <div>
       <RotaStyles />
       <div className="page-header no-print">
-        <div><h1>Frontline Rota</h1><div className="page-sub">Week view by call sign. Click a shift to change it, or an empty box to add one.</div></div>
+        <div><h1>Frontline Rota</h1><div className="page-sub">Week view. Each shift card shows its call sign. Click a shift to change it, or the space under a day to add one.</div></div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-ghost" onClick={copyLastWeek}>Copy last week</button>
           <button className="btn btn-ghost" onClick={() => window.print()}>Print / PDF</button>
@@ -11548,25 +11544,25 @@ function FrontlineRota() {
       {shifts === null ? <div className="page-loading">Loading…</div> : (
         <div className="card table-card" style={{ padding: 0, overflowX: 'auto' }}>
           <table className="rota-grid">
-            <thead><tr><th style={{ width: 120 }}>Call sign</th>{days.map((d) => (
+            <thead><tr>{days.map((d) => (
               <th key={d} className={localDateStr(d) === today ? 'today' : ''}>{d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}</th>
             ))}</tr></thead>
             <tbody>
-              {rows.map((r) => (
-                <tr key={r.key}>
-                  <td className="rowhead">{r.title}<small>{r.sub}</small></td>
-                  {days.map((d) => {
-                    const ds = localDateStr(d);
-                    const cell = shown.filter((s) => s.date === ds && (s.vehicleId || null) === r.vehicleId);
-                    return (
-                      <td key={ds} className="cell" onClick={() => setEditing({ new: true, date: ds, vehicleId: r.vehicleId })}>
-                        {cell.map((s) => <ShiftCard key={s.id} s={s} onClick={(e) => { e.stopPropagation(); setEditing(s); }} />)}
-                        <div className="rota-add">+ add</div>
-                      </td>
-                    );
-                  })}
-                </tr>
-              ))}
+              <tr>
+                {days.map((d) => {
+                  const ds = localDateStr(d);
+                  // That day's shifts in start-time order, then by call sign.
+                  const cell = shown.filter((s) => s.date === ds)
+                    .sort((a, b) => String(a.startAt).localeCompare(String(b.startAt)) || String(a.callSign || a.vehicleReg || '~').localeCompare(String(b.callSign || b.vehicleReg || '~')));
+                  return (
+                    <td key={ds} className={'cell day' + (ds === today ? ' today' : '')} onClick={() => setEditing({ new: true, date: ds, vehicleId: null })}>
+                      {cell.map((s) => <ShiftCard key={s.id} s={s} onClick={(e) => { e.stopPropagation(); setEditing(s); }} />)}
+                      {cell.length === 0 && <div className="muted" style={{ fontSize: 11, fontStyle: 'normal', padding: '4px 2px' }}>No shifts</div>}
+                      <div className="rota-add">+ add shift</div>
+                    </td>
+                  );
+                })}
+              </tr>
             </tbody>
           </table>
         </div>
@@ -11587,6 +11583,7 @@ function ShiftCard({ s, onClick }) {
   const cls = 'rota-shift' + (s.status === 'DRAFT' ? ' draft' : '') + (s.status === 'CANCELLED' ? ' cancelled' : '');
   return (
     <div className={cls} style={{ borderLeftColor: ROTA_TYPE_COLOURS[s.type] }} onClick={onClick} title={s.ref}>
+      <div className="cs"><span>{s.callSign || s.vehicleReg || 'No call sign'}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
       <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span><span style={{ fontWeight: 600, color: '#64748b' }}>{ROTA_TYPES[s.type]}{s.status === 'DRAFT' ? ' · draft' : ''}</span></div>
       {s.crew.map((c) => c.person ? (
         <div className="c" key={c.position}><span>{shortName(c.name)}</span>{c.grade && <span className="rota-g">{c.grade}</span>}</div>
