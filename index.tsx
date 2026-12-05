@@ -6630,6 +6630,17 @@ function cleanVehicleOverride(v: any): { reason: string; comment: string } | nul
 // Is this vehicle already on another (not cancelled) frontline shift or event that overlaps these times?
 async function rotaVehicleClash(vehicleId: number | null, start: Date, end: Date, ex: { excludeShiftId?: number | null; excludeResourceId?: number | null } = {}) {
   if (!vehicleId) return null;
+  // Off road / in maintenance in Fleet Management, or out of service at these times (5 Dec 2026).
+  const [v] = await sql`SELECT status FROM vehicles WHERE id = ${vehicleId}`;
+  if (v && (v.status === "OFF_ROAD" || v.status === "MAINTENANCE")) {
+    return { ref: null, kind: v.status, label: v.status === "OFF_ROAD" ? "off road in Fleet Management" : "in maintenance in Fleet Management", startAt: null, endAt: null };
+  }
+  const [o] = await sql`
+    SELECT reason, started_at, ended_at FROM vehicle_oos
+    WHERE vehicle_id = ${vehicleId} AND started_at < ${end} AND COALESCE(ended_at, 'infinity'::timestamptz) > ${start}
+    ORDER BY started_at LIMIT 1
+  `;
+  if (o) return { ref: null, kind: "OOS", label: `out of service (${o.reason})${o.ended_at ? "" : ", not back in service yet"}`, startAt: o.started_at, endAt: o.ended_at };
   const [s] = await sql`
     SELECT ref, start_at, end_at FROM rota_shifts
     WHERE vehicle_id = ${vehicleId} AND status <> 'CANCELLED' AND start_at < ${end} AND end_at > ${start}
@@ -6651,9 +6662,10 @@ function ukDay(d: any) {
   return new Date(d).toLocaleDateString("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short" });
 }
 function vehicleLockedReply(clash: any) {
+  const why = clash.kind ? `it's ${clash.label}` : `it's already on ${clash.label} (${ukDay(clash.startAt)} ${ukTime(clash.startAt)}–${ukTime(clash.endAt)})`;
   return json({
-    error: `That vehicle is locked: it's already on ${clash.label} (${ukDay(clash.startAt)} ${ukTime(clash.startAt)}–${ukTime(clash.endAt)}). To use it anyway, choose a reason and add a comment.`,
-    vehicleLocked: true, clash: { ref: clash.ref, label: clash.label, startAt: clash.startAt, endAt: clash.endAt },
+    error: `That vehicle is locked: ${why}. To use it anyway, choose a reason and add a comment.`,
+    vehicleLocked: true, clash: { ref: clash.ref, kind: clash.kind || "SHIFT", label: clash.label, startAt: clash.startAt, endAt: clash.endAt },
   }, 409);
 }
 function placeGrades(b: any, i: number): string | null {
@@ -6753,7 +6765,7 @@ async function nextRotaRef(prefix: "FL" | "EV") {
 
 async function loadShifts(where: { from?: string | null; to?: string | null; id?: number | null }) {
   const rows = await sql`
-    SELECT s.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign, v.vehicle_type, ou.name AS vehicle_override_by_name
+    SELECT s.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign, v.vehicle_type, v.status AS vehicle_status, ou.name AS vehicle_override_by_name
     FROM rota_shifts s LEFT JOIN vehicles v ON v.id = s.vehicle_id LEFT JOIN users ou ON ou.id = s.vehicle_override_by
     WHERE (${where.id ?? null}::int IS NULL OR s.id = ${where.id ?? null})
       AND (${where.from ?? null}::date IS NULL OR s.shift_date >= ${where.from ?? null}::date)
@@ -6782,7 +6794,7 @@ async function loadShifts(where: { from?: string | null; to?: string | null; id?
     return {
       id: s.id, ref: s.ref, date: toDateStr(s.shift_date), startAt: s.start_at, endAt: s.end_at,
       vehicleId: s.vehicle_id, vehicleReg: s.vehicle_reg, callSign: s.call_sign || s.vehicle_call_sign || null,
-      vehicleType: s.vehicle_type, type: s.shift_type, status: s.status, area: s.area, notes: s.notes, crew: places,
+      vehicleType: s.vehicle_type, vehicleStatus: s.vehicle_status || null, type: s.shift_type, status: s.status, area: s.area, notes: s.notes, crew: places,
       vehicleOverride: s.vehicle_override_reason ? {
         reason: s.vehicle_override_reason, reasonLabel: VEHICLE_OVERRIDE_REASONS[s.vehicle_override_reason] || s.vehicle_override_reason,
         comment: s.vehicle_override_comment, by: s.vehicle_override_by_name || null, at: s.vehicle_override_at,
@@ -6945,7 +6957,15 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       WHERE r.vehicle_id IS NOT NULL AND e.status <> 'CANCELLED' AND r.start_at < ${realEnd} AND r.end_at > ${start} AND r.id <> ${exRes}
     `;
     const out: Record<string, any> = {};
-    for (const r of rows as any[]) if (!out[r.vehicle_id]) out[r.vehicle_id] = { ref: r.ref, label: r.label, startAt: r.start_at, endAt: r.end_at };
+    // Off road / in maintenance / out of service come first: they apply whatever else is booked.
+    const off = await sql`SELECT id, status FROM vehicles WHERE status IN ('OFF_ROAD', 'MAINTENANCE')`;
+    for (const v of off as any[]) out[v.id] = { kind: v.status, label: v.status === "OFF_ROAD" ? "off road in Fleet Management" : "in maintenance in Fleet Management" };
+    const oos = await sql`
+      SELECT vehicle_id, reason, started_at, ended_at FROM vehicle_oos
+      WHERE started_at < ${realEnd} AND COALESCE(ended_at, 'infinity'::timestamptz) > ${start}
+    `;
+    for (const o of oos as any[]) if (!out[o.vehicle_id]) out[o.vehicle_id] = { kind: "OOS", label: `out of service (${o.reason})${o.ended_at ? "" : ", not back in service yet"}`, startAt: o.started_at, endAt: o.ended_at };
+    for (const r of rows as any[]) if (!out[r.vehicle_id]) out[r.vehicle_id] = { kind: "SHIFT", ref: r.ref, label: r.label, startAt: r.start_at, endAt: r.end_at };
     return json(out);
   }
 

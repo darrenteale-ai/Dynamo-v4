@@ -11321,6 +11321,7 @@ const rotaCss = `
 .rota-chip.small{padding:2px 8px;font-size:11.5px}
 .rota-chip.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
 .rota-shift .lock{margin-right:3px;font-size:11px}
+.rota-shift .offroad{margin-top:3px;font-size:10.5px;font-weight:700;color:#fff;background:#dc2626;border-radius:4px;padding:1px 5px;display:inline-block}
 .rota-lockbox{background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;padding:10px 12px;font-size:13.5px;color:#78350f}
 .rota-lockbox.done{background:#f8fafc;border-color:#cbd5e1;color:#334155}
 .rota-add{color:#94a3b8;font-size:11px;visibility:hidden}
@@ -11624,6 +11625,9 @@ function ShiftCard({ s, onClick }) {
           {(c.gradesNeeded || []).length ? <span className="need">{c.gradesNeeded.map((g) => ROTA_GRADE_LABELS[g] || g).join(' / ')}</span> : <span>Unfilled</span>}<span className="rota-g">?</span></div>
       ))}
       {s.area && <div className="muted" style={{ fontSize: 11 }}>{s.area}</div>}
+      {(s.vehicleStatus === 'OFF_ROAD' || s.vehicleStatus === 'MAINTENANCE') && s.status !== 'CANCELLED' && (
+        <div className="offroad" title="This vehicle is now marked off road / in maintenance in Fleet Management">{s.vehicleStatus === 'OFF_ROAD' ? 'Vehicle off road' : 'Vehicle in maintenance'}</div>
+      )}
     </div>
   );
 }
@@ -11668,7 +11672,8 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
   const unchangedVehicle = shift && String(shift.vehicleId || '') === String(f.vehicleId || '') && shift.status !== 'CANCELLED'
     && startIso && endIso && new Date(startIso).getTime() === new Date(shift.startAt).getTime() && new Date(endIso).getTime() === new Date(shift.endAt).getTime();
   const lock = f.vehicleId && f.status !== 'CANCELLED' && !unchangedVehicle ? (locks[f.vehicleId] || (serverLock && String(serverLock.vehicleId) === String(f.vehicleId) ? serverLock : null)) : null;
-  const lockText = (l) => `${l.label} (${new Date(l.startAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${hhmm(l.startAt)}–${hhmm(l.endAt)})`;
+  const lockText = (l) => l.kind && l.kind !== 'SHIFT' ? `It's ${l.label}.` : `It's already on ${l.label} (${new Date(l.startAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${hhmm(l.startAt)}–${hhmm(l.endAt)}).`;
+  const lockShort = (l) => l.kind === 'OFF_ROAD' ? 'off road' : l.kind === 'MAINTENANCE' ? 'in maintenance' : l.kind === 'OOS' ? 'out of service' : `in use: ${l.label} ${hhmm(l.startAt)}–${hhmm(l.endAt)}`;
   async function save(e) {
     e.preventDefault();
     setBusy(true); setError('');
@@ -11701,12 +11706,12 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
               <option value="">No vehicle</option>
               {vehicles.filter((v) => v.active || String(v.id) === String(f.vehicleId)).map((v) => {
                 const l = locks[v.id] && !(unchangedVehicle && String(v.id) === String(shift?.vehicleId)) ? locks[v.id] : null;
-                return <option key={v.id} value={v.id}>{l ? `🔒 ${vehicleLabel(v)} — in use: ${l.label} ${hhmm(l.startAt)}–${hhmm(l.endAt)}` : vehicleLabel(v)}</option>;
+                return <option key={v.id} value={v.id}>{l ? `🔒 ${vehicleLabel(v)} — ${lockShort(l)}` : vehicleLabel(v)}</option>;
               })}
-            </select><small className="muted">From the Fleet vehicle list. 🔒 = already on another shift at this time</small></div>
+            </select><small className="muted">From the Fleet vehicle list. 🔒 = off road, out of service, or already on another shift at this time</small></div>
           {lock && (
             <div className="rota-lockbox" style={{ gridColumn: '1 / -1' }}>
-              <strong>🔒 This vehicle is locked.</strong> It's already on {lockText(lock)}. To allocate it anyway, choose a reason and add a comment. This is recorded on the shift.
+              <strong>🔒 This vehicle is locked.</strong> {lockText(lock)} To allocate it anyway, choose a reason and add a comment. This is recorded on the shift.
               <div className="form-grid" style={{ marginTop: 8 }}>
                 <div className="form-field"><label>Reason</label><select value={f.ovReason} onChange={set('ovReason')} required>
                   <option value="">Choose a reason…</option>{Object.entries(VEHICLE_OVERRIDE_REASONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
