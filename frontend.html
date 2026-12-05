@@ -11361,11 +11361,16 @@ const rotaCss = `
 function RotaStyles() { return <style>{rotaCss}</style>; }
 
 // ---- Person picker: shows grade, greys out anyone busy at that time ----
-function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKinds }) {
+function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKinds, grades }) {
   // Crew only (5 Dec 2026). A manager/admin already booked here is still shown so the shift keeps them until changed.
   const list = people.filter((p) => (p.kind === 'CREW' && (!allowKinds || allowKinds.includes(p.rotas))) || p.key === value);
   const crew = list.filter((p) => p.kind === 'CREW');
   const mgrs = list.filter((p) => p.kind !== 'CREW');
+  // Grades picked for this place are listed first; everyone else can still be chosen underneath (5 Dec 2026).
+  const g = grades && grades.length ? grades : null;
+  const gradeNames = g ? g.map((x) => ROTA_GRADE_LABELS[x] || x).join(' / ') : '';
+  const matching = g ? crew.filter((p) => g.includes(p.grade)) : crew;
+  const others = g ? crew.filter((p) => !g.includes(p.grade)) : [];
   const opt = (p) => {
     const b = busy && busy[p.key] && p.key !== value;
     return <option key={p.key} value={p.key} disabled={!!b}>{p.name}{p.grade ? ` (${ROTA_GRADE_LABELS[p.grade] || p.grade})` : ''}{b ? ` — busy: ${busy[p.key]}` : ''}</option>;
@@ -11373,7 +11378,10 @@ function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKi
   return (
     <select value={value || ''} onChange={(e) => onChange(e.target.value || null)} aria-label={label}>
       <option value="">— Unfilled{gradeHint ? ` (${gradeHint})` : ''} —</option>
-      {crew.length > 0 && <optgroup label="Crew">{crew.map(opt)}</optgroup>}
+      {g ? <>
+        {matching.length > 0 && <optgroup label={`${gradeNames} (grades picked for this place)`}>{matching.map(opt)}</optgroup>}
+        {others.length > 0 && <optgroup label="Other grades">{others.map(opt)}</optgroup>}
+      </> : (crew.length > 0 && <optgroup label="Crew">{crew.map(opt)}</optgroup>)}
       {mgrs.length > 0 && <optgroup label="Booked before crew-only rule (change to a crew member)">{mgrs.map(opt)}</optgroup>}
     </select>
   );
@@ -11705,6 +11713,14 @@ function ShiftCard({ s, onClick }) {
   );
 }
 
+// A gentle note when the person chosen isn't one of the grades picked for the place (allowed).
+function OtherGradeNote({ personKey, people, grades }) {
+  if (!personKey || !grades || !grades.length) return null;
+  const p = people.find((x) => x.key === personKey);
+  if (!p || grades.includes(p.grade)) return null;
+  return <small style={{ color: '#b45309', display: 'block' }}>{p.name} is {p.grade ? (ROTA_GRADE_LABELS[p.grade] || p.grade) : 'no grade'}, not one of the grades picked ({grades.map((x) => ROTA_GRADE_LABELS[x] || x).join(' / ')}). That's allowed.</small>;
+}
+
 // Tick the grades that can fill a crew place; shown in red on the card while it's unfilled.
 function GradeChips({ value, onChange }) {
   const v = value || [];
@@ -11810,11 +11826,13 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
             <option value="">Choose area…</option>
             {[...ROTA_AREAS, ...(f.area && !ROTA_AREAS.includes(f.area) ? [f.area] : [])].map((a) => <option key={a} value={a}>{a}</option>)}
           </select></div>
-          <div className="form-field"><label>Crew 1</label><PersonSelect value={f.crew1} onChange={(v) => setF({ ...f, crew1: v })} people={people} busy={busyMap} label="Crew 1" allowKinds={['BOTH', 'FRONTLINE']} />
+          <div className="form-field"><label>Crew 1</label><PersonSelect value={f.crew1} onChange={(v) => setF({ ...f, crew1: v })} people={people} busy={busyMap} label="Crew 1" allowKinds={['BOTH', 'FRONTLINE']} grades={f.grades1} />
             {!f.crew1 && <small style={{ color: '#b91c1c' }}>Not filled yet</small>}
+            <OtherGradeNote personKey={f.crew1} people={people} grades={f.grades1} />
             <GradeChips value={f.grades1} onChange={(v) => setF({ ...f, grades1: v })} /></div>
-          <div className="form-field"><label>Crew 2</label><PersonSelect value={f.crew2} onChange={(v) => setF({ ...f, crew2: v })} people={people} busy={busyMap} label="Crew 2" allowKinds={['BOTH', 'FRONTLINE']} />
+          <div className="form-field"><label>Crew 2</label><PersonSelect value={f.crew2} onChange={(v) => setF({ ...f, crew2: v })} people={people} busy={busyMap} label="Crew 2" allowKinds={['BOTH', 'FRONTLINE']} grades={f.grades2} />
             {!f.crew2 && <small style={{ color: '#b91c1c' }}>Not filled yet</small>}
+            <OtherGradeNote personKey={f.crew2} people={people} grades={f.grades2} />
             <GradeChips value={f.grades2} onChange={(v) => setF({ ...f, grades2: v })} /></div>
           <div className="form-field"><label>Status</label><select value={f.status} onChange={set('status')}>{Object.entries(ROTA_STATUSES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
           {!shift ? (
