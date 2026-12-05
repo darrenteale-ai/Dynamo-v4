@@ -1331,6 +1331,8 @@ async function ensureSchema() {
   // Grades that can fill each crew place (comma-separated, e.g. "PARA,NQP1,NQP2"); shown when the place is unfilled.
   await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS place1_grades TEXT`;
   await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS place2_grades TEXT`;
+  // 5 Dec 2026: area "Mid Hertfordshire" renamed "St Albans" (Darren's request).
+  await sql`UPDATE rota_shifts SET area = 'St Albans' WHERE area = 'Mid Hertfordshire'`;
   // A vehicle already on an overlapping shift/event is locked; a manager can still allocate it with a reason
   // and comment (5 Dec 2026), recorded here.
   await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS vehicle_override_reason TEXT`;
