@@ -1379,6 +1379,14 @@ async function ensureSchema() {
       user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
     )
   `;
+  // 5 Dec 2026: grades AAP and FAR removed (not used by MES). Anyone still holding one becomes "Other";
+  // they are taken out of shift "grades that can fill this place" lists.
+  await sql`UPDATE crew_members SET grade = 'OTHER' WHERE grade IN ('AAP', 'FAR')`;
+  await sql`UPDATE users SET grade = 'OTHER' WHERE grade IN ('AAP', 'FAR')`;
+  await sql`UPDATE rota_event_places SET grade_needed = 'OTHER' WHERE grade_needed IN ('AAP', 'FAR')`;
+  for (const col of ["place1_grades", "place2_grades"]) {
+    await sql.unsafe(`UPDATE rota_shifts SET ${col} = NULLIF(array_to_string(array_remove(array_remove(string_to_array(${col}, ','), 'AAP'), 'FAR'), ','), '') WHERE ${col} ~ '(^|,)(AAP|FAR)(,|$)'`);
+  }
 
   // ---- Infection Prevention and Control (3 Dec 2026) ----
   await ensureIpcSchema();
@@ -6582,7 +6590,7 @@ async function recruitmentSummary() {
 // People on the rota are either crew members (crew_members) or Dynamo users
 // (managers/admins). A person can't be in two overlapping places.
 // ---------------------------------------------------------------------------
-const ROTA_GRADES = ["PARA", "NQP1", "NQP2", "TECH", "ECA", "AAP", "FAR", "OTHER"];
+const ROTA_GRADES = ["PARA", "NQP1", "NQP2", "TECH", "ECA", "OTHER"]; // AAP and FAR removed 5 Dec 2026
 const ROTA_SHIFT_TYPES = ["CORE", "SHORT", "AD_HOC"]; // Core, Short and Ad-hoc only (5 Dec 2026)
 const ROTA_STATUSES = ["DRAFT", "CONFIRMED", "COMPLETED", "CANCELLED"];
 const CREW_ROTAS = ["FRONTLINE", "EVENTS", "BOTH"];
