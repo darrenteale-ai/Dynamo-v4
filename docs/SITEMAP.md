@@ -130,7 +130,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v5.6; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v5.7; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -267,3 +267,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 5 Dec 2026 | **Off-road vehicles locked on the Frontline Rota** (Darren: DHG could be added while off road). `rotaVehicleClash` and `/api/rota/vehicle-availability` now also lock vehicles with Fleet status OFF_ROAD or MAINTENANCE, or a `vehicle_oos` period overlapping the shift (open periods count as ongoing); same reason + comment override. `loadShifts` returns `vehicleStatus`; cards show a red "Vehicle off road" / "Vehicle in maintenance" label. No new personal data. Previewed on branch `offroad-preview`. Guide v5.4. | Claude for Darren |
 | 5 Dec 2026 | Frontline Rota area **Mid Hertfordshire renamed St Albans** (`ROTA_AREAS`); start-up renames existing shifts. Guide v5.5. No new personal data. | Claude for Darren |
 | 5 Dec 2026 | Frontline Rota **repeat shifts up to 6 months** (26 weeks; was 12). Length list: 1–4, 6 weeks, then 2–6 months. Every copy still checked for clashes before anything is saved. Guide v5.6. No new personal data. | Claude for Darren |
+| 5 Dec 2026 | **Rotas allocate crew only** (Darren): crew dropdowns on the Frontline and Events Rota list crew members only; server refuses new manager/admin (`u:`) keys on shifts and event places (`checkCrewOnly`; people already booked may stay); Copy last week leaves manager places unfilled. Guide v5.7. No new personal data. | Claude for Darren |
