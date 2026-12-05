@@ -2,6 +2,11 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 5 December 2026 (frontline rota: locked vehicles, grades)
+
+- **Locked-vehicle override on the Frontline Rota.** When a manager allocates a vehicle that's already on an overlapping shift or event, they must give a reason and a comment. Stored on the shift: reason, comment, the manager's staff account (`rota_shifts.vehicle_override_by`, name shown from the account, so anonymising the account covers it) and the time. Included in the subject access export (`rotaVehicleOverrides`) and backups. The comment box should describe the vehicle situation, not people's health or conduct. No new outside service.
+- **Grades AAP and FAR removed; NQP2 added; "grades that can fill this place" on frontline shifts.** No new personal data: crew/managers who held AAP or FAR now show "Other" until a manager sets the right grade.
+
 ## Update — 3 December 2026 (new incident emails)
 
 - **"New incident reported" email** to admins and managers with the Safety section for every new incident. Data minimisation as for other alerts: reference, category, location, time and how it was reported (for reports entered in Dynamo, the manager's name) plus a link; never the description or patient details. Each send logged in `audit_log`; switch in Settings (changes logged in `gdpr_log`). No new outside service (Microsoft 365 mailbox).

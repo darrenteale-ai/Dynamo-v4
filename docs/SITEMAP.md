@@ -89,7 +89,7 @@ flowchart TD
 | | Controlled Medication | `/controlled-drugs` (+ `/controlled-drugs/:id` register) | Managers, admins | cd_drugs, cd_entries (no edit or delete) |
 | DATIX | Datix Dashboard | `/datix-dashboard` | Managers, admins (documents only for Datix-access staff, max 4) | datix_documents, datix_trusts, datix_events |
 | | Datix Documents | `/datix` | Same as above | Same, files in bucket `datix/` |
-| ROTA | Frontline Rota | `/rota/frontline` | Managers, admins (section `rota`) | rota_shifts, rota_shift_crew (+ crew_members, users.grade, vehicles). Week view: a column per day, call sign and Fleet vehicle type (e.g. DSA 3) on each shift card; shift types Core, Short and Ad-hoc; usual-time buttons; areas Luton / Stevenage / Mid Hertfordshire; grades needed per empty crew place |
+| ROTA | Frontline Rota | `/rota/frontline` | Managers, admins (section `rota`) | rota_shifts, rota_shift_crew (+ crew_members, users.grade, vehicles). Week view: a column per day, call sign and Fleet vehicle type (e.g. DSA 3) on each shift card; shift types Core, Short and Ad-hoc; usual-time buttons; areas Luton / Stevenage / Mid Hertfordshire; grades needed per empty crew place; a vehicle already on an overlapping shift/event is locked (🔒) and needs a reason + comment to allocate |
 | | Events Rota | `/rota/events` | Same | rota_events, rota_event_resources, rota_event_places |
 | INFECTION PREVENTION & CONTROL (IPC) | IPC Dashboard | `/ipc` | Managers, admins (section `ipc`) | ipc_audit_types, ipc_audits, ipc_actions, gas_cylinders |
 | | IPC Audits (tabs: Audits, Actions, Questions, QR codes) | `/ipc/audits` | Same (questions, score bands and deleting audits: admins only) | ipc_audit_types, ipc_audits, ipc_actions |
@@ -130,7 +130,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v5.2; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v5.3; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -151,7 +151,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/medication/*`, `/api/med-store/*`, `/api/cd/*` | Medication |
 | `/api/datix/*` | Datix |
 | `/api/fleet/*` | Fleet |
-| `/api/rota/*` (shifts, copy-week, events, resources, people, availability, summary) | Rota |
+| `/api/rota/*` (shifts, copy-week, events, resources, people, availability, vehicle-availability, summary) | Rota |
 | `/api/crew*` | Crew list (Staff → Crew; Resources or Rota) |
 | `/api/ipc/*` (summary, types, settings, audits, actions, gases, gas-movements, qr) | Infection Prevention and Control |
 | `/api/staff*`, `/api/case-notes` | Resources |
@@ -263,3 +263,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 5 Dec 2026 | **Frontline Rota view.** Week grid changed from a row per call sign to one column per day, shifts in start-time order; the call sign (and registration) now shows at the top of each shift card ("No call sign" if none). Clicking the space under a day adds a shift for that date. Screen-only change, no data or permission changes. Previewed on branch `rota-view-preview`. Guide v5.0. | Claude for Darren |
 | 5 Dec 2026 | **Frontline Rota shift types: Core and Ad-hoc only** (Darren's request; RRV, Relief, Training and Standby removed). `ROTA_SHIFT_TYPES = ["CORE", "AD_HOC"]` on the server (anything else saved as Core on create; ignored on update); start-up converts existing shifts of any other type to Core. Ad-hoc shown in orange on cards, filter, key and CSV. Fleet vehicle type RRV unchanged. Previewed on branch `rota-types-preview`. Guide v5.1. No new personal data. | Claude for Darren |
 | 5 Dec 2026 | **Frontline Rota matched to MES's current rota** (Darren's screenshot): shift type **Short** added (`ROTA_SHIFT_TYPES` CORE/SHORT/AD_HOC); usual-time buttons 10:00–22:00, 10:00–20:00, 10:30–22:30, 19:00–05:00, 19:30–05:30; Area is a dropdown (Luton, Stevenage, Mid Hertfordshire; older values kept); **grades that can fill each crew place** in new columns `rota_shifts.place1_grades` / `place2_grades` (comma-separated, `placeGrades` in the API; shown in red on the card while unfilled; copied by Copy last week); grades NQP2 and AAP added to `ROTA_GRADES`; Fleet vehicle type suggestions DSA 2 / DSA 3, shown on shift cards and in the CSV. New columns covered by backups/restore automatically. No new personal data. Previewed on branch `rota-match-preview`. Guide v5.2. | Claude for Darren |
+| 5 Dec 2026 | **Grades AAP and FAR removed** (`ROTA_GRADES` PARA/NQP1/NQP2/TECH/ECA/OTHER); start-up turns existing AAP/FAR crew and manager grades and event "grade needed" into OTHER and strips them from shift place grade lists. **Locked vehicles on the Frontline Rota:** a vehicle on a not-cancelled shift or event at overlapping times is locked; `GET /api/rota/vehicle-availability` lists them for the shift window (🔒 in the Call sign list); create/update return 409 `vehicleLocked` unless `vehicleOverride {reason, comment}` is given (reasons VEHICLE_SWAP, BACK_TO_BACK, ROTA_CORRECTION, OTHER; comment 3+ characters; applies to all repeat copies). New columns `rota_shifts.vehicle_override_reason/_comment/_by/_at`; checked on update only when vehicle, times or a cancelled status change (existing override kept). Copy last week leaves a locked vehicle off (`vehiclesCleared`). Card shows 🔒; shift window shows who allowed it and why. Subject access export `rotaVehicleOverrides`; GDPR plan updated. Events Rota still refuses vehicle clashes outright. Previewed on branches `grades-preview` and `vehicle-lock-preview`. Guide v5.3. | Claude for Darren |
