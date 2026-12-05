@@ -1326,6 +1326,8 @@ async function ensureSchema() {
     )
   `;
   await sql`CREATE INDEX IF NOT EXISTS rota_shifts_date ON rota_shifts (shift_date)`;
+  // 5 Dec 2026: MES only runs Core frontline shifts (RRV, Relief, Training, Standby removed at Darren's request).
+  await sql`UPDATE rota_shifts SET shift_type = 'CORE' WHERE shift_type <> 'CORE'`;
   await sql`
     CREATE TABLE IF NOT EXISTS rota_shift_crew (
       id SERIAL PRIMARY KEY,
@@ -6578,7 +6580,7 @@ async function recruitmentSummary() {
 // (managers/admins). A person can't be in two overlapping places.
 // ---------------------------------------------------------------------------
 const ROTA_GRADES = ["PARA", "NQP1", "TECH", "ECA", "FAR", "OTHER"];
-const ROTA_SHIFT_TYPES = ["CORE", "RRV", "RELIEF", "TRAINING", "STANDBY"];
+const ROTA_SHIFT_TYPES = ["CORE"]; // only Core shifts (5 Dec 2026)
 const ROTA_STATUSES = ["DRAFT", "CONFIRMED", "COMPLETED", "CANCELLED"];
 const CREW_ROTAS = ["FRONTLINE", "EVENTS", "BOTH"];
 
@@ -6959,7 +6961,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     await sql`
       UPDATE rota_shifts SET shift_date = ${cleanDate(b.date) || cur.date}, start_at = ${t.start}, end_at = ${t.end},
         vehicle_id = ${vehicleId}, call_sign = ${b.callSign === undefined ? null : cleanText(b.callSign, 40)},
-        shift_type = ${ROTA_SHIFT_TYPES.includes(b.type) ? b.type : cur.type}, status = ${status},
+        shift_type = 'CORE', status = ${status},
         area = ${b.area === undefined ? cur.area : cleanText(b.area, 80)}, notes = ${b.notes === undefined ? cur.notes : cleanText(b.notes, 1000)},
         updated_by = ${auth.sub}, updated_at = now()
       WHERE id = ${id}
