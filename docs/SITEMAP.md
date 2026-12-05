@@ -130,7 +130,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v5.7; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v5.8; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -152,7 +152,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/datix/*` | Datix |
 | `/api/fleet/*` | Fleet |
 | `/api/rota/*` (shifts, copy-week, events, resources, people, availability, vehicle-availability, summary) | Rota |
-| `/api/crew*` | Crew list (Staff → Crew; Resources or Rota) |
+| `/api/crew*` (incl. `POST /api/crew/import`, `?preview=1`) | Crew list (Staff → Crew; Resources or Rota) |
 | `/api/ipc/*` (summary, types, settings, audits, actions, gases, gas-movements, qr) | Infection Prevention and Control |
 | `/api/staff*`, `/api/case-notes` | Resources |
 | `/api/settings` | Settings |
@@ -268,3 +268,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 5 Dec 2026 | Frontline Rota area **Mid Hertfordshire renamed St Albans** (`ROTA_AREAS`); start-up renames existing shifts. Guide v5.5. No new personal data. | Claude for Darren |
 | 5 Dec 2026 | Frontline Rota **repeat shifts up to 6 months** (26 weeks; was 12). Length list: 1–4, 6 weeks, then 2–6 months. Every copy still checked for clashes before anything is saved. Guide v5.6. No new personal data. | Claude for Darren |
 | 5 Dec 2026 | **Rotas allocate crew only** (Darren): crew dropdowns on the Frontline and Events Rota list crew members only; server refuses new manager/admin (`u:`) keys on shifts and event places (`checkCrewOnly`; people already booked may stay); Copy last week leaves manager places unfilled. Guide v5.7. No new personal data. | Claude for Darren |
+| 5 Dec 2026 | **Import crew from a spreadsheet** (Staff → Crew → *Import from spreadsheet*; `POST /api/crew/import`, `?preview=1`; managers with Resources or Rota). Reads .xlsx (existing `readXlsx`) or .csv (`parseCsv`); header row found in the first 10 rows (Name or First name + Surname; Grade/Role, Mobile/Phone, Email, Rota, Base/Station, Notes); grades recognised from words (`crewGradeFrom`, unknown → OTHER); leading 0 restored on mobiles; skips no-name rows, names/emails already on the crew list and repeats in the file; max 1,000 rows, 5 MB; preview first; insert in one transaction; audit `CREW_IMPORT` (counts only). File not stored. Template CSV download in the window. Guide v5.8. | Claude for Darren |

@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 5 December 2026 (crew import from a spreadsheet)
+
+- **Bulk crew import** on Staff → Crew (managers with Resources or Rota). Adds the same crew details as the one-by-one form (name, grade, phone, email, rota, base, notes) into `crew_members`, so it's covered by the existing export, anonymise and retention for crew. The uploaded file is read in memory and **not stored**; nothing is logged except counts (`CREW_IMPORT` in `audit_log`). Spreadsheets of staff details should be uploaded straight into Dynamo, not shared in chat or email. No new outside service.
+
 ## Update — 5 December 2026 (frontline rota: locked vehicles, grades)
 
 - **Locked-vehicle override on the Frontline Rota.** When a manager allocates a vehicle that's already on an overlapping shift or event, they must give a reason and a comment. Stored on the shift: reason, comment, the manager's staff account (`rota_shifts.vehicle_override_by`, name shown from the account, so anonymising the account covers it) and the time. Included in the subject access export (`rotaVehicleOverrides`) and backups. The comment box should describe the vehicle situation, not people's health or conduct. No new outside service.
