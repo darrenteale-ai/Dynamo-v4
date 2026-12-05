@@ -835,6 +835,7 @@ const api = {
   defectPhoto: (id, n) => request(`/fleet/defects/${id}/photos/${n}`),
   listCrew: (removed) => request('/crew', { params: { removed: removed ? 1 : undefined } }),
   createCrew: (data) => request('/crew', { method: 'POST', body: data }),
+  importCrew: (formData, preview) => uploadRequest('/crew/import' + (preview ? '?preview=1' : ''), formData),
   updateCrew: (id, data) => request(`/crew/${id}`, { method: 'PUT', body: data }),
   removeCrew: (id) => request(`/crew/${id}/remove`, { method: 'POST' }),
   restoreCrew: (id) => request(`/crew/${id}/restore`, { method: 'POST' }),
@@ -11397,12 +11398,71 @@ function useVehicleLocks(startIso, endIso, exclude) {
 }
 
 // ---- Crew list (Staff page) ----
+// Import crew from a spreadsheet: preview first, then add (5 Dec 2026).
+function CrewImportModal({ onClose, onDone }) {
+  const [file, setFile] = useState(null);
+  const [plan, setPlan] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  function template() {
+    const rows = [['Name', 'Grade', 'Mobile', 'Email', 'Rota', 'Base', 'Notes'], ['Jane Smith', 'PARA', '07700 900123', 'jane@example.com', 'Both', 'LUTON BASE', ''], ['Tom Jones', 'ECA', '07700 900456', '', 'Frontline', 'STEVENAGE', '']];
+    const csv = rows.map((r) => r.map((v) => /[",\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v).join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' })); a.download = 'crew-import-template.csv'; a.click();
+  }
+  async function check(f) {
+    setFile(f); setPlan(null); setError(''); if (!f) return;
+    setBusy(true);
+    try { const fd = new FormData(); fd.append('file', f); setPlan(await api.importCrew(fd, true)); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+  async function go() {
+    setBusy(true); setError('');
+    try { const fd = new FormData(); fd.append('file', file); const r = await api.importCrew(fd, false); onDone(r.imported); } catch (e) { setError(e.message); setBusy(false); }
+  }
+  const labels = { name: 'Name', first: 'First name', last: 'Surname', grade: 'Grade', phone: 'Phone', email: 'Email', rotas: 'Rota', base: 'Base', notes: 'Notes' };
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 1000 }}>
+        <div className="modal-header"><h2>Import crew from a spreadsheet</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <p style={{ marginTop: 0 }}>Choose an Excel (.xlsx) or .csv file with one person per row. Dynamo looks for these column headings: <strong>Name</strong> (or <strong>First name</strong> and <strong>Surname</strong>), <strong>Grade</strong>, <strong>Mobile</strong>, <strong>Email</strong>, <strong>Rota</strong> (Frontline, Events or Both), <strong>Base</strong> and <strong>Notes</strong>. Only Name is needed. You'll see a preview before anything is added. <button type="button" className="btn btn-ghost btn-sm" onClick={template}>Download a template</button></p>
+        <input type="file" accept=".xlsx,.csv" onChange={(e) => check(e.target.files[0] || null)} disabled={busy} />
+        {busy && !plan && <div className="muted" style={{ marginTop: 8 }}>Reading the file…</div>}
+        {plan && (
+          <div style={{ marginTop: 12 }}>
+            <div className="muted" style={{ fontSize: 13 }}>Columns found: {plan.columnsFound.map((k) => labels[k] || k).join(', ')}</div>
+            <p><strong>{plan.toAdd.length}</strong> {plan.toAdd.length === 1 ? 'person' : 'people'} will be added{plan.skipped.length ? <>; <strong>{plan.skipped.length}</strong> row{plan.skipped.length === 1 ? '' : 's'} skipped</> : ''}.</p>
+            {plan.unknownGrades.length > 0 && <div className="rota-lockbox" style={{ marginBottom: 10 }}>These grades weren't recognised and will be saved as <strong>Other</strong> (you can change them afterwards): {plan.unknownGrades.join(', ')}</div>}
+            {plan.toAdd.length > 0 && (
+              <div style={{ maxHeight: 300, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 8 }}>
+                <table className="table"><thead><tr><th>Row</th><th>Name</th><th>Grade</th><th>Phone</th><th>Email</th><th>Rota</th><th>Base</th></tr></thead>
+                  <tbody>{plan.toAdd.map((c) => (
+                    <tr key={c.row}><td>{c.row}</td><td>{c.name}</td><td>{c.grade ? ROTA_GRADE_LABELS[c.grade] : '—'}{c.gradeText && c.grade && c.gradeText.toUpperCase() !== c.grade ? <span className="muted" style={{ fontSize: 11 }}> ({c.gradeText})</span> : ''}</td><td>{c.phone || '—'}</td><td>{c.email || '—'}</td><td>{CREW_ROTA_LABELS[c.rotas]}</td><td>{c.base || '—'}</td></tr>
+                  ))}</tbody></table>
+              </div>
+            )}
+            {plan.skipped.length > 0 && (
+              <details style={{ marginTop: 10 }}><summary>Skipped rows ({plan.skipped.length})</summary>
+                <ul style={{ fontSize: 13 }}>{plan.skipped.map((s) => <li key={s.row}>Row {s.row}{s.name ? ` — ${s.name}` : ''}: {s.reason}</li>)}</ul>
+              </details>
+            )}
+          </div>
+        )}
+        <div className="modal-actions" style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn-primary" disabled={busy || !plan || !plan.toAdd.length} onClick={go}>{busy && plan ? 'Adding…' : plan ? `Add ${plan.toAdd.length} crew member${plan.toAdd.length === 1 ? '' : 's'}` : 'Add crew'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function CrewPanel({ removedView }) {
   const [rows, setRows] = useState(null);
   const [editing, setEditing] = useState(null);
   const [q, setQ] = useState('');
   const [grade, setGrade] = useState('');
   const [error, setError] = useState('');
+  const [importing, setImporting] = useState(false);
   function load() { return api.listCrew(removedView).then(setRows).catch((e) => setError(e.message)); }
   useEffect(() => { load(); }, [removedView]);
   const shown = (rows || []).filter((r) => (!q || r.name.toLowerCase().includes(q.toLowerCase())) && (!grade || r.grade === grade));
@@ -11416,6 +11476,7 @@ function CrewPanel({ removedView }) {
   }
   return (
     <div>
+      {importing && <CrewImportModal onClose={() => setImporting(false)} onDone={(n) => { setImporting(false); load(); alert(`${n} crew member${n === 1 ? '' : 's'} added.`); }} />}
       {error && <div className="error-banner">{error}</div>}
       <div className="card table-card">
         <div style={{ padding: '10px 16px', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
@@ -11424,7 +11485,8 @@ function CrewPanel({ removedView }) {
             <option value="">All grades</option>
             {ROTA_GRADES.map((g) => <option key={g} value={g}>{ROTA_GRADE_LABELS[g]}</option>)}
           </select>
-          {!removedView && <button className="btn btn-primary btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setEditing('new')}>+ Add crew member</button>}
+          {!removedView && <button className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={() => setImporting(true)}>Import from spreadsheet</button>}
+          {!removedView && <button className="btn btn-primary btn-sm" onClick={() => setEditing('new')}>+ Add crew member</button>}
         </div>
         {rows === null ? <div className="page-loading">Loading…</div> : shown.length === 0 ? (
           <div className="empty">{removedView ? 'No removed crew members.' : rows.length ? 'Nobody matches.' : 'No crew yet. Click + Add crew member to start the list.'}</div>

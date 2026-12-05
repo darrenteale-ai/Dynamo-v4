@@ -6898,6 +6898,32 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     `;
     return json(serializeCrew(r), 201);
   }
+  // Import crew from a spreadsheet (.xlsx or .csv). ?preview=1 shows what would happen; nothing is saved.
+  // The file itself isn't kept. Names already on the crew list (or repeated in the file) are skipped.
+  if (path === "/api/crew/import" && method === "POST") {
+    const form = await req.formData().catch(() => null);
+    const file = form?.get("file");
+    if (!file || typeof file === "string") return json({ error: "Choose the spreadsheet (.xlsx or .csv) to import." }, 400);
+    if (file.size > 5 * 1024 * 1024) return json({ error: "That file is too large (5 MB maximum)." }, 400);
+    const fname = String(file.name || "");
+    if (!/\.(xlsx|csv)$/i.test(fname)) return json({ error: "Please choose an Excel .xlsx or a .csv file." }, 400);
+    let plan: any;
+    try { plan = await planCrewImport(new Uint8Array(await file.arrayBuffer()), /\.csv$/i.test(fname)); }
+    catch (e: any) { return json({ error: e?.message?.startsWith("Couldn't") || e?.message?.includes("too large") ? e.message : "That file couldn't be read. Save it as .xlsx or .csv and try again." }, 400); }
+    if (url.searchParams.get("preview") === "1") return json({ preview: true, ...plan });
+    if (!plan.toAdd.length) return json({ error: "There's nobody new to add." }, 400);
+    await sql.begin(async (tx: any) => {
+      for (const c of plan.toAdd) {
+        await tx`
+          INSERT INTO crew_members (name, grade, phone, email, rotas, base, notes)
+          VALUES (${c.name}, ${c.grade}, ${c.phone}, ${c.email}, ${c.rotas}, ${c.base}, ${c.notes})
+        `;
+      }
+    });
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "CREW_IMPORT", section: "rota", recordType: "crew_members",
+      details: `${plan.toAdd.length} crew members imported from a spreadsheet; ${plan.skipped.length} rows skipped` });
+    return json({ imported: plan.toAdd.length, skipped: plan.skipped.length });
+  }
   const crewMatch = path.match(/^\/api\/crew\/(\d+)(\/remove|\/restore)?$/);
   if (crewMatch) {
     const id = Number(crewMatch[1]);
@@ -9543,6 +9569,98 @@ function readXlsx(bytes: Uint8Array): { name: string; rows: any[][] }[] {
     out.push({ name, rows: Array.from(rows, (r) => r || []) });
   }
   return out;
+}
+// ---- Crew import (5 Dec 2026) ----
+function parseCsv(text: string): any[][] {
+  const rows: any[][] = []; let row: any[] = []; let cell = ""; let q = false;
+  text = text.replace(/^\uFEFF/, "");
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (q) {
+      if (ch === '"') { if (text[i + 1] === '"') { cell += '"'; i++; } else q = false; }
+      else cell += ch;
+    } else if (ch === '"') q = true;
+    else if (ch === ",") { row.push(cell); cell = ""; }
+    else if (ch === "\n" || ch === "\r") {
+      if (ch === "\r" && text[i + 1] === "\n") i++;
+      row.push(cell); rows.push(row); row = []; cell = "";
+    } else cell += ch;
+  }
+  if (cell !== "" || row.length) { row.push(cell); rows.push(row); }
+  return rows;
+}
+function crewGradeFrom(v: any): { grade: string | null; unknown: boolean } {
+  const t = String(v ?? "").trim().toLowerCase().replace(/[^a-z0-9 ]/g, " ").replace(/\s+/g, " ").trim();
+  if (!t) return { grade: null, unknown: false };
+  if (/\bnqp ?2\b/.test(t)) return { grade: "NQP2", unknown: false };
+  if (/\bnqp ?1?\b|newly qualified/.test(t)) return { grade: "NQP1", unknown: false };
+  if (/\bpara(medic)?\b|\bhcpc\b/.test(t)) return { grade: "PARA", unknown: false };
+  if (/\btech(nician)?\b|\bemt\b|\baap\b|associate ambulance/.test(t)) return { grade: "TECH", unknown: false };
+  if (/\beca\b|emergency care|care assistant|\baca\b/.test(t)) return { grade: "ECA", unknown: false };
+  if (/^other$/.test(t)) return { grade: "OTHER", unknown: false };
+  return { grade: "OTHER", unknown: true };
+}
+function crewPhoneFrom(v: any): string | null {
+  if (v == null || v === "") return null;
+  let s = typeof v === "number" ? String(Math.round(v)) : String(v).trim();
+  if (/^7\d{9}$/.test(s)) s = "0" + s; // Excel drops the leading 0 of mobile numbers
+  if (/^447\d{9}$/.test(s)) s = "0" + s.slice(2);
+  return s.slice(0, 40) || null;
+}
+async function planCrewImport(bytes: Uint8Array, isCsv: boolean) {
+  let rows: any[][];
+  if (isCsv) rows = parseCsv(new TextDecoder("utf-8").decode(bytes));
+  else { const sheets = readXlsx(bytes); rows = (sheets.find((s) => s.rows.some((r) => r.some((c) => c != null && c !== ""))) || { rows: [] }).rows; }
+  const norm = (v: any) => String(v ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  // Header row: the first row (within the first 10) with a name column.
+  const isName = (h: string) => ["name", "fullname", "staffname", "employeename", "crewname", "employee", "staffmember"].includes(h);
+  let hIdx = -1;
+  for (let i = 0; i < Math.min(rows.length, 10); i++) {
+    const hs = (rows[i] || []).map(norm);
+    if (hs.some(isName) || (hs.some((h) => ["firstname", "forename", "givenname"].includes(h)) && hs.some((h) => ["surname", "lastname", "familyname"].includes(h)))) { hIdx = i; break; }
+  }
+  if (hIdx < 0) throw new Error("Couldn't find a 'Name' column (or 'First name' and 'Surname' columns) in the first rows of the sheet.");
+  const heads = (rows[hIdx] || []).map(norm);
+  const col = (names: string[]) => heads.findIndex((h) => names.includes(h));
+  const c = {
+    name: heads.findIndex(isName),
+    first: col(["firstname", "forename", "givenname"]), last: col(["surname", "lastname", "familyname"]),
+    grade: col(["grade", "role", "qualification", "clinicalgrade", "jobtitle", "position", "skilllevel", "level"]),
+    phone: col(["phone", "mobile", "telephone", "tel", "contactnumber", "mobilenumber", "phonenumber", "mobileno"]),
+    email: col(["email", "emailaddress", "mail"]),
+    rotas: col(["rota", "rotas", "workson", "type", "rotatype"]),
+    base: col(["base", "station", "location", "homebase"]),
+    notes: col(["notes", "note", "comments", "comment"]),
+  };
+  const existing = await sql`SELECT lower(name) AS n, lower(coalesce(email, '')) AS e FROM crew_members WHERE anonymised_at IS NULL`;
+  const haveNames = new Set((existing as any[]).map((r) => r.n));
+  const haveEmails = new Set((existing as any[]).map((r) => r.e).filter(Boolean));
+  const seen = new Set<string>();
+  const toAdd: any[] = []; const skipped: any[] = []; const unknownGrades = new Set<string>();
+  const cell = (r: any[], i: number) => (i >= 0 && r[i] != null ? String(r[i]).trim() : "");
+  const dataRows = rows.slice(hIdx + 1);
+  if (dataRows.length > 1000) throw new Error("Couldn't import: the sheet has more than 1,000 rows. Split it into smaller files.");
+  dataRows.forEach((r, i) => {
+    r = r || [];
+    const rowNo = hIdx + 2 + i;
+    let name = c.name >= 0 ? cell(r, c.name) : [cell(r, c.first), cell(r, c.last)].filter(Boolean).join(" ");
+    name = name.replace(/\s+/g, " ").slice(0, 120);
+    if (!name) { if (r.some((x) => x != null && String(x).trim() !== "")) skipped.push({ row: rowNo, name: "", reason: "No name" }); return; }
+    const key = name.toLowerCase();
+    const email = cell(r, c.email).slice(0, 200) || null;
+    if (haveNames.has(key) || (email && haveEmails.has(email.toLowerCase()))) { skipped.push({ row: rowNo, name, reason: "Already on the crew list" }); return; }
+    if (seen.has(key)) { skipped.push({ row: rowNo, name, reason: "Appears twice in the file" }); return; }
+    seen.add(key);
+    const gText = cell(r, c.grade);
+    const g = crewGradeFrom(gText);
+    if (g.unknown) unknownGrades.add(gText.slice(0, 40));
+    const rt = cell(r, c.rotas).toLowerCase();
+    const rotas = /front/.test(rt) && /event/.test(rt) || /both/.test(rt) ? "BOTH" : /front/.test(rt) ? "FRONTLINE" : /event/.test(rt) ? "EVENTS" : "BOTH";
+    toAdd.push({ row: rowNo, name, grade: g.grade, gradeText: gText || null, phone: crewPhoneFrom(c.phone >= 0 ? r[c.phone] : null), email, rotas,
+      base: cell(r, c.base).slice(0, 80) || null, notes: cell(r, c.notes).slice(0, 1000) || null });
+  });
+  const found = Object.entries(c).filter(([, v]) => v >= 0).map(([k]) => k);
+  return { toAdd, skipped, unknownGrades: [...unknownGrades], columnsFound: found };
 }
 function xlsxDate(v: any): string | null {
   if (typeof v === "number" && v > 20000 && v < 80000) return new Date(Math.round((v - 25569) * 86400000)).toISOString().slice(0, 10);
