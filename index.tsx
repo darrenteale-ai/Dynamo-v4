@@ -4042,7 +4042,7 @@ async function renderPrivacyPage() {
 <li><strong>If company equipment is issued to you:</strong> your name, the item, when it was issued and returned, and its condition on return.</li>
 <li><strong>Managers and administrators who use Dynamo:</strong> name, work email, phone number, role, sign-in credentials (stored only as a secure hash), and a record of actions taken on each incident.</li>
 <li><strong>If you apply for a job with us:</strong> your name, email address, phone number, town, whether you have the right to work in the UK, driving licence categories, any professional registration, what you tell us about your experience, your CV if you upload one, interview arrangements, notes from our recruitment team, and the results of pre-employment checks (references, right to work, ID, qualifications, driving licence, professional registration and, if offered a role that needs one, a DBS check). We don't ask about health or criminal records on the application form.</li>
-<li><strong>If you work for us and use Dynamo:</strong> your compliance records: DBS check, professional registration, driving licence, right to work and ID (with expiry dates, reference numbers and copies where provided) and mandatory training with completion and expiry dates. DBS details and CVs can only be seen by up to four named people with HR access.</li>
+<li><strong>If you work for us (staff with a Dynamo account, and crew on the crew list):</strong> your compliance records: DBS check, professional registration, driving licence, right to work and ID (with expiry dates, reference numbers and copies where provided) and mandatory training with completion and expiry dates. DBS details and CVs can only be seen by up to four named people with HR access.</li>
 <li><strong>If you own, upload, approve or review a company policy in the Policy Centre:</strong> your name (taken from your staff account), what you did and when, and any notes you add (for example the reason a version was rejected).</li>
 </ul>
 
@@ -4073,7 +4073,7 @@ async function renderPrivacyPage() {
 <li>Documents received from NHS trusts' Datix systems: ${monthsLabel(r.datixMonths, "in line with our records retention schedule (at least 3 years)")} after they are uploaded, then deleted.</li>
 <li>Equipment issue records: for as long as the item is held by the company, so that we can account for it; you can ask for your name to be removed once the item is returned.</li>
 <li>Job applications: if you aren't offered a job, or withdraw, your application, CV and any checks are deleted ${monthsLabel(r.applicantMonths, "after a reasonable period (usually 6 months)")} after the decision. If you're hired, they're kept with your staff records.</li>
-<li>Staff compliance records (DBS, registration, licence, right to work, ID and training): kept while you work for us, and deleted when your staff account is anonymised under the leavers period.</li>
+<li>Staff and crew compliance records (DBS, registration, licence, right to work, ID and training): kept while you work for us, and deleted when your staff account or crew-list entry is anonymised under the leavers period.</li>
 <li>Policy Centre records (policies, their versions and who approved them): kept as part of our governance records while the policy is in use and afterwards as an archived record. Names come from staff accounts and are anonymised when the account is.</li>
 </ul>
 

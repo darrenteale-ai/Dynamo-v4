@@ -2,6 +2,12 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 5 December 2026 (crew in the Compliance Centre)
+
+- **Crew on the crew list now have compliance records** (DBS, registration, driving licence, right to work, ID, mandatory training, with copies) in the Compliance Centre, not just staff with Dynamo accounts. Same access rules: managers with the Compliance Centre section and admins; DBS numbers and copies only for HR access (max 4). Files stay in the EU bucket (`compliance/`). No new outside service.
+- **Data protection tools cover them:** the subject access export includes `crewComplianceRecords`; anonymising a crew member (request or leavers retention) deletes their compliance records, exemptions and files; history entries naming them are anonymised as before. Removing someone from the crew list keeps their records (they come back if restored) until the leavers period anonymises them.
+- **Privacy notice** updated: compliance records now cover crew, and the retention line says records are deleted when the staff account or crew-list entry is anonymised.
+
 ## Update — 5 December 2026 (crew import from a spreadsheet)
 
 - **Bulk crew import** on Staff → Crew (managers with Resources or Rota). Adds the same crew details as the one-by-one form (name, grade, phone, email, rota, base, notes) into `crew_members`, so it's covered by the existing export, anonymise and retention for crew. The uploaded file is read in memory and **not stored**; nothing is logged except counts (`CREW_IMPORT` in `audit_log`). Spreadsheets of staff details should be uploaded straight into Dynamo, not shared in chat or email. No new outside service.
