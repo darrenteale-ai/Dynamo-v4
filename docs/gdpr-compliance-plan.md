@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 5 December 2026 (rota checks the Compliance Centre)
+
+- **Crew can't be booked if their Compliance Centre record has anything required missing or expired** (Darren's decision; no override). To show why, managers with the **Rota** section now see, in the rota crew list and refusal message, the *names* of a crew member's missing or expired items (for example "DBS check (enhanced) missing"). They don't see dates, certificate numbers, copies or DBS details (still HR access only). No new data is stored and nothing new is logged beyond the usual audit log. No new outside service.
+
 ## Update — 5 December 2026 (crew in the Compliance Centre)
 
 - **Crew on the crew list now have compliance records** (DBS, registration, driving licence, right to work, ID, mandatory training, with copies) in the Compliance Centre, not just staff with Dynamo accounts. Same access rules: managers with the Compliance Centre section and admins; DBS numbers and copies only for HR access (max 4). Files stay in the EU bucket (`compliance/`). No new outside service.
