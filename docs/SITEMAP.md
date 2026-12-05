@@ -89,7 +89,7 @@ flowchart TD
 | | Controlled Medication | `/controlled-drugs` (+ `/controlled-drugs/:id` register) | Managers, admins | cd_drugs, cd_entries (no edit or delete) |
 | DATIX | Datix Dashboard | `/datix-dashboard` | Managers, admins (documents only for Datix-access staff, max 4) | datix_documents, datix_trusts, datix_events |
 | | Datix Documents | `/datix` | Same as above | Same, files in bucket `datix/` |
-| ROTA | Frontline Rota | `/rota/frontline` | Managers, admins (section `rota`) | rota_shifts, rota_shift_crew (+ crew_members, users.grade, vehicles). Week view: a column per day, call sign on each shift card |
+| ROTA | Frontline Rota | `/rota/frontline` | Managers, admins (section `rota`) | rota_shifts, rota_shift_crew (+ crew_members, users.grade, vehicles). Week view: a column per day, call sign on each shift card; shift types Core and Ad-hoc only |
 | | Events Rota | `/rota/events` | Same | rota_events, rota_event_resources, rota_event_places |
 | INFECTION PREVENTION & CONTROL (IPC) | IPC Dashboard | `/ipc` | Managers, admins (section `ipc`) | ipc_audit_types, ipc_audits, ipc_actions, gas_cylinders |
 | | IPC Audits (tabs: Audits, Actions, Questions, QR codes) | `/ipc/audits` | Same (questions, score bands and deleting audits: admins only) | ipc_audit_types, ipc_audits, ipc_actions |
@@ -130,7 +130,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v5.0; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v5.1; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -261,3 +261,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 3 Dec 2026 | **IPC QR codes on screen**: new *QR codes* tab on IPC Audits (every audit code shown and scannable, filter, Open the form, Print stickers); IPC Dashboard button *Audit QR codes* opens it; Medical Gases *Show QR code* window (code on screen + print). `/api/ipc/qr` also returns `gasesUrl`/`gasesSvg`. Guide v4.8. No new personal data. | Claude for Darren |
 | 3 Dec 2026 | **New incident email**: "New incident reported — ref" to admins and managers with the Safety section (`getIncidentAlertEmails`) for every new report (QR or in Dynamo; not to the person who entered it; skipped when an URGENT or HIGH/CRITICAL alert goes instead). Category, location, time, how reported and a link only; never the description. Switch `app_settings.new_incident_emails` (default on) in Settings → Emails from Dynamo (admins; logged in `gdpr_log`). Emails only send once `MAIL_FROM` and a valid `MS_CLIENT_SECRET` are set (3 Dec: test email refused by Microsoft, invalid_client — Darren replacing the secret). Guide v4.9. | Claude for Darren |
 | 5 Dec 2026 | **Frontline Rota view.** Week grid changed from a row per call sign to one column per day, shifts in start-time order; the call sign (and registration) now shows at the top of each shift card ("No call sign" if none). Clicking the space under a day adds a shift for that date. Screen-only change, no data or permission changes. Previewed on branch `rota-view-preview`. Guide v5.0. | Claude for Darren |
+| 5 Dec 2026 | **Frontline Rota shift types: Core and Ad-hoc only** (Darren's request; RRV, Relief, Training and Standby removed). `ROTA_SHIFT_TYPES = ["CORE", "AD_HOC"]` on the server (anything else saved as Core on create; ignored on update); start-up converts existing shifts of any other type to Core. Ad-hoc shown in orange on cards, filter, key and CSV. Fleet vehicle type RRV unchanged. Previewed on branch `rota-types-preview`. Guide v5.1. No new personal data. | Claude for Darren |
