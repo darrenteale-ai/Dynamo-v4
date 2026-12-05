@@ -11261,8 +11261,9 @@ function OosModal({ record, vehicles, isAdmin, onClose, onSaved }) {
 // ---------------------------------------------------------------------------
 const ROTA_GRADES = ['PARA', 'NQP1', 'TECH', 'ECA', 'FAR', 'OTHER'];
 const ROTA_GRADE_LABELS = { PARA: 'PARA', NQP1: 'NQP1', TECH: 'TECH', ECA: 'ECA', FAR: 'FAR', OTHER: 'Other' };
-// Frontline shifts are all Core (5 Dec 2026), so there is no shift type to choose or show.
-const ROTA_SHIFT_COLOUR = '#2563eb';
+// Frontline shift types: Core and Ad-hoc only (5 Dec 2026).
+const ROTA_TYPES = { CORE: 'Core', AD_HOC: 'Ad-hoc' };
+const ROTA_TYPE_COLOURS = { CORE: '#2563eb', AD_HOC: '#ea580c' };
 const ROTA_STATUSES = { DRAFT: 'Draft', CONFIRMED: 'Confirmed', COMPLETED: 'Completed', CANCELLED: 'Cancelled' };
 const ROTA_AREAS = ['Luton', 'Stevenage'];
 const CREW_ROTA_LABELS = { BOTH: 'Frontline + Events', FRONTLINE: 'Frontline', EVENTS: 'Events' };
@@ -11469,7 +11470,7 @@ function FrontlineRota() {
   const [shifts, setShifts] = useState(null);
   const [vehicles, setVehicles] = useState([]);
   const [people, setPeople] = useState([]);
-  const [filter, setFilter] = useState({ area: '', person: '' });
+  const [filter, setFilter] = useState({ area: '', type: '', person: '' });
   const [editing, setEditing] = useState(null); // shift | {new: true, date, vehicleId}
   const [error, setError] = useState('');
   const [msg, setMsg] = useState('');
@@ -11487,7 +11488,7 @@ function FrontlineRota() {
   }, []);
 
   const shown = (shifts || []).filter((s) =>
-    (!filter.area || s.area === filter.area) &&
+    (!filter.area || s.area === filter.area) && (!filter.type || s.type === filter.type) &&
     (!filter.person || s.crew.some((c) => c.person === filter.person)));
   const live = (shifts || []).filter((s) => s.status !== 'CANCELLED');
   const unfilled = live.reduce((n, s) => n + s.crew.filter((c) => !c.person).length, 0);
@@ -11503,8 +11504,8 @@ function FrontlineRota() {
     } catch (err) { alert(err.message); }
   }
   function csv() {
-    downloadCsv(`frontline-rota-${from}.csv`, [['Ref', 'Date', 'Start', 'Finish', 'Call sign', 'Registration', 'Status', 'Area', 'Crew 1', 'Grade 1', 'Crew 2', 'Grade 2', 'Notes']]
-      .concat((shifts || []).map((s) => [s.ref, s.date, hhmm(s.startAt), hhmm(s.endAt), s.callSign || '', s.vehicleReg || '', ROTA_STATUSES[s.status], s.area || '',
+    downloadCsv(`frontline-rota-${from}.csv`, [['Ref', 'Date', 'Start', 'Finish', 'Call sign', 'Registration', 'Type', 'Status', 'Area', 'Crew 1', 'Grade 1', 'Crew 2', 'Grade 2', 'Notes']]
+      .concat((shifts || []).map((s) => [s.ref, s.date, hhmm(s.startAt), hhmm(s.endAt), s.callSign || '', s.vehicleReg || '', ROTA_TYPES[s.type] || 'Core', ROTA_STATUSES[s.status], s.area || '',
         s.crew[0].name || 'Unfilled', s.crew[0].grade || '', s.crew[1].name || 'Unfilled', s.crew[1].grade || '', s.notes || ''])));
   }
 
@@ -11537,6 +11538,7 @@ function FrontlineRota() {
         </div>
         <div className="no-print" style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <select value={filter.area} onChange={(e) => setFilter({ ...filter, area: e.target.value })}><option value="">All areas</option>{areas.map((a) => <option key={a} value={a}>{a}</option>)}</select>
+          <select value={filter.type} onChange={(e) => setFilter({ ...filter, type: e.target.value })}><option value="">Core and Ad-hoc</option>{Object.entries(ROTA_TYPES).map(([k, l]) => <option key={k} value={k}>{l} only</option>)}</select>
           <select value={filter.person} onChange={(e) => setFilter({ ...filter, person: e.target.value })}><option value="">All crew</option>{people.map((p) => <option key={p.key} value={p.key}>{p.name}</option>)}</select>
         </div>
       </div>
@@ -11567,6 +11569,7 @@ function FrontlineRota() {
         </div>
       )}
       <div className="rota-legend">
+        {Object.entries(ROTA_TYPES).map(([k, l]) => <span key={k}><i style={{ background: ROTA_TYPE_COLOURS[k] }}></i>{l}</span>)}
         <span className="rota-gap">Red = crew place not filled</span><span>Dashed = draft (not confirmed)</span><span>Crossed out = cancelled</span>
       </div>
       {editing && (
@@ -11580,9 +11583,9 @@ function FrontlineRota() {
 function ShiftCard({ s, onClick }) {
   const cls = 'rota-shift' + (s.status === 'DRAFT' ? ' draft' : '') + (s.status === 'CANCELLED' ? ' cancelled' : '');
   return (
-    <div className={cls} style={{ borderLeftColor: ROTA_SHIFT_COLOUR }} onClick={onClick} title={s.ref}>
+    <div className={cls} style={{ borderLeftColor: ROTA_TYPE_COLOURS[s.type] || ROTA_TYPE_COLOURS.CORE }} onClick={onClick} title={s.ref}>
       <div className="cs"><span>{s.callSign || s.vehicleReg || 'No call sign'}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
-      <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span>{s.status === 'DRAFT' && <span style={{ fontWeight: 600, color: '#64748b' }}>draft</span>}</div>
+      <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span><span style={{ fontWeight: 600, color: s.type === 'AD_HOC' ? '#c2410c' : '#64748b' }}>{ROTA_TYPES[s.type] || 'Core'}{s.status === 'DRAFT' ? ' · draft' : ''}</span></div>
       {s.crew.map((c) => c.person ? (
         <div className="c" key={c.position}><span>{shortName(c.name)}</span>{c.grade && <span className="rota-g">{c.grade}</span>}</div>
       ) : (
@@ -11599,7 +11602,7 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
     vehicleId: shift ? (shift.vehicleId || '') : (defaults?.vehicleId || ''),
     start: shift ? hhmm(shift.startAt) : '07:00',
     end: shift ? hhmm(shift.endAt) : '19:00',
-    type: 'CORE', area: shift?.area || '', status: shift?.status || 'CONFIRMED',
+    type: shift?.type === 'AD_HOC' ? 'AD_HOC' : 'CORE', area: shift?.area || '', status: shift?.status || 'CONFIRMED',
     notes: shift?.notes || '', crew1: shift?.crew[0]?.person || null, crew2: shift?.crew[1]?.person || null,
     repeat: 'NONE', repeatWeeks: 4,
   });
@@ -11641,6 +11644,7 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
           <div className="form-field"><label>Start</label><input type="time" value={f.start} onChange={set('start')} required /></div>
           <div className="form-field"><label>Finish</label><input type="time" value={f.end} onChange={set('end')} required />
             <small className="muted">{overnight ? 'Finishes the next day' : 'Earlier than the start = finishes next day'}</small></div>
+          <div className="form-field"><label>Type</label><select value={f.type} onChange={set('type')}>{Object.entries(ROTA_TYPES).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
           <div className="form-field"><label>Area</label><input list="rota-areas" value={f.area} onChange={set('area')} placeholder="e.g. Luton" />
             <datalist id="rota-areas">{ROTA_AREAS.map((a) => <option key={a} value={a} />)}</datalist></div>
           <div className="form-field"><label>Crew 1</label><PersonSelect value={f.crew1} onChange={(v) => setF({ ...f, crew1: v })} people={people} busy={busyMap} label="Crew 1" allowKinds={['BOTH', 'FRONTLINE']} />
