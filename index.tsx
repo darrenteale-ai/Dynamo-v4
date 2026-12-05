@@ -1762,6 +1762,15 @@ async function ensureSchema() {
       at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `;
+  // Crew members (no Dynamo account) in the Compliance Centre (5 Dec 2026):
+  // a record / exemption / history entry belongs to either a user or a crew member.
+  for (const t of ["compliance_records", "compliance_exemptions", "compliance_events"]) {
+    await sql.unsafe(`ALTER TABLE ${t} ADD COLUMN IF NOT EXISTS crew_id INTEGER REFERENCES crew_members(id) ON DELETE CASCADE`);
+  }
+  await sql`ALTER TABLE compliance_records ALTER COLUMN user_id DROP NOT NULL`;
+  await sql`ALTER TABLE compliance_exemptions ALTER COLUMN user_id DROP NOT NULL`;
+  await sql`CREATE INDEX IF NOT EXISTS compliance_records_crew ON compliance_records (crew_id, type_id)`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS compliance_exemptions_crew ON compliance_exemptions (crew_id, type_id) WHERE crew_id IS NOT NULL`;
   {
     const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM compliance_types`;
     if (n === 0) {
@@ -4648,6 +4657,12 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     ? ((await sql`SELECT t.name AS type, t.restricted, r.reference, r.issued_date, r.expiry_date, r.notes, r.file_name, r.recorded_at, r.verified_at FROM compliance_records r JOIN compliance_types t ON t.id = r.type_id WHERE r.user_id = ${userId}`) as any[])
         .map((r) => r.restricted && !hrOk ? { type: r.type, issued_date: r.issued_date, expiry_date: r.expiry_date, note: "Details only shown to admins with HR access" } : r)
     : [];
+  // Compliance records held against matching crew-list entries.
+  const crewComplianceIds = (crewRecords as any[]).map((c) => c.id);
+  const crewComplianceRecords = crewComplianceIds.length
+    ? ((await sql`SELECT t.name AS type, t.restricted, r.reference, r.issued_date, r.expiry_date, r.notes, r.file_name, r.recorded_at, r.verified_at FROM compliance_records r JOIN compliance_types t ON t.id = r.type_id WHERE r.crew_id IN ${sql(crewComplianceIds)}`) as any[])
+        .map((r) => r.restricted && !hrOk ? { type: r.type, issued_date: r.issued_date, expiry_date: r.expiry_date, note: "Details only shown to admins with HR access" } : r)
+    : [];
   const caseNoteIds = (caseNotes as any[]).map((n) => n.id);
   const caseNoteEntries = caseNoteIds.length
     ? await sql`SELECT id, case_note_id, body, author_id, created_at FROM case_note_entries WHERE case_note_id IN ${sql(caseNoteIds)}`
@@ -4674,6 +4689,7 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     policyRecords,
     jobApplications,
     complianceRecords,
+    crewComplianceRecords,
     safetyAlertsAcknowledged: safetyAlertAcks,
     safetyAlertsCreated,
     caseNotes,
@@ -4762,6 +4778,7 @@ async function anonymiseSubject(
       RETURNING id
     `;
     summary.crewMembersAnonymised = crewRows.length;
+    summary.crewComplianceRecordsDeleted = await deleteCrewCompliance((crewRows as any[]).map((c) => c.id));
   }
 
   // IPC audits (auditor's name) and medical gas sign-outs (person's name).
@@ -5185,6 +5202,7 @@ async function runRetention(auth: any) {
       UPDATE crew_members SET name = 'Removed crew member #' || id, phone = NULL, email = NULL, notes = NULL,
         anonymised_at = now(), updated_at = now() WHERE id = ${c.id} AND anonymised_at IS NULL
     `;
+    await deleteCrewCompliance([c.id]);
     crewAnonymised++;
   }
   let applicantsDeleted = 0;
@@ -6330,8 +6348,32 @@ function addMonthsDate(dateStr: string, months: number) {
   const d = new Date(dateStr + "T00:00:00Z"); d.setUTCMonth(d.getUTCMonth() + months);
   return d.toISOString().slice(0, 10);
 }
-async function logCompliance(auth: any, userId: number | null, typeId: number | null, recordId: number | null, action: string, details: string) {
-  await sql`INSERT INTO compliance_events (user_id, type_id, record_id, action, actor_id, details) VALUES (${userId}, ${typeId}, ${recordId}, ${action}, ${auth?.sub ?? null}, ${details})`;
+async function logCompliance(auth: any, userId: number | null, typeId: number | null, recordId: number | null, action: string, details: string, crewId: number | null = null) {
+  await sql`INSERT INTO compliance_events (user_id, crew_id, type_id, record_id, action, actor_id, details) VALUES (${userId}, ${crewId}, ${typeId}, ${recordId}, ${action}, ${auth?.sub ?? null}, ${details})`;
+}
+// A person in the Compliance Centre is a Dynamo account ("u12") or a crew
+// member from the crew list ("c5"). A bare number means an account.
+function compliancePersonKey(r: any): string { return r.crew_id ? `c${r.crew_id}` : `u${r.user_id}`; }
+async function findCompliancePerson(key: string) {
+  const m = String(key).match(/^(u|c)?(\d+)$/);
+  if (!m) return null;
+  const id = Number(m[2]);
+  if (m[1] === "c") {
+    const [c] = await sql`SELECT id, name, grade FROM crew_members WHERE id = ${id} AND removed_at IS NULL AND anonymised_at IS NULL`;
+    return c ? { key: `c${c.id}`, kind: "CREW", userId: null as number | null, crewId: c.id as number | null, name: c.name, role: null, grade: c.grade } : null;
+  }
+  const [u] = await sql`SELECT id, name, role FROM users WHERE id = ${id} AND removed_at IS NULL AND anonymised_at IS NULL`;
+  return u ? { key: `u${u.id}`, kind: "STAFF", userId: u.id as number | null, crewId: null as number | null, name: u.name, role: u.role, grade: null } : null;
+}
+// Delete a crew member's compliance records (and files) and exemptions, used
+// when their crew-list entry is anonymised.
+async function deleteCrewCompliance(crewIds: number[]): Promise<number> {
+  if (!crewIds.length) return 0;
+  const recs = (await sql`SELECT id, file_key FROM compliance_records WHERE crew_id IN ${sql(crewIds)}`) as any[];
+  for (const r of recs) if (r.file_key) await storageDelete(r.file_key).catch(() => {});
+  await sql`DELETE FROM compliance_records WHERE crew_id IN ${sql(crewIds)}`;
+  await sql`DELETE FROM compliance_exemptions WHERE crew_id IN ${sql(crewIds)}`;
+  return recs.length;
 }
 async function complianceTypes(includeInactive = false) {
   return (await sql`SELECT * FROM compliance_types WHERE ${includeInactive} OR active ORDER BY sort, lower(name)`) as any[];
@@ -6352,14 +6394,19 @@ function complianceStatus(type: any, rec: any, exempt: boolean): string {
 // Latest record per person and type.
 async function complianceGrid() {
   const types = await complianceTypes();
-  const people = (await sql`SELECT id, name, role FROM users WHERE active AND removed_at IS NULL AND anonymised_at IS NULL ORDER BY lower(name)`) as any[];
+  const staff = (await sql`SELECT id, name, role FROM users WHERE active AND removed_at IS NULL AND anonymised_at IS NULL`) as any[];
+  const crew = (await sql`SELECT id, name, grade FROM crew_members WHERE active AND removed_at IS NULL AND anonymised_at IS NULL`) as any[];
+  const people = [
+    ...staff.map((u) => ({ id: `u${u.id}`, kind: "STAFF", name: u.name, role: u.role, grade: null })),
+    ...crew.map((c) => ({ id: `c${c.id}`, kind: "CREW", name: c.name, role: null, grade: c.grade })),
+  ].sort((a, b) => String(a.name).toLowerCase().localeCompare(String(b.name).toLowerCase()));
   const recs = (await sql`
-    SELECT DISTINCT ON (user_id, type_id) * FROM compliance_records
-    ORDER BY user_id, type_id, COALESCE(issued_date, recorded_at::date) DESC, id DESC
+    SELECT DISTINCT ON (user_id, crew_id, type_id) * FROM compliance_records
+    ORDER BY user_id, crew_id, type_id, COALESCE(issued_date, recorded_at::date) DESC, id DESC
   `) as any[];
-  const ex = (await sql`SELECT user_id, type_id FROM compliance_exemptions`) as any[];
-  const exSet = new Set(ex.map((e) => `${e.user_id}:${e.type_id}`));
-  const recMap = new Map(recs.map((r) => [`${r.user_id}:${r.type_id}`, r]));
+  const ex = (await sql`SELECT user_id, crew_id, type_id FROM compliance_exemptions`) as any[];
+  const exSet = new Set(ex.map((e) => `${compliancePersonKey(e)}:${e.type_id}`));
+  const recMap = new Map(recs.map((r) => [`${compliancePersonKey(r)}:${r.type_id}`, r]));
   const cells: Record<string, Record<string, any>> = {};
   const counts = { expired: 0, dueSoon: 0, missing: 0 };
   const attention: any[] = [];
@@ -6372,7 +6419,7 @@ async function complianceGrid() {
       if (st === "EXPIRED") counts.expired++;
       if (st === "DUE_SOON") counts.dueSoon++;
       if (st === "MISSING") counts.missing++;
-      if (st === "EXPIRED" || st === "DUE_SOON") attention.push({ userId: p.id, name: p.name, type: t.name, status: st, expiryDate: toDateStr(r?.expiry_date) });
+      if (st === "EXPIRED" || st === "DUE_SOON") attention.push({ personId: p.id, name: p.name, type: t.name, status: st, expiryDate: toDateStr(r?.expiry_date) });
     }
   }
   attention.sort((a, b) => String(a.expiryDate).localeCompare(String(b.expiryDate)));
@@ -6402,7 +6449,7 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
 
   if (path === "/api/compliance/matrix" && method === "GET") {
     const g = await complianceGrid();
-    return json({ types: g.types.map(serializeComplianceType), people: g.people.map((p) => ({ id: p.id, name: p.name, role: p.role })), cells: g.cells, counts: g.counts, attention: g.attention, youHaveHrAccess: hr });
+    return json({ types: g.types.map(serializeComplianceType), people: g.people, cells: g.cells, counts: g.counts, attention: g.attention, youHaveHrAccess: hr });
   }
   if (path === "/api/compliance/summary" && method === "GET") return json(await complianceSummary());
 
@@ -6442,21 +6489,22 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
     return json(serializeComplianceType(u));
   }
 
-  const pm = path.match(/^\/api\/compliance\/people\/(\d+)(\/(records|exemptions))?$/);
+  const pm = path.match(/^\/api\/compliance\/people\/((?:u|c)?\d+)(\/(records|exemptions))?$/);
   if (pm) {
-    const uid = Number(pm[1]);
-    const [person] = await sql`SELECT id, name, role, active FROM users WHERE id = ${uid} AND removed_at IS NULL AND anonymised_at IS NULL`;
+    const person = await findCompliancePerson(pm[1]);
     if (!person) return json({ error: "Person not found" }, 404);
+    const uid = person.userId, cid = person.crewId;
+    const ownerSql = cid ? sql`crew_id = ${cid}` : sql`user_id = ${uid}`;
     const types = await complianceTypes(true);
     const typeById = new Map(types.map((t) => [t.id, t]));
     if (!pm[3] && method === "GET") {
       const recs = (await sql`
         SELECT r.*, a.name AS recorded_by_name, v.name AS verified_by_name FROM compliance_records r
         LEFT JOIN users a ON a.id = r.recorded_by LEFT JOIN users v ON v.id = r.verified_by
-        WHERE r.user_id = ${uid} ORDER BY COALESCE(r.issued_date, r.recorded_at::date) DESC, r.id DESC
+        WHERE ${cid ? sql`r.crew_id = ${cid}` : sql`r.user_id = ${uid}`} ORDER BY COALESCE(r.issued_date, r.recorded_at::date) DESC, r.id DESC
       `) as any[];
-      const ex = (await sql`SELECT e.*, u.name AS set_by_name FROM compliance_exemptions e LEFT JOIN users u ON u.id = e.set_by WHERE e.user_id = ${uid}`) as any[];
-      const events = (await sql`SELECT e.*, u.name AS actor_name FROM compliance_events e LEFT JOIN users u ON u.id = e.actor_id WHERE e.user_id = ${uid} ORDER BY e.at DESC LIMIT 300`) as any[];
+      const ex = (await sql`SELECT e.*, u.name AS set_by_name FROM compliance_exemptions e LEFT JOIN users u ON u.id = e.set_by WHERE ${cid ? sql`e.crew_id = ${cid}` : sql`e.user_id = ${uid}`}`) as any[];
+      const events = (await sql`SELECT e.*, u.name AS actor_name FROM compliance_events e LEFT JOIN users u ON u.id = e.actor_id WHERE ${cid ? sql`e.crew_id = ${cid}` : sql`e.user_id = ${uid} AND e.crew_id IS NULL`} ORDER BY e.at DESC LIMIT 300`) as any[];
       const items = types.filter((t) => t.active).map((t) => {
         const mine = recs.filter((r) => r.type_id === t.id);
         const exm = ex.find((e) => e.type_id === t.id);
@@ -6466,7 +6514,7 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
           records: mine.map((r) => serializeComplianceRecord(r, t, hr)),
         };
       });
-      return json({ person: { id: person.id, name: person.name, role: person.role }, items, youHaveHrAccess: hr,
+      return json({ person: { id: person.key, kind: person.kind, userId: uid, name: person.name, role: person.role, grade: person.grade }, items, youHaveHrAccess: hr,
         history: events.map((e) => ({ at: e.at, actorName: e.actor_name, details: (typeById.get(e.type_id)?.restricted && !hr) ? String(e.details || "").replace(/ref(erence)? [^;,.]+/gi, "") : e.details })) });
     }
     if (pm[3] === "records" && method === "POST") {
@@ -6483,11 +6531,11 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
       const f = await storeUpload(form, "file", "compliance");
       if (f && "error" in f) return json({ error: f.error }, 400);
       const [r] = await sql`
-        INSERT INTO compliance_records (user_id, type_id, reference, issued_date, expiry_date, notes, file_key, file_name, content_type, file_size, recorded_by)
-        VALUES (${uid}, ${t.id}, ${cleanText(form.get("reference"), 80)}, ${issued}, ${expiry}, ${cleanText(form.get("notes"), 1000)},
+        INSERT INTO compliance_records (user_id, crew_id, type_id, reference, issued_date, expiry_date, notes, file_key, file_name, content_type, file_size, recorded_by)
+        VALUES (${uid}, ${cid}, ${t.id}, ${cleanText(form.get("reference"), 80)}, ${issued}, ${expiry}, ${cleanText(form.get("notes"), 1000)},
           ${f?.key ?? null}, ${f?.fileName ?? null}, ${f?.type ?? null}, ${f?.size ?? null}, ${auth.sub}) RETURNING id
       `;
-      await logCompliance(auth, uid, t.id, r.id, "RECORDED", `${t.name} recorded for ${person.name} by ${auth.name}${expiry ? `; expires ${expiry.split("-").reverse().join("/")}` : ""}`);
+      await logCompliance(auth, uid, t.id, r.id, "RECORDED", `${t.name} recorded for ${person.name} by ${auth.name}${expiry ? `; expires ${expiry.split("-").reverse().join("/")}` : ""}`, cid);
       return json({ ok: true, id: r.id }, 201);
     }
     if (pm[3] === "exemptions" && (method === "POST" || method === "DELETE")) {
@@ -6497,11 +6545,14 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
       if (method === "POST") {
         const reason = cleanText(b.reason, 300);
         if (!reason) return json({ error: "Say why this doesn't apply (for example: doesn't drive for work)." }, 400);
-        await sql`INSERT INTO compliance_exemptions (user_id, type_id, reason, set_by) VALUES (${uid}, ${t.id}, ${reason}, ${auth.sub}) ON CONFLICT (user_id, type_id) DO UPDATE SET reason = EXCLUDED.reason, set_by = EXCLUDED.set_by, set_at = now()`;
-        await logCompliance(auth, uid, t.id, null, "NOT_APPLICABLE", `${t.name} marked not applicable for ${person.name} by ${auth.name}: ${reason}`);
+        await sql.begin(async (tx: any) => {
+          await tx`DELETE FROM compliance_exemptions WHERE ${cid ? tx`crew_id = ${cid}` : tx`user_id = ${uid}`} AND type_id = ${t.id}`;
+          await tx`INSERT INTO compliance_exemptions (user_id, crew_id, type_id, reason, set_by) VALUES (${uid}, ${cid}, ${t.id}, ${reason}, ${auth.sub})`;
+        });
+        await logCompliance(auth, uid, t.id, null, "NOT_APPLICABLE", `${t.name} marked not applicable for ${person.name} by ${auth.name}: ${reason}`, cid);
       } else {
-        await sql`DELETE FROM compliance_exemptions WHERE user_id = ${uid} AND type_id = ${t.id}`;
-        await logCompliance(auth, uid, t.id, null, "APPLICABLE", `${t.name} marked as needed again for ${person.name} by ${auth.name}`);
+        await sql`DELETE FROM compliance_exemptions WHERE ${ownerSql} AND type_id = ${t.id}`;
+        await logCompliance(auth, uid, t.id, null, "APPLICABLE", `${t.name} marked as needed again for ${person.name} by ${auth.name}`, cid);
       }
       return json({ ok: true });
     }
@@ -6509,7 +6560,8 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
 
   const rm = path.match(/^\/api\/compliance\/records\/(\d+)(\/(download|verify))?$/);
   if (rm) {
-    const [r] = await sql`SELECT r.*, t.name AS type_name, t.restricted, u.name AS person_name FROM compliance_records r JOIN compliance_types t ON t.id = r.type_id JOIN users u ON u.id = r.user_id WHERE r.id = ${Number(rm[1])}`;
+    const [r] = await sql`SELECT r.*, t.name AS type_name, t.restricted, COALESCE(u.name, cm.name) AS person_name FROM compliance_records r JOIN compliance_types t ON t.id = r.type_id
+      LEFT JOIN users u ON u.id = r.user_id LEFT JOIN crew_members cm ON cm.id = r.crew_id WHERE r.id = ${Number(rm[1])}`;
     if (!r) return json({ error: "Record not found" }, 404);
     if (rm[3] === "download" && method === "GET") {
       if (r.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
@@ -6517,10 +6569,10 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
       return json({ url: await storagePresign(r.file_key), fileName: r.file_name });
     }
     if (rm[3] === "verify" && method === "POST") {
-      if (r.user_id === auth.sub) return json({ error: "Someone else needs to verify your own records." }, 403);
+      if (r.user_id && r.user_id === auth.sub) return json({ error: "Someone else needs to verify your own records." }, 403);
       if (r.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
       await sql`UPDATE compliance_records SET verified_by = ${auth.sub}, verified_at = now() WHERE id = ${r.id}`;
-      await logCompliance(auth, r.user_id, r.type_id, r.id, "VERIFIED", `${r.type_name} for ${r.person_name} verified (original seen) by ${auth.name}`);
+      await logCompliance(auth, r.user_id, r.type_id, r.id, "VERIFIED", `${r.type_name} for ${r.person_name} verified (original seen) by ${auth.name}`, r.crew_id);
       return json({ ok: true });
     }
     if (!rm[3] && method === "DELETE") {
@@ -6528,7 +6580,7 @@ async function handleComplianceRequest(req: Request, url: URL, path: string, met
       if (r.restricted && !hr) return json({ error: HR_NOT_AUTHORISED }, 403);
       if (r.file_key) await storageDelete(r.file_key).catch(() => {});
       await sql`DELETE FROM compliance_records WHERE id = ${r.id}`;
-      await logCompliance(auth, r.user_id, r.type_id, null, "DELETED", `${r.type_name} record for ${r.person_name} deleted (entered by mistake) by ${auth.name}`);
+      await logCompliance(auth, r.user_id, r.type_id, null, "DELETED", `${r.type_name} record for ${r.person_name} deleted (entered by mistake) by ${auth.name}`, r.crew_id);
       return json({ ok: true });
     }
   }

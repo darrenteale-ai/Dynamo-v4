@@ -4800,21 +4800,27 @@ function ComplianceCentre() {
   const [error, setError] = useState('');
   const [personId, setPersonId] = useState(null);
   const [kind, setKind] = useState('ALL');
+  const [who, setWho] = useState('ALL');
+  const [q, setQ] = useState('');
   function load() { return api.getComplianceMatrix().then(setData).catch((e) => setError(e.message || 'Failed to load the Compliance Centre')); }
   useEffect(() => { load(); }, []);
   if (!data) return error ? <div className="error-banner">{error}</div> : <div className="page-loading">Loading…</div>;
   const types = data.types.filter((t) => kind === 'ALL' || t.kind === kind);
+  const needle = q.trim().toLowerCase();
+  const people = data.people.filter((p) => (who === 'ALL' || p.kind === who) && (!needle || p.name.toLowerCase().includes(needle)));
+  const crewCount = data.people.filter((p) => p.kind === 'CREW').length;
+  const personLabel = (p) => p.kind === 'CREW' ? `Crew${p.grade ? ' · ' + (p.grade === 'OTHER' ? 'Other' : p.grade) : ''}` : (p.role === 'ADMIN' ? 'Admin' : 'Manager');
   return (
     <div>
       <div className="page-header">
         <div>
           <h1>Compliance Centre</h1>
-          <div className="page-sub">Documents and mandatory training for everyone with a Dynamo account, with expiry dates</div>
+          <div className="page-sub">Documents and mandatory training for managers, admins and crew, with expiry dates</div>
         </div>
       </div>
       {error && <div className="error-banner">{error}</div>}
       <div className="kpi-grid">
-        <div className="kpi-card"><div className="kpi-value">{data.people.length}</div><div className="kpi-label">People</div><div className="kpi-sub">Active Dynamo accounts</div></div>
+        <div className="kpi-card"><div className="kpi-value">{data.people.length}</div><div className="kpi-label">People</div><div className="kpi-sub">{data.people.length - crewCount} staff accounts · {crewCount} crew</div></div>
         <div className={'kpi-card ' + (data.counts.expired ? 'kpi-card-red' : 'kpi-card-green')}><div className="kpi-value">{data.counts.expired}</div><div className="kpi-label">Expired</div><div className="kpi-sub">Renew now</div></div>
         <div className={'kpi-card ' + (data.counts.dueSoon ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{data.counts.dueSoon}</div><div className="kpi-label">Due in 30 days</div><div className="kpi-sub">Book renewals</div></div>
         <div className={'kpi-card ' + (data.counts.missing ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{data.counts.missing}</div><div className="kpi-label">Missing</div><div className="kpi-sub">Not recorded yet</div></div>
@@ -4831,15 +4837,19 @@ function ComplianceCentre() {
             <select value={kind} onChange={(e) => setKind(e.target.value)} style={{ maxWidth: 220 }}>
               <option value="ALL">Documents and training</option><option value="DOCUMENT">Documents only</option><option value="TRAINING">Training only</option>
             </select>
+            <select value={who} onChange={(e) => setWho(e.target.value)} style={{ maxWidth: 220 }}>
+              <option value="ALL">Everyone</option><option value="STAFF">Managers and admins</option><option value="CREW">Crew</option>
+            </select>
+            <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search name…" style={{ maxWidth: 200 }} />
             <span className="muted" style={{ fontSize: 13 }}>Click a person to see and update their records.</span>
           </div>
           <div style={{ overflowX: 'auto' }}>
             <table className="table">
               <thead><tr><th style={{ position: 'sticky', left: 0, background: 'var(--card, #fff)' }}>Person</th>{types.map((t) => <th key={t.id} style={{ fontSize: 11, minWidth: 96 }} title={t.name}>{t.name}</th>)}</tr></thead>
               <tbody>
-                <Paged items={data.people} table>{(pageItems) => pageItems.map((p) => (
+                <Paged items={people} table>{(pageItems) => pageItems.map((p) => (
                   <tr key={p.id} className="row-clickable" onClick={() => setPersonId(p.id)}>
-                    <td style={{ position: 'sticky', left: 0, background: 'var(--card, #fff)', whiteSpace: 'nowrap' }}><div className="ref-link">{p.name}</div><div className="muted" style={{ fontSize: 12 }}>{p.role === 'ADMIN' ? 'Admin' : 'Manager'}</div></td>
+                    <td style={{ position: 'sticky', left: 0, background: 'var(--card, #fff)', whiteSpace: 'nowrap' }}><div className="ref-link">{p.name}</div><div className="muted" style={{ fontSize: 12 }}>{personLabel(p)}</div></td>
                     {types.map((t) => { const c = data.cells[p.id][t.id]; return <td key={t.id}>{complianceBadge(c.status, c.expiryDate)}</td>; })}
                   </tr>
                 ))}</Paged>
@@ -4854,7 +4864,7 @@ function ComplianceCentre() {
             <table className="table">
               <thead><tr><th>Person</th><th>Document / training</th><th>Status</th></tr></thead>
               <tbody><Paged items={data.attention} table>{(pageItems) => pageItems.map((a, i) => (
-                <tr key={i} className="row-clickable" onClick={() => setPersonId(a.userId)}><td>{a.name}</td><td>{a.type}</td><td>{complianceBadge(a.status, a.expiryDate)}</td></tr>
+                <tr key={i} className="row-clickable" onClick={() => setPersonId(a.personId)}><td>{a.name}</td><td>{a.type}</td><td>{complianceBadge(a.status, a.expiryDate)}</td></tr>
               ))}</Paged></tbody>
             </table>
           )}
@@ -4880,7 +4890,7 @@ function CompliancePersonModal({ id, onClose, onChanged }) {
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 900 }}>
-        <div className="modal-header"><h2>{d ? d.person.name : 'Compliance'}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        <div className="modal-header"><h2>{d ? d.person.name : 'Compliance'}{d && d.person.kind === 'CREW' && <span className="muted" style={{ fontSize: 14, fontWeight: 400 }}> · Crew{d.person.grade ? ' · ' + d.person.grade : ''}</span>}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
         {error && <div className="error-banner">{error}</div>}
         {!d ? <div className="muted">Loading…</div> : groups.map(([k, label]) => (
           <div key={k}>
@@ -4908,7 +4918,7 @@ function CompliancePersonModal({ id, onClose, onChanged }) {
                         <td style={{ textAlign: 'right', whiteSpace: 'nowrap' }}>
                           {canRestricted && !it.exemption && <button className="btn btn-primary btn-sm" onClick={() => setAdding(it.type)}>{r ? 'Add renewal' : 'Add'}</button>}{' '}
                           {r && r.hasFile && canRestricted && <button className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.complianceRecordDownload(r.id))}>Open</button>}{' '}
-                          {r && !r.verifiedAt && canRestricted && d.person.id !== user?.id && <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.verifyComplianceRecord(r.id))} title="Confirm you've seen the original">Verify</button>}{' '}
+                          {r && !r.verifiedAt && canRestricted && d.person.userId !== user?.id && <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.verifyComplianceRecord(r.id))} title="Confirm you've seen the original">Verify</button>}{' '}
                           {!r && !it.exemption && <button className="btn btn-ghost btn-sm" onClick={() => { const reason = window.prompt(`Why doesn't ${it.type.name} apply to ${d.person.name}?`); if (reason) act(() => api.setComplianceExemption(id, it.type.id, reason)); }}>Not applicable</button>}
                           {it.exemption && <button className="btn btn-ghost btn-sm" onClick={() => act(() => api.clearComplianceExemption(id, it.type.id))}>Needed again</button>}
                           {it.records.length > 1 && <button className="btn btn-ghost btn-sm" onClick={() => setShowHistory({ ...showHistory, [it.type.id]: !showHistory[it.type.id] })}>{showHistory[it.type.id] ? 'Hide' : 'Earlier'} ({it.records.length - 1})</button>}
