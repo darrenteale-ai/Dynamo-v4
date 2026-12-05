@@ -11370,17 +11370,23 @@ function PersonSelect({ value, onChange, people, busy, label, gradeHint, allowKi
   const g = grades && grades.length ? grades : null;
   const gradeNames = g ? g.map((x) => ROTA_GRADE_LABELS[x] || x).join(' / ') : '';
   const matching = g ? crew.filter((p) => g.includes(p.grade)) : crew;
-  const others = g ? crew.filter((p) => !g.includes(p.grade)) : [];
+  const othersAll = g ? crew.filter((p) => !g.includes(p.grade)) : [];
+  // Other grades stay hidden until "Show other grades" is chosen (or one of them is already booked here).
+  const [showOthers, setShowOthers] = useState(false);
+  const others = showOthers ? othersAll : othersAll.filter((p) => p.key === value);
+  const hiddenCount = othersAll.length - others.length;
   const opt = (p) => {
     const b = busy && busy[p.key] && p.key !== value;
     return <option key={p.key} value={p.key} disabled={!!b}>{p.name}{p.grade ? ` (${ROTA_GRADE_LABELS[p.grade] || p.grade})` : ''}{b ? ` — busy: ${busy[p.key]}` : ''}</option>;
   };
   return (
-    <select value={value || ''} onChange={(e) => onChange(e.target.value || null)} aria-label={label}>
+    <select value={value || ''} onChange={(e) => { if (e.target.value === '__others') { setShowOthers(true); return; } if (e.target.value === '__hide') { setShowOthers(false); return; } onChange(e.target.value || null); }} aria-label={label}>
       <option value="">— Unfilled{gradeHint ? ` (${gradeHint})` : ''} —</option>
       {g ? <>
         {matching.length > 0 && <optgroup label={`${gradeNames} (grades picked for this place)`}>{matching.map(opt)}</optgroup>}
         {others.length > 0 && <optgroup label="Other grades">{others.map(opt)}</optgroup>}
+        {hiddenCount > 0 && <option value="__others">＋ Show other grades ({hiddenCount})…</option>}
+        {showOthers && othersAll.length > 0 && <option value="__hide">− Hide other grades</option>}
       </> : (crew.length > 0 && <optgroup label="Crew">{crew.map(opt)}</optgroup>)}
       {mgrs.length > 0 && <optgroup label="Booked before crew-only rule (change to a crew member)">{mgrs.map(opt)}</optgroup>}
     </select>
