@@ -1331,6 +1331,12 @@ async function ensureSchema() {
   // Grades that can fill each crew place (comma-separated, e.g. "PARA,NQP1,NQP2"); shown when the place is unfilled.
   await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS place1_grades TEXT`;
   await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS place2_grades TEXT`;
+  // A vehicle already on an overlapping shift/event is locked; a manager can still allocate it with a reason
+  // and comment (5 Dec 2026), recorded here.
+  await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS vehicle_override_reason TEXT`;
+  await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS vehicle_override_comment TEXT`;
+  await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS vehicle_override_by INTEGER REFERENCES users(id) ON DELETE SET NULL`;
+  await sql`ALTER TABLE rota_shifts ADD COLUMN IF NOT EXISTS vehicle_override_at TIMESTAMPTZ`;
   await sql`
     CREATE TABLE IF NOT EXISTS rota_shift_crew (
       id SERIAL PRIMARY KEY,
@@ -4546,6 +4552,10 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     FROM rota_shift_crew c JOIN rota_shifts s ON s.id = c.shift_id LEFT JOIN vehicles v ON v.id = s.vehicle_id
     WHERE c.crew_id IN ${sql(crewIds)} OR c.user_id = ${subjUserId} ORDER BY s.start_at
   `;
+  const rotaVehicleOverrides = await sql`
+    SELECT s.ref, s.shift_date, s.vehicle_override_reason AS reason, s.vehicle_override_comment AS comment, s.vehicle_override_at AS at
+    FROM rota_shifts s WHERE s.vehicle_override_by = ${subjUserId} ORDER BY s.vehicle_override_at
+  `;
   const rotaEventPlaces = await sql`
     SELECT e.ref, e.name AS event, e.venue, e.event_date, r.label, r.start_at, r.end_at, e.status
     FROM rota_event_places p JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
@@ -4671,6 +4681,7 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     vehicleOutOfService,
     crewRecords,
     rotaShifts,
+    rotaVehicleOverrides,
     rotaEventPlaces,
     ipcAudits,
     ipcActionsOwned,
@@ -6605,6 +6616,46 @@ function cleanGradeList(v: any): string | null {
   const out = ROTA_GRADES.filter((g) => list.map((x: any) => String(x ?? "").trim().toUpperCase()).includes(g));
   return out.length ? out.join(",") : null;
 }
+// Locked-vehicle override (5 Dec 2026).
+const VEHICLE_OVERRIDE_REASONS: Record<string, string> = {
+  VEHICLE_SWAP: "Vehicle swap / breakdown", BACK_TO_BACK: "Back-to-back shifts", ROTA_CORRECTION: "Rota correction", OTHER: "Other",
+};
+function cleanVehicleOverride(v: any): { reason: string; comment: string } | null {
+  if (!v || typeof v !== "object") return null;
+  const reason = String(v.reason || "");
+  const comment = String(v.comment ?? "").trim().slice(0, 500);
+  if (!VEHICLE_OVERRIDE_REASONS[reason] || comment.length < 3) return null;
+  return { reason, comment };
+}
+// Is this vehicle already on another (not cancelled) frontline shift or event that overlaps these times?
+async function rotaVehicleClash(vehicleId: number | null, start: Date, end: Date, ex: { excludeShiftId?: number | null; excludeResourceId?: number | null } = {}) {
+  if (!vehicleId) return null;
+  const [s] = await sql`
+    SELECT ref, start_at, end_at FROM rota_shifts
+    WHERE vehicle_id = ${vehicleId} AND status <> 'CANCELLED' AND start_at < ${end} AND end_at > ${start}
+      AND id <> ${ex.excludeShiftId ?? -1} ORDER BY start_at LIMIT 1
+  `;
+  if (s) return { ref: s.ref as string, label: s.ref as string, startAt: s.start_at, endAt: s.end_at };
+  const [r] = await sql`
+    SELECT e.ref, e.name, r.start_at, r.end_at FROM rota_event_resources r JOIN rota_events e ON e.id = r.event_id
+    WHERE r.vehicle_id = ${vehicleId} AND e.status <> 'CANCELLED' AND r.start_at < ${end} AND r.end_at > ${start}
+      AND r.id <> ${ex.excludeResourceId ?? -1} ORDER BY r.start_at LIMIT 1
+  `;
+  if (r) return { ref: r.ref as string, label: `${r.ref} ${r.name}`, startAt: r.start_at, endAt: r.end_at };
+  return null;
+}
+function ukTime(d: any) {
+  return new Date(d).toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" });
+}
+function ukDay(d: any) {
+  return new Date(d).toLocaleDateString("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short" });
+}
+function vehicleLockedReply(clash: any) {
+  return json({
+    error: `That vehicle is locked: it's already on ${clash.label} (${ukDay(clash.startAt)} ${ukTime(clash.startAt)}–${ukTime(clash.endAt)}). To use it anyway, choose a reason and add a comment.`,
+    vehicleLocked: true, clash: { ref: clash.ref, label: clash.label, startAt: clash.startAt, endAt: clash.endAt },
+  }, 409);
+}
 function placeGrades(b: any, i: number): string | null {
   return Array.isArray(b.placeGrades) ? cleanGradeList(b.placeGrades[i]) : null;
 }
@@ -6702,8 +6753,8 @@ async function nextRotaRef(prefix: "FL" | "EV") {
 
 async function loadShifts(where: { from?: string | null; to?: string | null; id?: number | null }) {
   const rows = await sql`
-    SELECT s.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign, v.vehicle_type
-    FROM rota_shifts s LEFT JOIN vehicles v ON v.id = s.vehicle_id
+    SELECT s.*, v.reg AS vehicle_reg, v.call_sign AS vehicle_call_sign, v.vehicle_type, ou.name AS vehicle_override_by_name
+    FROM rota_shifts s LEFT JOIN vehicles v ON v.id = s.vehicle_id LEFT JOIN users ou ON ou.id = s.vehicle_override_by
     WHERE (${where.id ?? null}::int IS NULL OR s.id = ${where.id ?? null})
       AND (${where.from ?? null}::date IS NULL OR s.shift_date >= ${where.from ?? null}::date)
       AND (${where.to ?? null}::date IS NULL OR s.shift_date <= ${where.to ?? null}::date)
@@ -6732,6 +6783,10 @@ async function loadShifts(where: { from?: string | null; to?: string | null; id?
       id: s.id, ref: s.ref, date: toDateStr(s.shift_date), startAt: s.start_at, endAt: s.end_at,
       vehicleId: s.vehicle_id, vehicleReg: s.vehicle_reg, callSign: s.call_sign || s.vehicle_call_sign || null,
       vehicleType: s.vehicle_type, type: s.shift_type, status: s.status, area: s.area, notes: s.notes, crew: places,
+      vehicleOverride: s.vehicle_override_reason ? {
+        reason: s.vehicle_override_reason, reasonLabel: VEHICLE_OVERRIDE_REASONS[s.vehicle_override_reason] || s.vehicle_override_reason,
+        comment: s.vehicle_override_comment, by: s.vehicle_override_by_name || null, at: s.vehicle_override_at,
+      } : null,
       hours: Math.round(((new Date(s.end_at).getTime() - new Date(s.start_at).getTime()) / 3600000) * 100) / 100,
     };
   });
@@ -6874,6 +6929,26 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     return json(Object.fromEntries(busy));
   }
 
+  // Which vehicles are locked (already on an overlapping shift or event) for these times.
+  if (path === "/api/rota/vehicle-availability" && method === "GET") {
+    const start = cleanDateTime(url.searchParams.get("startAt"));
+    const end = cleanDateTime(url.searchParams.get("endAt"));
+    if (!start || !end) return json({});
+    const realEnd = end.getTime() <= start.getTime() ? new Date(end.getTime() + 86400000) : end;
+    const exShift = Number(url.searchParams.get("excludeShift")) || -1;
+    const exRes = Number(url.searchParams.get("excludeResource")) || -1;
+    const rows = await sql`
+      SELECT vehicle_id, ref AS label, ref, start_at, end_at FROM rota_shifts
+      WHERE vehicle_id IS NOT NULL AND status <> 'CANCELLED' AND start_at < ${realEnd} AND end_at > ${start} AND id <> ${exShift}
+      UNION ALL
+      SELECT r.vehicle_id, e.ref || ' ' || e.name, e.ref, r.start_at, r.end_at FROM rota_event_resources r JOIN rota_events e ON e.id = r.event_id
+      WHERE r.vehicle_id IS NOT NULL AND e.status <> 'CANCELLED' AND r.start_at < ${realEnd} AND r.end_at > ${start} AND r.id <> ${exRes}
+    `;
+    const out: Record<string, any> = {};
+    for (const r of rows as any[]) if (!out[r.vehicle_id]) out[r.vehicle_id] = { ref: r.ref, label: r.label, startAt: r.start_at, endAt: r.end_at };
+    return json(out);
+  }
+
   // ---- Frontline shifts ----
   if (path === "/api/rota/shifts" && method === "GET") {
     return json(await loadShifts({ from: cleanDate(url.searchParams.get("from")), to: cleanDate(url.searchParams.get("to")) }));
@@ -6922,13 +6997,27 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const err = await checkRotaPeople(crew, s, e, {}, status);
       if (err) return json({ error: offsets.length > 1 ? `${err} (on ${new Date(s).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short" })})` : err }, 400);
     }
+    // Locked vehicle: needs a reason and comment (applies to every copy when repeating).
+    const override = cleanVehicleOverride(b.vehicleOverride);
+    const lockedOn = new Set<number>();
+    if (vehicleId && status !== "CANCELLED") {
+      for (const d of offsets) {
+        const s = new Date(t.start!.getTime() + d * 86400000), e = new Date(t.end!.getTime() + d * 86400000);
+        const clash = await rotaVehicleClash(vehicleId, s, e);
+        if (clash && !override) return vehicleLockedReply(clash);
+        if (clash) lockedOn.add(d);
+      }
+    }
     const created: number[] = [];
     for (const d of offsets) {
       const s = new Date(t.start!.getTime() + d * 86400000), e = new Date(t.end!.getTime() + d * 86400000);
       const day = new Date(new Date(`${date}T12:00:00Z`).getTime() + d * 86400000).toISOString().slice(0, 10);
       const [row] = await sql`
-        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, place1_grades, place2_grades, created_by, updated_by)
-        VALUES (${day}, ${s}, ${e}, ${vehicleId}, ${cleanText(b.callSign, 40)}, ${type}, ${status}, ${cleanText(b.area, 80)}, ${cleanText(b.notes, 1000)}, ${placeGrades(b, 0)}, ${placeGrades(b, 1)}, ${auth.sub}, ${auth.sub})
+        INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, place1_grades, place2_grades,
+          vehicle_override_reason, vehicle_override_comment, vehicle_override_by, vehicle_override_at, created_by, updated_by)
+        VALUES (${day}, ${s}, ${e}, ${vehicleId}, ${cleanText(b.callSign, 40)}, ${type}, ${status}, ${cleanText(b.area, 80)}, ${cleanText(b.notes, 1000)}, ${placeGrades(b, 0)}, ${placeGrades(b, 1)},
+          ${lockedOn.has(d) ? override!.reason : null}, ${lockedOn.has(d) ? override!.comment : null}, ${lockedOn.has(d) ? auth.sub : null}, ${lockedOn.has(d) ? new Date() : null},
+          ${auth.sub}, ${auth.sub})
         RETURNING id
       `;
       await sql`UPDATE rota_shifts SET ref = ${"FL-" + String(row.id).padStart(4, "0")} WHERE id = ${row.id}`;
@@ -6946,7 +7035,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     if (shiftDays === 0) return json({ error: "Those are the same week." }, 400);
     const endFrom = new Date(new Date(`${from}T12:00:00Z`).getTime() + 6 * dayMs).toISOString().slice(0, 10);
     const src = (await loadShifts({ from, to: endFrom })).filter((s) => s.status !== "CANCELLED");
-    let copied = 0, cleared = 0;
+    let copied = 0, cleared = 0, vehiclesCleared = 0;
     for (const s of src) {
       const start = new Date(new Date(s.startAt).getTime() + shiftDays * dayMs);
       const end = new Date(new Date(s.endAt).getTime() + shiftDays * dayMs);
@@ -6955,16 +7044,19 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const busy = await rotaBusy(start, end);
       const crew = s.crew.map((c) => (c.person && !busy.has(c.person) ? c.person : null));
       cleared += s.crew.filter((c, i) => c.person && !crew[i]).length;
+      // A vehicle that is locked in the new week is left off the copy (the manager picks one, or overrides).
+      const vClash = s.vehicleId ? await rotaVehicleClash(s.vehicleId, start, end) : null;
+      if (vClash) vehiclesCleared++;
       const [row] = await sql`
         INSERT INTO rota_shifts (shift_date, start_at, end_at, vehicle_id, call_sign, shift_type, status, area, notes, place1_grades, place2_grades, created_by, updated_by)
-        SELECT ${day}, ${start}, ${end}, vehicle_id, call_sign, shift_type, 'DRAFT', area, notes, place1_grades, place2_grades, ${auth.sub}, ${auth.sub}
+        SELECT ${day}, ${start}, ${end}, ${vClash ? null : s.vehicleId}, call_sign, shift_type, 'DRAFT', area, notes, place1_grades, place2_grades, ${auth.sub}, ${auth.sub}
         FROM rota_shifts WHERE id = ${s.id} RETURNING id
       `;
       await sql`UPDATE rota_shifts SET ref = ${"FL-" + String(row.id).padStart(4, "0")} WHERE id = ${row.id}`;
       await saveShiftCrew(row.id, crew);
       copied++;
     }
-    return json({ copied, cleared });
+    return json({ copied, cleared, vehiclesCleared });
   }
   const shiftMatch = path.match(/^\/api\/rota\/shifts\/(\d+)$/);
   if (shiftMatch && method === "PUT") {
@@ -6979,6 +7071,27 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const err = await checkRotaPeople(crew, t.start!, t.end!, { excludeShiftId: id }, status);
     if (err) return json({ error: err }, 400);
     const vehicleId = b.vehicleId === undefined ? cur.vehicleId : Number(b.vehicleId) || null;
+    // Locked vehicle check. An override already on this shift for the same vehicle is kept unless a new one is given.
+    let ov: { reason: string; comment: string; by: number | null; at: Date | null } | null = null;
+    // Only checked when the vehicle, times or a cancelled status change, so editing crew or notes never asks again.
+    const vehicleChanged = vehicleId !== cur.vehicleId || t.start!.getTime() !== new Date(cur.startAt).getTime()
+      || t.end!.getTime() !== new Date(cur.endAt).getTime() || (cur.status === "CANCELLED" && status !== "CANCELLED");
+    const keepOverride = async () => {
+      const [o] = await sql`SELECT vehicle_override_reason, vehicle_override_comment, vehicle_override_by, vehicle_override_at FROM rota_shifts WHERE id = ${id}`;
+      return o.vehicle_override_reason ? { reason: o.vehicle_override_reason, comment: o.vehicle_override_comment, by: o.vehicle_override_by, at: o.vehicle_override_at } : null;
+    };
+    if (vehicleId && status !== "CANCELLED" && !vehicleChanged) {
+      const given = cleanVehicleOverride(b.vehicleOverride);
+      ov = given && cur.vehicleOverride ? { ...given, by: auth.sub, at: new Date() } : await keepOverride();
+    } else if (vehicleId && status !== "CANCELLED") {
+      const clash = await rotaVehicleClash(vehicleId, t.start!, t.end!, { excludeShiftId: id });
+      if (clash) {
+        const given = cleanVehicleOverride(b.vehicleOverride);
+        if (given) ov = { ...given, by: auth.sub, at: new Date() };
+        else if (cur.vehicleOverride && cur.vehicleId === vehicleId) ov = await keepOverride();
+        else return vehicleLockedReply(clash);
+      }
+    }
     await sql`
       UPDATE rota_shifts SET shift_date = ${cleanDate(b.date) || cur.date}, start_at = ${t.start}, end_at = ${t.end},
         vehicle_id = ${vehicleId}, call_sign = ${b.callSign === undefined ? null : cleanText(b.callSign, 40)},
@@ -6986,6 +7099,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
         area = ${b.area === undefined ? cur.area : cleanText(b.area, 80)}, notes = ${b.notes === undefined ? cur.notes : cleanText(b.notes, 1000)},
         place1_grades = ${Array.isArray(b.placeGrades) ? placeGrades(b, 0) : (cur.crew[0].gradesNeeded.join(",") || null)},
         place2_grades = ${Array.isArray(b.placeGrades) ? placeGrades(b, 1) : (cur.crew[1].gradesNeeded.join(",") || null)},
+        vehicle_override_reason = ${ov?.reason ?? null}, vehicle_override_comment = ${ov?.comment ?? null},
+        vehicle_override_by = ${ov?.by ?? null}, vehicle_override_at = ${ov?.at ?? null},
         updated_by = ${auth.sub}, updated_at = now()
       WHERE id = ${id}
     `;

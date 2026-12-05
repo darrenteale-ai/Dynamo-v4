@@ -840,6 +840,7 @@ const api = {
   restoreCrew: (id) => request(`/crew/${id}/restore`, { method: 'POST' }),
   rotaPeople: () => request('/rota/people'),
   rotaAvailability: (params) => request('/rota/availability', { params }),
+  rotaVehicleAvailability: (params) => request('/rota/vehicle-availability', { params }),
   listRotaShifts: (params) => request('/rota/shifts', { params }),
   createRotaShift: (data) => request('/rota/shifts', { method: 'POST', body: data }),
   updateRotaShift: (id, data) => request(`/rota/shifts/${id}`, { method: 'PUT', body: data }),
@@ -11319,6 +11320,9 @@ const rotaCss = `
 .rota-chip{border:1px solid #cbd5e1;background:#fff;border-radius:999px;padding:5px 10px;font-size:13px;cursor:pointer;color:#0f172a}
 .rota-chip.small{padding:2px 8px;font-size:11.5px}
 .rota-chip.on{background:#1d4ed8;border-color:#1d4ed8;color:#fff}
+.rota-shift .lock{margin-right:3px;font-size:11px}
+.rota-lockbox{background:#fffbeb;border:1px solid #f59e0b;border-radius:8px;padding:10px 12px;font-size:13.5px;color:#78350f}
+.rota-lockbox.done{background:#f8fafc;border-color:#cbd5e1;color:#334155}
 .rota-add{color:#94a3b8;font-size:11px;visibility:hidden}
 .rota-grid td.cell:hover .rota-add{visibility:visible}
 .rota-shift{border:1px solid #cbd5e1;border-left:4px solid #2563eb;border-radius:6px;padding:4px 6px;background:#fff;margin-bottom:4px;cursor:pointer}
@@ -11373,6 +11377,21 @@ function useBusy(startIso, endIso, exclude) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return busy;
+}
+
+// Vehicles already on an overlapping shift or event (locked) for these times.
+const VEHICLE_OVERRIDE_REASONS = { VEHICLE_SWAP: 'Vehicle swap / breakdown', BACK_TO_BACK: 'Back-to-back shifts', ROTA_CORRECTION: 'Rota correction', OTHER: 'Other' };
+function useVehicleLocks(startIso, endIso, exclude) {
+  const [locks, setLocks] = useState({});
+  const key = `${startIso}|${endIso}|${exclude.excludeShift || ''}`;
+  useEffect(() => {
+    if (!startIso || !endIso) { setLocks({}); return; }
+    let live = true;
+    api.rotaVehicleAvailability({ startAt: startIso, endAt: endIso, ...exclude }).then((b) => { if (live) setLocks(b || {}); }).catch(() => {});
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key]);
+  return locks;
 }
 
 // ---- Crew list (Staff page) ----
@@ -11511,7 +11530,7 @@ function FrontlineRota() {
     if (!confirm(`Copy every shift from the week of ${weekLabel(addDays(mon, -7))} into this week? The copies are saved as Draft. Anyone already busy this week is left off (their place shows unfilled).`)) return;
     try {
       const r = await api.copyRotaWeek({ fromWeek: localDateStr(addDays(mon, -7)), toWeek: from });
-      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}.`);
+      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}${r.vehiclesCleared ? `; ${r.vehiclesCleared} shift${r.vehiclesCleared === 1 ? '' : 's'} left without a vehicle because it's already in use then` : ''}.`);
       load();
     } catch (err) { alert(err.message); }
   }
@@ -11596,7 +11615,7 @@ function ShiftCard({ s, onClick }) {
   const cls = 'rota-shift' + (s.status === 'DRAFT' ? ' draft' : '') + (s.status === 'CANCELLED' ? ' cancelled' : '');
   return (
     <div className={cls} style={{ borderLeftColor: ROTA_TYPE_COLOURS[s.type] || ROTA_TYPE_COLOURS.CORE }} onClick={onClick} title={s.ref}>
-      <div className="cs"><span>{s.callSign || s.vehicleReg || 'No call sign'}{s.vehicleType && <em className="vt">{s.vehicleType}</em>}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
+      <div className="cs"><span>{s.vehicleOverride && <span className="lock" title={`Locked vehicle allocated: ${s.vehicleOverride.reasonLabel} — ${s.vehicleOverride.comment}`}>🔒</span>}{s.callSign || s.vehicleReg || 'No call sign'}{s.vehicleType && <em className="vt">{s.vehicleType}</em>}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
       <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span><span style={{ fontWeight: 600, color: ROTA_TYPE_TEXT[s.type] || ROTA_TYPE_TEXT.CORE }}>{ROTA_TYPES[s.type] || 'Core'}{s.status === 'DRAFT' ? ' · draft' : ''}</span></div>
       {s.crew.map((c) => c.person ? (
         <div className="c" key={c.position}><span>{shortName(c.name)}</span>{c.grade && <span className="rota-g">{c.grade}</span>}</div>
@@ -11633,7 +11652,9 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
     grades1: shift?.crew[0]?.gradesNeeded || [], grades2: shift?.crew[1]?.gradesNeeded || [],
     notes: shift?.notes || '', crew1: shift?.crew[0]?.person || null, crew2: shift?.crew[1]?.person || null,
     repeat: 'NONE', repeatWeeks: 4,
+    ovReason: shift?.vehicleOverride?.reason || '', ovComment: shift?.vehicleOverride?.comment || '',
   });
+  const [serverLock, setServerLock] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -11642,15 +11663,26 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
   const overnight = startIso && endIso && new Date(endIso) <= new Date(startIso);
   if (overnight) endIso = new Date(new Date(endIso).getTime() + 86400000).toISOString();
   const busyMap = useBusy(startIso, endIso, { excludeShift: shift?.id });
+  const locks = useVehicleLocks(startIso, endIso, { excludeShift: shift?.id });
+  // Same vehicle and times as when the shift was saved: no new lock check (any earlier override is kept).
+  const unchangedVehicle = shift && String(shift.vehicleId || '') === String(f.vehicleId || '') && shift.status !== 'CANCELLED'
+    && startIso && endIso && new Date(startIso).getTime() === new Date(shift.startAt).getTime() && new Date(endIso).getTime() === new Date(shift.endAt).getTime();
+  const lock = f.vehicleId && f.status !== 'CANCELLED' && !unchangedVehicle ? (locks[f.vehicleId] || (serverLock && String(serverLock.vehicleId) === String(f.vehicleId) ? serverLock : null)) : null;
+  const lockText = (l) => `${l.label} (${new Date(l.startAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${hhmm(l.startAt)}–${hhmm(l.endAt)})`;
   async function save(e) {
     e.preventDefault();
     setBusy(true); setError('');
     const data = { date: f.date, startAt: startIso, endAt: endIso, vehicleId: f.vehicleId ? Number(f.vehicleId) : null, type: f.type, area: f.area,
-      status: f.status, notes: f.notes, crew: [f.crew1, f.crew2], placeGrades: [f.grades1, f.grades2] };
+      status: f.status, notes: f.notes, crew: [f.crew1, f.crew2], placeGrades: [f.grades1, f.grades2],
+      vehicleOverride: lock ? { reason: f.ovReason, comment: f.ovComment } : null };
+    if (lock && (!f.ovReason || f.ovComment.trim().length < 3)) { setBusy(false); setError('This vehicle is locked. Choose a reason and add a comment to use it anyway.'); return; }
     try {
       if (shift) { await api.updateRotaShift(shift.id, data); onSaved(1); }
       else { const r = await api.createRotaShift({ ...data, repeat: f.repeat, repeatWeeks: f.repeatWeeks }); onSaved(r.created); }
-    } catch (err) { setError(err.message); } finally { setBusy(false); }
+    } catch (err) {
+      if (err.data?.vehicleLocked) setServerLock({ ...err.data.clash, vehicleId: f.vehicleId });
+      setError(err.message);
+    } finally { setBusy(false); }
   }
   async function remove() {
     if (!confirm(`Delete shift ${shift.ref}? This can't be undone. (To keep a record, set the status to Cancelled instead.)`)) return;
@@ -11667,8 +11699,27 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
           <div className="form-field"><label>Call sign / vehicle</label>
             <select value={f.vehicleId} onChange={set('vehicleId')}>
               <option value="">No vehicle</option>
-              {vehicles.filter((v) => v.active || String(v.id) === String(f.vehicleId)).map((v) => <option key={v.id} value={v.id}>{vehicleLabel(v)}</option>)}
-            </select><small className="muted">From the Fleet vehicle list</small></div>
+              {vehicles.filter((v) => v.active || String(v.id) === String(f.vehicleId)).map((v) => {
+                const l = locks[v.id] && !(unchangedVehicle && String(v.id) === String(shift?.vehicleId)) ? locks[v.id] : null;
+                return <option key={v.id} value={v.id}>{l ? `🔒 ${vehicleLabel(v)} — in use: ${l.label} ${hhmm(l.startAt)}–${hhmm(l.endAt)}` : vehicleLabel(v)}</option>;
+              })}
+            </select><small className="muted">From the Fleet vehicle list. 🔒 = already on another shift at this time</small></div>
+          {lock && (
+            <div className="rota-lockbox" style={{ gridColumn: '1 / -1' }}>
+              <strong>🔒 This vehicle is locked.</strong> It's already on {lockText(lock)}. To allocate it anyway, choose a reason and add a comment. This is recorded on the shift.
+              <div className="form-grid" style={{ marginTop: 8 }}>
+                <div className="form-field"><label>Reason</label><select value={f.ovReason} onChange={set('ovReason')} required>
+                  <option value="">Choose a reason…</option>{Object.entries(VEHICLE_OVERRIDE_REASONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+                <div className="form-field"><label>Comment</label><textarea rows={2} value={f.ovComment} onChange={set('ovComment')} required placeholder="e.g. MES02 off the road with a flat tyre" /></div>
+              </div>
+            </div>
+          )}
+          {!lock && unchangedVehicle && shift?.vehicleOverride && (
+            <div className="rota-lockbox done" style={{ gridColumn: '1 / -1' }}>
+              🔒 Locked vehicle allocated: <strong>{shift.vehicleOverride.reasonLabel}</strong> — {shift.vehicleOverride.comment}
+              <div className="muted" style={{ fontSize: 12 }}>By {shift.vehicleOverride.by || 'a manager'} on {new Date(shift.vehicleOverride.at).toLocaleString('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</div>
+            </div>
+          )}
           <div className="form-field"><label>Start</label><input type="time" value={f.start} onChange={set('start')} required /></div>
           <div className="form-field"><label>Finish</label><input type="time" value={f.end} onChange={set('end')} required />
             <small className="muted">{overnight ? 'Finishes the next day' : 'Earlier than the start = finishes next day'}</small></div>
