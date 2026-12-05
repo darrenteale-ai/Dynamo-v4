@@ -7004,7 +7004,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const crew: (string | null)[] = Array.isArray(b.crew) ? [b.crew[0] || null, b.crew[1] || null] : [null, null];
     // Repeat: "NONE", "DAILY", "WEEKDAYS" or "WEEKLY", for a number of weeks (max 12).
     const repeat = ["DAILY", "WEEKDAYS", "WEEKLY"].includes(b.repeat) ? b.repeat : "NONE";
-    const weeks = Math.min(12, Math.max(1, Number(b.repeatWeeks) || 1));
+    const weeks = Math.min(26, Math.max(1, Number(b.repeatWeeks) || 1)); // up to 6 months (5 Dec 2026)
     const offsets: number[] = [0];
     if (repeat !== "NONE") {
       const base = new Date(`${date}T12:00:00Z`);
