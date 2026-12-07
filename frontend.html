@@ -5355,6 +5355,73 @@ function CandidateCheckModal({ candidate, check, onClose, onSaved }) {
 }
 
 // Dashboard card for Compliance and Recruitment (only shown to those sections).
+// Fleet summary on the main Dashboard (7 Dec 2026): the Fleet Management cards plus what needs attention.
+function FleetDashPanel() {
+  const { user } = useAuth();
+  const navigate = useNavigate();
+  const [d, setD] = useState(null);
+  useEffect(() => {
+    if (!canUse(user, 'fleet')) return;
+    Promise.all([api.getFleetSummary(), api.listVehicles(false), api.listDefects('OPEN')])
+      .then(([summary, vehicles, defects]) => setD({ summary, vehicles: vehicles.filter((v) => v.active), defects }))
+      .catch(() => {});
+    // eslint-disable-next-line
+  }, []);
+  if (!d) return null;
+  const { summary, vehicles, defects } = d;
+  const label = (v) => v.callSign ? `${v.callSign} (${v.reg})` : v.reg;
+  const items = [];
+  vehicles.filter((v) => v.status === 'OFF_ROAD' || v.status === 'MAINTENANCE').forEach((v) =>
+    items.push({ k: 'st' + v.id, rank: 1, text: `${label(v)}: ${v.status === 'OFF_ROAD' ? 'off road' : 'in maintenance'}`, badge: <span className="badge badge-red">{v.status === 'OFF_ROAD' ? 'Off road' : 'Maintenance'}</span> }));
+  defects.filter((x) => x.unsafe).forEach((x) =>
+    items.push({ k: 'df' + x.id, rank: 0, text: `${x.callSign ? x.callSign + ' (' + x.vehicleReg + ')' : x.vehicleReg}: ${x.item || 'Defect'} reported not safe`, badge: <span className="badge badge-red">Not safe</span> }));
+  const dates = [['motDue', 'motStatus', 'MOT'], ['serviceDue', 'serviceStatus', 'Service'], ['insuranceDue', 'insuranceStatus', 'Insurance'], ['taxDue', 'taxStatus', 'Tax']];
+  vehicles.forEach((v) => dates.forEach(([dk, sk, name]) => {
+    const st = v[sk];
+    if (st === 'OVERDUE' || st === 'DUE_SOON') items.push({ k: v.id + dk, rank: st === 'OVERDUE' ? 2 : 3, text: `${label(v)}: ${name} ${st === 'OVERDUE' ? 'overdue' : 'due'} ${fmtDate(v[dk])}`, badge: <span className={'badge ' + (st === 'OVERDUE' ? 'badge-red' : 'badge-amber')}>{st === 'OVERDUE' ? 'Overdue' : 'Due soon'}</span> });
+  }));
+  items.sort((a, b) => a.rank - b.rank);
+  const go = () => navigate('/fleet');
+  return (
+    <div className="card" style={{ margin: '16px 0', padding: '14px 16px' }}>
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10, gap: 8, flexWrap: 'wrap' }}>
+        <strong style={{ fontSize: 16 }}>🚑 Fleet</strong>
+        <button className="btn btn-ghost btn-sm" onClick={go}>Open Fleet Management</button>
+      </div>
+      <div className="kpi-grid kpi-grid-5" style={{ marginBottom: 12 }}>
+        <div className={'kpi-card ' + (summary.oosOpen ? 'kpi-card-amber' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={go}>
+          <div className="kpi-value">{summary.oosOpen}</div><div className="kpi-label">Out of service now</div>
+          <div className="kpi-sub">{fmtMins(summary.oosMinutes30)} in the last 30 days</div>
+        </div>
+        <div className={'kpi-card ' + (summary.offRoad ? 'kpi-card-amber' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={go}>
+          <div className="kpi-value">{summary.available}/{summary.vehicles}</div><div className="kpi-label">Vehicles available</div>
+          <div className="kpi-sub">{summary.offRoad} off road or in maintenance</div>
+        </div>
+        <div className={'kpi-card ' + (summary.openDefects ? 'kpi-card-red' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={go}>
+          <div className="kpi-value">{summary.openDefects}</div><div className="kpi-label">Open defects</div>
+          <div className="kpi-sub">{summary.unsafeDefects ? <strong style={{ color: 'var(--red)' }}>{summary.unsafeDefects} reported not safe</strong> : 'None reported not safe'}</div>
+        </div>
+        <div className={'kpi-card ' + (summary.notCheckedToday ? 'kpi-card-amber' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={go}>
+          <div className="kpi-value">{summary.checksToday}</div><div className="kpi-label">Daily checks today</div>
+          <div className="kpi-sub">{summary.notCheckedToday} available vehicle{summary.notCheckedToday === 1 ? '' : 's'} not yet checked</div>
+        </div>
+        <div className={'kpi-card ' + (summary.overdueItems ? 'kpi-card-red' : summary.dueSoonItems ? 'kpi-card-amber' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={go}>
+          <div className="kpi-value">{summary.overdueItems}</div><div className="kpi-label">Overdue MOT / service / insurance / tax</div>
+          <div className="kpi-sub">{summary.dueSoonItems} due in the next 30 days</div>
+        </div>
+      </div>
+      <div style={{ fontWeight: 600, fontSize: 14, marginBottom: 4 }}>Needs attention</div>
+      {items.slice(0, 8).map((it) => (
+        <div key={it.k} style={{ display: 'flex', justifyContent: 'space-between', gap: 8, padding: '4px 0', borderTop: '1px solid var(--border)', fontSize: 14, cursor: 'pointer' }} onClick={go}>
+          <span>{it.text}</span>{it.badge}
+        </div>
+      ))}
+      {items.length > 8 && <div className="muted" style={{ fontSize: 13, paddingTop: 4 }}>and {items.length - 8} more in Fleet Management</div>}
+      {!items.length && <div className="muted" style={{ fontSize: 13 }}>Nothing off road, reported not safe, overdue or due in the next 30 days.</div>}
+    </div>
+  );
+}
+
 function PeoplePanel() {
   const { user } = useAuth();
   const navigate = useNavigate();
@@ -7493,6 +7560,7 @@ function Dashboard() {
         </div>
         <div style={{ maxWidth: 620 }}><PolicyReviewPanel /></div>
         <div style={{ maxWidth: 900 }}><PeoplePanel /></div>
+        <FleetDashPanel />
       </div>
     );
   }
@@ -7571,6 +7639,7 @@ function Dashboard() {
       {user?.role === 'ADMIN' && <AdminHealthStrip />}
       <PolicyReviewPanel />
       <PeoplePanel />
+      <FleetDashPanel />
 
       <div className="kpi-grid">
         <div className="kpi-card">
