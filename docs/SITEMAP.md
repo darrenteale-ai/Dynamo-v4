@@ -77,7 +77,7 @@ flowchart TD
 
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
-| — | Dashboard | `/dashboard` (home) | Managers, admins | Summary of all modules |
+| — | Dashboard | `/dashboard` (home) | Managers, admins | Summary of all modules; Fleet panel (cards + needs attention) for those with Fleet |
 | SAFETY & COMPLIANCE | Incident Reporting | `/incidents` | Managers, admins (merge: Safety managers; undo merge: admins) | incidents, incident_attachments, incident_audit_log, incident_deadline_alerts, incident_merges |
 | | Corrective Actions | `/actions` | Managers, admins | corrective_actions |
 | | Safety Alerts | `/safety-alerts` | Managers, admins | safety_alerts, safety_alert_acks |
@@ -130,7 +130,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v6.2; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v6.3; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -273,3 +273,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 5 Dec 2026 | Frontline Rota shift window: when grades are ticked for a crew place, its crew list shows those grades first (group named after the grades) and everyone else under **Other grades**, still selectable; an orange note appears if someone outside the picked grades is chosen (`PersonSelect` `grades` prop, `OtherGradeNote`). Screen only; server unchanged (any grade allowed). Previewed on branch `grade-order-preview`. Guide v6.0. No new personal data. | Claude for Darren |
 | 5 Dec 2026 | Frontline Rota crew lists: when grades are ticked for a place, other grades are **hidden** until *＋ Show other grades (n)* is chosen in the drop-down (*− Hide other grades* puts it back; someone already booked always shows). Screen only. Previewed on branch `hide-other-grades-preview`. Guide v6.1. No new personal data. | Claude for Darren |
 | 5 Dec 2026 | **Rota compliance check** (Darren: missing or expired, no override, Frontline and Events). `crewComplianceGaps` (uses `complianceStatus`: required & missing, or expired; Not applicable ignored; due soon allowed) and `checkCrewCompliance` (only newly added crew) on shift create (incl. repeats), shift update and event resource save; Copy last week leaves non-compliant crew unfilled (`complianceCleared`). `/api/rota/people` returns `complianceGaps` per crew member; crew drop-downs grey them out with the reason. Already-booked people stay. Previewed on branch `compliance-block-preview`. Guide v6.2. | Claude for Darren |
+| 7 Dec 2026 | **Fleet panel on the main Dashboard** (`FleetDashPanel`): the five Fleet Management cards (from `/api/fleet/summary`) plus a Needs attention list (not-safe defects, off road / maintenance, MOT/service/insurance/tax overdue or due in 30 days; up to 8 lines), links to `/fleet`. Shown only with the Fleet section. Screen only, no new data. Previewed on branch `dash-fleet-preview`. Guide v6.3. | Claude for Darren |
