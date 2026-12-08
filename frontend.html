@@ -4650,13 +4650,21 @@ function SystemHealth() {
   const navigate = useNavigate();
   async function load() { setLoading(true); setError(''); try { setH(await api.systemHealth()); } catch (e) { setError(e.message); } finally { setLoading(false); } }
   useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); }, []);
-  const links = { backups: '/backups', security: '/audit', settings: null };
+  const links = { backups: '/backups', settings: null };
+  // The Security card opens the sign-in monitor on this page (it used to go to the Audit Log).
+  const goMonitor = () => { const el = document.getElementById('signin-monitor'); if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' }); };
+  async function clearFromCard(e) {
+    e.stopPropagation();
+    if (!window.confirm('Clear down failed sign-ins? The Security card will only count failures from now on. Nothing is deleted: every attempt stays in the Audit Log.')) return;
+    try { await api.clearSecurity(); await load(); window.dispatchEvent(new Event('dynamo-signins-cleared')); } catch (err) { alert(err.message || 'Failed'); }
+  }
   return (
     <div className="page">
       <div className="page-header" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
         <h2 style={{ margin: 0 }}>System Health</h2>
         <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
           {h && <TrafficLight light={h.overall} big />}
+          <button type="button" className="btn btn-ghost" onClick={goMonitor}>Sign-in monitor ↓</button>
           <button type="button" className="btn btn-ghost" onClick={load} disabled={loading}>{loading ? 'Checking…' : 'Check now'}</button>
         </div>
       </div>
@@ -4664,12 +4672,19 @@ function SystemHealth() {
       {error && <div className="error-banner">{error}</div>}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(300px, 1fr))', gap: 14 }}>
         {(h?.checks || []).map((c) => (
-          <div key={c.key} className="card" style={{ borderLeft: `6px solid ${(LIGHT[c.light] || LIGHT.grey).dot}`, cursor: links[c.key] ? 'pointer' : 'default' }} onClick={() => links[c.key] && navigate(links[c.key])}>
+          <div key={c.key} className="card" style={{ borderLeft: `6px solid ${(LIGHT[c.light] || LIGHT.grey).dot}`, cursor: (links[c.key] || c.key === 'security') ? 'pointer' : 'default' }} onClick={() => c.key === 'security' ? goMonitor() : links[c.key] && navigate(links[c.key])}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
               <strong>{c.title}</strong><TrafficLight light={c.light} />
             </div>
             <div style={{ marginTop: 8 }}>{c.summary}</div>
             {c.detail?.length ? <ul className="muted" style={{ fontSize: 13, margin: '8px 0 0', paddingLeft: 18 }}>{c.detail.map((d, i) => <li key={i}>{d}</li>)}</ul> : null}
+            {c.key === 'security' && (
+              <div style={{ display: 'flex', gap: 8, marginTop: 10, flexWrap: 'wrap' }}>
+                <button type="button" className="btn btn-primary btn-sm" onClick={clearFromCard}>Clear failed sign-ins</button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); goMonitor(); }}>See by person</button>
+                <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => { e.stopPropagation(); navigate('/audit'); }}>Audit Log</button>
+              </div>
+            )}
           </div>
         ))}
       </div>
@@ -4690,6 +4705,7 @@ function SigninMonitor({ onChanged }) {
   const emailOn = useEmailEnabled();
   function load() { api.signinMonitor(period).then(setD).catch((e) => setError(e.message || 'Could not load sign-ins')); }
   useEffect(() => { load(); const t = setInterval(load, 60000); return () => clearInterval(t); /* eslint-disable-next-line */ }, [period]);
+  useEffect(() => { const f = () => { setPeriod('cleared'); load(); }; window.addEventListener('dynamo-signins-cleared', f); return () => window.removeEventListener('dynamo-signins-cleared', f); /* eslint-disable-next-line */ }, [period]);
   async function clearDown() {
     if (!window.confirm('Clear down failed sign-ins? The Security card will only count failures from now on. Nothing is deleted: every attempt stays in the Audit Log.')) return;
     setBusy(true); setError('');
@@ -4702,7 +4718,7 @@ function SigninMonitor({ onChanged }) {
   }
   const rowStyle = { red: { background: '#fef2f2' }, amber: { background: '#fffbeb' }, green: {} };
   return (
-    <div className="card" style={{ marginTop: 18, padding: 16 }}>
+    <div id="signin-monitor" className="card" style={{ marginTop: 18, padding: 16, scrollMarginTop: 80 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
         <div><strong>Sign-in monitor</strong><div className="muted" style={{ fontSize: 13 }}>Failed sign-ins by person{d?.clearedAt ? ` · last cleared ${new Date(d.clearedAt).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}${d.clearedBy ? ` by ${d.clearedBy}` : ''}` : ''}</div></div>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
