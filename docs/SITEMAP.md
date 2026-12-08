@@ -56,14 +56,15 @@ flowchart TD
   S12 --> S12a[Frontline Rota] & S12b[Events Rota]
   D --> S5[Fleet]
   D --> S14[Equipment] --> S14a[Equipment Defects]
-  D --> S6[Resources]
+  D --> S6[Staff]
   D --> S7[Account]
   S1 --> S1a[Incident Reporting] & S1b[Corrective Actions] & S1c[Safety Alerts]
   S2 --> S2a[Daily Meeting] & S2b[Weekly Meeting]
   S3 --> S3a[Medication Dashboard] & S3b[Drug Bag Sign In/Out] & S3c[Medication Store] & S3d[Controlled Medication]
   S4 --> S4a[Datix Dashboard] & S4b[Datix Documents]
   S5 --> S5a[Fleet Management]
-  S6 --> S6a[Staff] & S6b[Case Notes]
+  S6 --> S6a[Staff]
+  S1 --> S1d[Case Notes]
   D --> S9[Policy Centre] & S10[Compliance Centre] & S11[Recruitment Centre]
   S7 --> S7a[Settings] --> G[/guide/]
   D --> S8[Admin, admins only]
@@ -82,6 +83,7 @@ flowchart TD
 | INCIDENT REPORTING (was Safety & Compliance) | Incident Reports | `/incidents` | Managers, admins (merge: Safety managers; undo merge: admins) | incidents, incident_attachments, incident_audit_log, incident_deadline_alerts, incident_merges |
 | | Corrective Actions | `/actions` | Managers, admins | corrective_actions |
 | | Safety Alerts | `/safety-alerts` | Managers, admins | safety_alerts, safety_alert_acks |
+| | Case Notes (moved here 8 Dec 2026) | `/case-notes` | Managers, admins (section `safety`) | case_notes, case_note_entries |
 | MANAGERS' MEETINGS | Daily Meeting | `/meetings/daily` (+ `/meetings/daily/:id`) | Managers, admins | meetings, meeting_actions |
 | | Weekly Meeting | `/meetings/weekly` (+ `/meetings/weekly/:id`) | Managers, admins | meetings, meeting_actions |
 | MEDICATION | Medication Dashboard | `/medication-dashboard` | Managers, admins | all medication tables |
@@ -97,8 +99,7 @@ flowchart TD
 | | Medical Gases (tabs: Cylinders, Sign out / sign in log) | `/ipc/gases` | Same | gas_cylinders, gas_movements |
 | FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects, vehicle_oos |
 | EQUIPMENT | Equipment Defects | `/equipment` | Managers, admins (section `equipment`; delete: admins only) | equipment_defects (refs ED-xxxx); photos in bucket `equipment-defects/` |
-| RESOURCES | Staff (+ Removed staff, Crew, Removed crew tabs) | `/staff` | Managers, admins (only admins manage admin accounts); Crew tabs also with Rota | users, crew_members |
-| | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
+| STAFF (was Resources; switch key still `resources`) | Staff (+ Removed staff, Crew, Removed crew tabs) | `/staff` | Managers, admins (only admins manage admin accounts); Crew tabs also with Rota | users, crew_members |
 | COMPLIANCE CENTRE | Compliance Centre | `/compliance` (tabs: Matrix, Needs attention, Documents and training list (admins)) | Managers, admins; DBS details/files only for HR access (max 4). People = active Dynamo users **and** active crew-list members | compliance_types, compliance_records, compliance_exemptions, compliance_events (each row belongs to `user_id` or `crew_id`); files in bucket `compliance/` |
 | RECRUITMENT CENTRE | Recruitment Centre | `/recruitment` (tabs: Applicants, Vacancies, Application form) | Managers, admins; CVs and DBS checks only for HR access | vacancies, candidates, candidate_checks, candidate_events; files in bucket `recruitment/` |
 | POLICY CENTRE | Policy Centre | `/policies` | Managers, admins (approve / reject / archive / review date: admins only, never their own upload) | policies, policy_versions, policy_events, incident_policies; files in bucket `policies/` |
@@ -133,7 +134,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v6.7; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v6.8; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -158,7 +159,8 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/rota/*` (shifts, copy-week, events, resources, people, availability, vehicle-availability, summary) | Rota |
 | `/api/crew*` (incl. `POST /api/crew/import`, `?preview=1`) | Crew list (Staff → Crew; Resources or Rota) |
 | `/api/ipc/*` (summary, types, settings, audits, actions, gases, gas-movements, qr) | Infection Prevention and Control |
-| `/api/staff*`, `/api/case-notes` | Resources |
+| `/api/staff*` | Staff (switch `resources`) |
+| `/api/case-notes` | Incident Reporting (switch `safety`, since 8 Dec 2026) |
 | `/api/settings` | Settings |
 | `/api/staff/:id/link`, `/api/staff/reset-password` | Make one-time invite / reset links (Staff page, Settings) |
 | `/api/account-link` | Public: check and use a one-time link (set-password page) |
@@ -282,3 +284,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 8 Dec 2026 | **IPC audits: one generic QR code** (Darren). `/ipc/qr` now prints a single code for `/ipc-audit` (shared `renderReportQrPage`, A4 poster or 9 stickers, no sign-in); the old per-audit/station/vehicle sticker page (`IPC_QR_PAGE`) removed; `/api/ipc/qr` returns only the general code (plus the gases code). IPC Audits → QR code tab shows the one code. The form still reads `?audit=&station=&vehicle=`, so older stickers keep working. No new personal data. Previewed on branch `ipc-generic-qr-preview`. Guide v6.5. | Claude for Darren |
 | 8 Dec 2026 | **Sidebar: "Dashboard" renamed "Main Dashboard"** (Darren). Sidebar item, page heading and help pop-up label changed; route stays `/dashboard`. No new personal data. Previewed on branch `main-dashboard-label`. Guide v6.6. | Claude for Darren |
 | 8 Dec 2026 | **Renamed:** sidebar section "Safety & Compliance" → **Incident Reporting**; page "Incident Reporting" → **Incident Reports** (sidebar, heading, top bar, section switch label, new-incident email button, guide). Section key stays `safety`; addresses unchanged. Top bar on the Main Dashboard now says Main Dashboard. No new personal data. Previewed on branch `incident-labels`. Guide v6.7. | Claude for Darren |
+| 8 Dec 2026 | **Case Notes moved to Incident Reporting; Resources section replaced by Staff** (Darren: Case Notes follows the Incident Reporting switch; Staff gets its own section). `/api/case-notes` now needs section `safety` (was `resources`); `/case-notes` route guarded by `safety`. Sidebar: Case Notes under INCIDENT REPORTING, new STAFF section with Staff only. Switch key `resources` kept, labelled **Staff** (staff accounts, crew list, password resets). Managers with Resources but not Incident Reporting lose Case Notes. Previewed on branch `casenotes-move`. Guide v6.8. | Claude for Darren |

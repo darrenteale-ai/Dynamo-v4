@@ -2,6 +2,11 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 8 December 2026 (who can open case notes)
+
+- Case Notes moved into the Incident Reporting section. Access now follows the **Incident Reporting** section switch (was Resources, now labelled Staff). Managers with Incident Reporting but not Staff can now read case notes; managers with Staff but not Incident Reporting no longer can. Admins unchanged. Enforced on the server. No new personal data; exports, anonymise and retention for case notes unchanged.
+- Action: Darren to check which managers have Incident Reporting switched on, since case notes may hold patient details (data map row `case_notes`).
+
 ## Update — 8 December 2026 (equipment defects)
 
 - **Equipment defect QR form (crew, no login)** and an Equipment Defects page for managers with the new **Equipment** section. New personal data: the crew member's **name** on each report, plus where the equipment is (vehicle / call sign / station), the description and optional **photos** (EU bucket, `equipment-defects/`; the form says to photograph the equipment only, not people or patients; only image files accepted). Managers' names on updates come from their staff account. Urgent emails when something is not safe leave out crew names. Covered by: subject access export (`equipmentDefectsReported`), anonymise (name replaced), retention (names removed from resolved reports after the "Vehicle checks" period; the equipment record is kept), backups, privacy notice (new line, and equipment added to the defects retention line). Lawful basis as for vehicle defects (legitimate interests / health and safety of equipment). No new outside service.
