@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 8 December 2026 (privacy notice wording)
+
+- The privacy notice now names the controller as **Medical Emergency Solutions Limited** (the registered company name; was "Medical Emergency Solutions") and ends with a copyright line. No change to the data held.
+
 ## Update — 8 December 2026 (adding accounts)
 
 - Only admins can now add manager or admin accounts (previously managers could add managers). Enforced on the server. Tightens access control (Art. 32); no new personal data.
