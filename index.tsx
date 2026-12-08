@@ -3970,7 +3970,7 @@ function serializeStaff(row: any) {
 // =====================================================================
 
 const PRIVACY = {
-  controller: Bun.env.PRIVACY_CONTROLLER || "Medical Emergency Solutions",
+  controller: Bun.env.PRIVACY_CONTROLLER || "Medical Emergency Solutions Limited",
   contactEmail: Bun.env.PRIVACY_CONTACT_EMAIL || "",
   contactAddress: Bun.env.PRIVACY_CONTACT_ADDRESS || "",
   dpoName: Bun.env.PRIVACY_DPO_NAME || "",
