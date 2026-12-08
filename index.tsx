@@ -123,7 +123,7 @@ async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
     "safety_alerts", "safety_alert_acks", "app_settings", "case_notes", "case_note_entries", "gdpr_log",
-    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "assets", "asset_issues",
+    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "assets", "asset_issues",
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
@@ -282,7 +282,7 @@ async function runRestoreTest(key: string | null, auth: any) {
 const RESTORE_REPLACE = [
   "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
-  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
@@ -1398,6 +1398,8 @@ async function ensureSchema() {
 
   // ---- Infection Prevention and Control (3 Dec 2026) ----
   await ensureIpcSchema();
+  // ---- Equipment defects (8 Dec 2026) ----
+  await ensureEquipmentSchema();
 
   // ---- Medication: drug bags, sign-out / sign-in, history ----
   await sql`
@@ -2066,11 +2068,12 @@ function signToken(user: any, via?: string) {
 // Admins can use every section. Managers can only use the sidebar sections an
 // admin has switched on for them (Dashboard and Settings are always available).
 // Enforced here on the server for every request, not just by hiding menus.
-const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment", "rota", "ipc"] as const;
+const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment", "rota", "ipc", "equipment"] as const;
 const MENU_SECTION_LABELS: Record<string, string> = {
   safety: "Safety & Compliance", meetings: "Managers' Meetings", medication: "Medication",
   datix: "Datix", fleet: "Fleet", resources: "Resources", policies: "Policy Centre",
   compliance: "Compliance Centre", recruitment: "Recruitment Centre", rota: "Rota", ipc: "Infection Prevention and Control",
+  equipment: "Equipment",
 };
 function cleanMenuAccess(v: any): string[] {
   const arr = Array.isArray(v) ? v : [];
@@ -2090,6 +2093,7 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   if (path === "/api/fleet/vehicles" && method === "GET") return ["fleet", "medication", "rota", "ipc"];
   if (path.startsWith("/api/rota")) return ["rota"];
   if (path.startsWith("/api/ipc")) return ["ipc"];
+  if (path.startsWith("/api/equipment")) return ["equipment"];
   // Datix documents can be linked to an incident, so the Datix page reads the incident list.
   if ((path === "/api/incidents" || path === "/api/incidents/changes") && method === "GET") return ["safety", "datix"];
   if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
@@ -4031,6 +4035,7 @@ async function renderPrivacyPage() {
 <li><strong>If you submit an incident report:</strong> your name, optionally your email address (so we can send you a reference), the vehicle registration, call sign, crew names, CAD reference, the date, time and place of the incident, your description, and any photos you attach. Near-miss reports can be made anonymously.</li>
 <li><strong>People mentioned in a report</strong> (for example patients, members of the public or colleagues): names and details that the reporter or investigating manager records. Reports about clinical care, safeguarding, medication or injuries may include <strong>information about a person's health</strong>, which is special category data.</li>
 <li><strong>If you complete a vehicle daily check:</strong> your name, the vehicle, its mileage, the check results and any defects you describe.</li>
+<li><strong>If you report an equipment defect:</strong> your name, the equipment, its serial or asset number if you give it, where it is (vehicle, call sign or station), the fault you describe and any photos you attach. Please photograph the equipment only, not people or patients.</li>
 <li><strong>If you report a vehicle defect on shift:</strong> your name, the vehicle, call sign, mileage, where the vehicle is, the defect you describe and any photos you attach. Please photograph the fault only, not people or patients.</li>
 <li><strong>If you log a vehicle out of service:</strong> the names of the crew, the vehicle and call sign, where it is, the reason, and the times it went out of service and came back.</li>
 <li><strong>If you're on the rota (crew list):</strong> your name, grade, phone number, email address if given, base, which rotas you work on, and the frontline shifts and event places you're booked on. Crew don't sign in to Dynamo; managers keep this list to plan the rota.</li>
@@ -4066,7 +4071,7 @@ async function renderPrivacyPage() {
 <li>Staff accounts: until ${monthsLabel(r.inactiveStaffMonths, "a reasonable period")} after the account is closed, then anonymised.</li>
 <li>Crew list: until ${monthsLabel(r.inactiveStaffMonths, "a reasonable period")} after you're removed from the crew list, then your details are removed (the rota history is kept without your name).</li>
 <li>Vehicle daily checks: ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after the check, unless a defect from it is still open.</li>
-<li>Vehicle defects and out of service records: the record of the fault or the out of service time is kept as vehicle history, but the names of the crew are removed ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after it (once a defect is resolved).</li>
+<li>Vehicle and equipment defects and out of service records: the record of the fault or the out of service time is kept as vehicle history, but the names of the crew are removed ${monthsLabel(r.vdiMonths, "in line with our records retention schedule")} after it (once a defect is resolved).</li>
 <li>Controlled drugs register entries: at least 2 years from the last entry in that register section, as the Misuse of Drugs Regulations 2001 require. Register entries can't be changed or anonymised, because the register must stay complete; this is a legal obligation (UK GDPR Article 6(1)(c)).</li>
 <li>Drug bag, medical gas and medication stock records: ${monthsLabel(r.medMonths, "in line with our records retention schedule (at least 2 years)")} after the bag or cylinder is returned or the stock movement is made, after which names and notes are removed. Bag numbers, dates and quantities are kept for medicines accountability.</li>
 <li>Infection prevention and control audits: kept as infection control records in line with our records retention schedule. If you ask us to, your name is removed from the audits you carried out.</li>
@@ -4352,7 +4357,7 @@ $("rPreview").onclick = async () => {
       list("Vehicle checks", p.vdiChecks, (r) => esc(r.vehicleReg) + " — " + esc(new Date(r.createdAt).toLocaleDateString("en-GB"))) +
       list("Drug bag sign-outs (names removed)", p.drugBagMovements, (r) => esc(r.bagNumber) + " — " + esc(new Date(r.signedOutAt).toLocaleDateString("en-GB"))) +
       "<p>Drug bag history entries: " + p.drugBagEventCount + " · Stock movements: " + p.medMovementCount + " · Medical gas sign-outs: " + (p.gasMovementCount || 0) + " (names removed)</p>" +
-      "<p>Shift defects and out of service records: " + (p.fleetNameCount || 0) + " (crew names removed)</p>" +
+      "<p>Shift defects, equipment defects and out of service records: " + (p.fleetNameCount || 0) + " (crew names removed)</p>" +
       "<p>Removed crew members: " + (p.crewLeaverCount || 0) + " (details removed; rota history kept)</p>" +
       list("Datix documents (deleted)", p.datixDocuments, (r) => esc(r.fileName) + " — " + esc(new Date(r.uploadedAt).toLocaleDateString("en-GB"))) +
       list("Job applicants (deleted)", p.applicants || [], (r) => esc(r.name) + " — " + esc(r.stage));
@@ -4522,6 +4527,12 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
         SELECT d.id, v.reg AS vehicle_reg, d.item, d.description, d.status, d.reported_by, d.reported_at
         FROM vehicle_defects d JOIN vehicles v ON v.id = d.vehicle_id
         WHERE d.reported_by ILIKE ${like} ORDER BY d.reported_at ASC
+      `
+    : [];
+  const equipmentDefectsReported = subject.name
+    ? await sql`
+        SELECT d.id, d.equipment_type, d.serial, d.description, d.vehicle_reg, d.call_sign, d.location, d.status, d.reported_by, d.reported_at, d.manager_notes
+        FROM equipment_defects d WHERE d.reported_by ILIKE ${like} ORDER BY d.reported_at ASC
       `
     : [];
   const vehicleOutOfService = subject.name
@@ -4696,6 +4707,7 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     caseNoteEntries,
     vehicleChecks,
     vehicleDefectsReported,
+    equipmentDefectsReported,
     vehicleOutOfService,
     crewRecords,
     rotaShifts,
@@ -4824,6 +4836,11 @@ async function anonymiseSubject(
       WHERE reported_by ~* ${rx} RETURNING id
     `;
     summary.vehicleDefectsAnonymised = vd.length;
+    const ed = await sql`
+      UPDATE equipment_defects SET reported_by = regexp_replace(reported_by, ${rx}, ${label}, 'gi')
+      WHERE reported_by ~* ${rx} RETURNING id
+    `;
+    summary.equipmentDefectsAnonymised = ed.length;
     const vo = await sql`
       UPDATE vehicle_oos SET crew_names = regexp_replace(crew_names, ${rx}, ${label}, 'gi'),
         ended_by_name = regexp_replace(ended_by_name, ${rx}, ${label}, 'gi')
@@ -5055,6 +5072,9 @@ async function retentionCandidates() {
                    AND ended_at IS NOT NULL AND (crew_names IS NOT NULL OR ended_by_name IS NOT NULL))
               + (SELECT COUNT(*) FROM vehicle_defects
                  WHERE vdi_check_id IS NULL AND status = 'RESOLVED' AND reported_by IS NOT NULL
+                   AND reported_at < now() - make_interval(months => ${s.vdiMonths}))
+              + (SELECT COUNT(*) FROM equipment_defects
+                 WHERE status = 'RESOLVED' AND reported_by IS NOT NULL
                    AND reported_at < now() - make_interval(months => ${s.vdiMonths})))::int AS count
       `
     : [{ count: 0 }];
@@ -5194,7 +5214,12 @@ async function runRetention(auth: any) {
       WHERE vdi_check_id IS NULL AND status = 'RESOLVED' AND reported_by IS NOT NULL
         AND reported_at < now() - make_interval(months => ${settings.vdiMonths}) RETURNING id
     `;
-    fleetNamesRemoved = a.length + b.length;
+    const c = await sql`
+      UPDATE equipment_defects SET reported_by = NULL
+      WHERE status = 'RESOLVED' AND reported_by IS NOT NULL
+        AND reported_at < now() - make_interval(months => ${settings.vdiMonths}) RETURNING id
+    `;
+    fleetNamesRemoved = a.length + b.length + c.length;
   }
   let crewAnonymised = 0;
   for (const c of crewLeavers as any[]) {
@@ -8828,6 +8853,238 @@ function ipcDueStatus(lastDate: string | null, days: number) {
   return "OK";
 }
 
+
+// =====================================================================
+// Equipment defects (8 Dec 2026). Crew report faulty equipment through a
+// no-login QR form (/equipment-defect); managers with the Equipment section
+// manage them on /equipment. Table name checked against the start-up DROP list.
+// =====================================================================
+const EQUIPMENT_TYPES = [
+  "Defibrillator / monitor", "Suction unit", "Stretcher / trolley", "Carry chair", "Scoop / spinal board",
+  "Vacuum mattress / splints", "Oxygen regulator / bag-valve-mask", "Entonox regulator", "Ventilator",
+  "Observations kit (sats, BP, thermometer, glucometer)", "Response / kit bag", "Radio / phone / tablet",
+  "Tail lift / ramp / winch", "Other",
+];
+const EQUIPMENT_STATIONS = ["Luton Base", "Stevenage"];
+const EQUIPMENT_STATUSES = ["OPEN", "IN_REPAIR", "RESOLVED"];
+async function ensureEquipmentSchema() {
+  await sql`
+    CREATE TABLE IF NOT EXISTS equipment_defects (
+      id SERIAL PRIMARY KEY,
+      equipment_type TEXT NOT NULL,
+      serial TEXT,
+      description TEXT NOT NULL,
+      unsafe BOOLEAN NOT NULL DEFAULT FALSE,
+      taken_out_of_use BOOLEAN NOT NULL DEFAULT FALSE,
+      vehicle_id INTEGER REFERENCES vehicles(id) ON DELETE SET NULL,
+      vehicle_reg TEXT,
+      call_sign TEXT,
+      location TEXT,
+      reported_by TEXT,
+      reported_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      source TEXT NOT NULL DEFAULT 'QR',
+      photos JSONB NOT NULL DEFAULT '[]'::jsonb,
+      status TEXT NOT NULL DEFAULT 'OPEN',
+      manager_notes TEXT,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ,
+      resolved_at TIMESTAMPTZ,
+      resolved_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS equipment_defects_status ON equipment_defects (status, reported_at DESC)`;
+}
+function serializeEquipmentDefect(r: any) {
+  return {
+    id: r.id, ref: `ED-${String(r.id).padStart(4, "0")}`, equipmentType: r.equipment_type, serial: r.serial, description: r.description,
+    unsafe: !!r.unsafe, takenOutOfUse: !!r.taken_out_of_use, vehicleId: r.vehicle_id, vehicleReg: r.vehicle_reg, callSign: r.call_sign,
+    location: r.location, reportedBy: r.reported_by, reportedAt: r.reported_at, source: r.source,
+    photoCount: Array.isArray(r.photos) ? r.photos.length : 0, status: r.status, managerNotes: r.manager_notes,
+    updatedByName: r.updated_by_name ?? null, updatedAt: r.updated_at, resolvedAt: r.resolved_at, resolvedByName: r.resolved_by_name ?? null,
+  };
+}
+async function getEquipmentDefect(id: number) {
+  const [r] = await sql`
+    SELECT d.*, u.name AS updated_by_name, rb.name AS resolved_by_name FROM equipment_defects d
+    LEFT JOIN users u ON u.id = d.updated_by LEFT JOIN users rb ON rb.id = d.resolved_by WHERE d.id = ${id}
+  `;
+  return r ? serializeEquipmentDefect(r) : null;
+}
+async function getEquipmentAlertEmails(): Promise<string[]> {
+  const rows = await sql`SELECT email FROM users WHERE active = TRUE AND (role = 'ADMIN' OR (role = 'MANAGER' AND 'equipment' = ANY(menu_access)))`;
+  return rows.map((r: any) => r.email).filter(Boolean);
+}
+// Urgent email only when the crew say it's not safe to use. No crew names in the email.
+async function notifyEquipmentDefect(d: any) {
+  if (!d.unsafe) return;
+  const where = [d.callSign || d.vehicleReg ? `Vehicle: ${[d.callSign, d.vehicleReg].filter(Boolean).join(" / ")}` : "", d.location ? `Location: ${d.location}` : ""].filter(Boolean);
+  const lines = [
+    `${d.equipmentType}${d.serial ? ` (serial / asset ${d.serial})` : ""}: ${d.description}`,
+    "The crew say it is NOT safe to use.",
+    d.takenOutOfUse ? "They say it has been taken out of use." : "They have NOT said it has been taken out of use.",
+    ...where,
+    d.photoCount ? `${d.photoCount} photo${d.photoCount === 1 ? "" : "s"} attached in Dynamo.` : "",
+  ].filter(Boolean);
+  const subject = `URGENT: Equipment not safe to use — ${d.equipmentType} (${d.ref})`;
+  await sendAlertEmail(
+    await getEquipmentAlertEmails(), subject,
+    `${subject}\n\n${lines.join("\n")}\n\nPlease review it under Equipment → Equipment Defects in Dynamo.`,
+    `<p><strong>${escapeHtml(subject)}</strong></p><ul>${lines.map((l) => `<li>${escapeHtml(l)}</li>`).join("")}</ul><p>Please review it under Equipment → Equipment Defects in Dynamo.</p>`
+  );
+}
+async function equipmentSummary() {
+  const [r] = await sql`
+    SELECT COUNT(*) FILTER (WHERE status = 'OPEN')::int AS open,
+           COUNT(*) FILTER (WHERE status <> 'RESOLVED' AND unsafe)::int AS unsafe_open,
+           COUNT(*) FILTER (WHERE status = 'IN_REPAIR')::int AS in_repair,
+           COUNT(*) FILTER (WHERE status = 'RESOLVED' AND resolved_at > now() - interval '30 days')::int AS resolved30,
+           COUNT(*) FILTER (WHERE reported_at > now() - interval '7 days')::int AS reported7
+    FROM equipment_defects
+  `;
+  return { open: r.open, unsafeOpen: r.unsafe_open, inRepair: r.in_repair, resolved30: r.resolved30, reported7: r.reported7 };
+}
+
+async function handleEquipmentRequest(req: Request, url: URL, path: string, method: string, ip: string): Promise<Response | null> {
+  // ---- Public (no login): the crew form ----
+  if (path === "/api/public/equipment/setup" && method === "GET") {
+    const rows = await sql`SELECT id, reg, call_sign FROM vehicles WHERE active = TRUE ORDER BY call_sign NULLS LAST, reg`;
+    return json({ types: EQUIPMENT_TYPES, stations: EQUIPMENT_STATIONS, vehicles: (rows as any[]).map((r) => ({ id: r.id, reg: r.reg, callSign: r.call_sign })) });
+  }
+  if (path === "/api/public/equipment/defect" && method === "POST") {
+    const key = `public-equipment:${ip}`;
+    if (recentAttempts(key, PUBLIC_VDI_WINDOW_MS).length >= PUBLIC_VDI_MAX_PER_IP) {
+      return json({ error: "Too many forms submitted from this connection. Please try again later." }, 429);
+    }
+    recordAttempt(key);
+    let form: FormData;
+    try { form = await req.formData(); } catch { return json({ error: "Could not read the form. Please try again." }, 400); }
+    const field = (k: string) => { const v = form.get(k); return typeof v === "string" ? v : ""; };
+    const reportedBy = cleanText(field("reportedBy"), 120);
+    const equipmentType = EQUIPMENT_TYPES.includes(field("equipmentType")) ? field("equipmentType") : null;
+    const description = cleanText(field("description"), 2000);
+    const unsafeVal = field("unsafe");
+    if (!reportedBy) return json({ error: "Please enter your name." }, 400);
+    if (!equipmentType) return json({ error: "Please choose the type of equipment." }, 400);
+    if (!description) return json({ error: "Please describe the fault." }, 400);
+    if (unsafeVal !== "yes" && unsafeVal !== "no") return json({ error: "Please say whether the equipment is safe to use." }, 400);
+    // Where it is: a vehicle, a station, or "other" with words.
+    const where = field("where");
+    let vehicle: any = null, location: string | null = null;
+    if (where.startsWith("v:")) {
+      [vehicle] = await sql`SELECT id, reg, call_sign FROM vehicles WHERE id = ${Number(where.slice(2)) || 0} AND active = TRUE`;
+      if (!vehicle) return json({ error: "That vehicle isn't available — please choose another." }, 400);
+    } else if (where.startsWith("s:") && EQUIPMENT_STATIONS.includes(where.slice(2))) {
+      location = where.slice(2);
+    } else if (where === "other") {
+      location = cleanText(field("location"), 200);
+      if (!location) return json({ error: "Please say where the equipment is." }, 400);
+    } else return json({ error: "Please say where the equipment is." }, 400);
+    const files = form.getAll("photos").filter((v): v is File => typeof v !== "string" && v.size > 0);
+    if (files.length > DEFECT_MAX_PHOTOS) return json({ error: `Up to ${DEFECT_MAX_PHOTOS} photos are allowed.` }, 400);
+    const photoBufs: { buf: Uint8Array; type: string; name: string }[] = [];
+    for (const f of files) {
+      if (f.size > 20 * 1024 * 1024) return json({ error: `"${f.name}" is too large (20MB max per photo).` }, 400);
+      const buf = new Uint8Array(await f.arrayBuffer());
+      const type = sniffImageType(buf);
+      if (!type) return json({ error: `"${f.name}" isn't a photo. Please attach pictures only.` }, 400);
+      photoBufs.push({ buf, type, name: f.name });
+    }
+    const unsafe = unsafeVal === "yes";
+    const [row] = await sql`
+      INSERT INTO equipment_defects (equipment_type, serial, description, unsafe, taken_out_of_use, vehicle_id, vehicle_reg, call_sign, location, reported_by, source)
+      VALUES (${equipmentType}, ${cleanText(field("serial"), 80)}, ${description}, ${unsafe}, ${unsafe && field("takenOutOfUse") === "yes"},
+        ${vehicle?.id ?? null}, ${vehicle?.reg ?? null}, ${cleanText(field("callSign"), 40) || vehicle?.call_sign || null}, ${location}, ${reportedBy}, 'QR')
+      RETURNING id
+    `;
+    const photos: any[] = [];
+    for (const [i, ph] of photoBufs.entries()) {
+      const ext = ph.type === "image/png" ? "png" : ph.type === "image/webp" ? "webp" : ph.type === "image/gif" ? "gif" : ph.type === "image/heic" ? "heic" : "jpg";
+      const fileKey = `equipment-defects/${row.id}/${Date.now()}-${i + 1}.${ext}`;
+      await s3.file(fileKey).write(ph.buf, { type: ph.type });
+      photos.push({ key: fileKey, name: sanitizeFileName(ph.name), type: ph.type, size: ph.buf.length });
+    }
+    if (photos.length) await sql`UPDATE equipment_defects SET photos = ${JSON.stringify(photos)}::text::jsonb WHERE id = ${row.id}`;
+    const d = await getEquipmentDefect(row.id);
+    notifyEquipmentDefect(d).catch((e) => console.log(`Equipment defect notify failed for ${row.id}: ${e}`));
+    return json({ id: d!.id, ref: d!.ref, unsafe }, 201);
+  }
+
+  if (!path.startsWith("/api/equipment")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+
+  if (path === "/api/equipment/summary" && method === "GET") return json(await equipmentSummary());
+  if (path === "/api/equipment/types" && method === "GET") return json({ types: EQUIPMENT_TYPES, stations: EQUIPMENT_STATIONS });
+
+  if (path === "/api/equipment/defects" && method === "GET") {
+    const st = url.searchParams.get("status") || "ACTIVE";
+    const rows = await sql`
+      SELECT d.*, u.name AS updated_by_name, rb.name AS resolved_by_name FROM equipment_defects d
+      LEFT JOIN users u ON u.id = d.updated_by LEFT JOIN users rb ON rb.id = d.resolved_by
+      WHERE (${st} = 'ALL' OR (${st} = 'ACTIVE' AND d.status <> 'RESOLVED') OR d.status = ${st})
+      ORDER BY (d.status <> 'RESOLVED' AND d.unsafe) DESC, d.reported_at DESC LIMIT 2000
+    `;
+    return json((rows as any[]).map(serializeEquipmentDefect));
+  }
+  // Manager adds one (for example phoned in by a crew).
+  if (path === "/api/equipment/defects" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const equipmentType = EQUIPMENT_TYPES.includes(b.equipmentType) ? b.equipmentType : null;
+    const description = cleanText(b.description, 2000);
+    if (!equipmentType) return json({ error: "Choose the type of equipment." }, 400);
+    if (!description) return json({ error: "Describe the fault." }, 400);
+    let vehicle: any = null;
+    if (b.vehicleId) {
+      [vehicle] = await sql`SELECT id, reg, call_sign FROM vehicles WHERE id = ${Number(b.vehicleId) || 0}`;
+      if (!vehicle) return json({ error: "Vehicle not found." }, 400);
+    }
+    const [row] = await sql`
+      INSERT INTO equipment_defects (equipment_type, serial, description, unsafe, taken_out_of_use, vehicle_id, vehicle_reg, call_sign, location, reported_by, source, updated_by, updated_at)
+      VALUES (${equipmentType}, ${cleanText(b.serial, 80)}, ${description}, ${!!b.unsafe}, ${!!b.unsafe && !!b.takenOutOfUse}, ${vehicle?.id ?? null}, ${vehicle?.reg ?? null},
+        ${vehicle?.call_sign ?? null}, ${cleanText(b.location, 200)}, ${cleanText(b.reportedBy, 120) || auth.name}, 'MANAGER', ${auth.sub}, now())
+      RETURNING id
+    `;
+    return json(await getEquipmentDefect(row.id), 201);
+  }
+  const pm = path.match(/^\/api\/equipment\/defects\/(\d+)\/photos\/(\d+)$/);
+  if (pm && method === "GET") {
+    const [d] = await sql`SELECT photos FROM equipment_defects WHERE id = ${Number(pm[1])}`;
+    const ph = d && Array.isArray(d.photos) ? d.photos[Number(pm[2])] : null;
+    if (!ph) return json({ error: "Photo not found" }, 404);
+    return json({ url: await storagePresign(ph.key), fileName: ph.name });
+  }
+  const dm = path.match(/^\/api\/equipment\/defects\/(\d+)$/);
+  if (dm && method === "PUT") {
+    const id = Number(dm[1]);
+    const b = await req.json().catch(() => ({}));
+    const [cur] = await sql`SELECT * FROM equipment_defects WHERE id = ${id}`;
+    if (!cur) return json({ error: "Not found" }, 404);
+    const status = b.status === undefined ? cur.status : (EQUIPMENT_STATUSES.includes(b.status) ? b.status : null);
+    if (!status) return json({ error: "Unknown status." }, 400);
+    const notes = b.notes === undefined ? cur.manager_notes : cleanText(b.notes, 2000);
+    if (status === "RESOLVED" && cur.status !== "RESOLVED" && !notes) return json({ error: "Say what was done (for example repaired, replaced or written off)." }, 400);
+    const takenOut = b.takenOutOfUse === undefined ? cur.taken_out_of_use : !!b.takenOutOfUse;
+    await sql`
+      UPDATE equipment_defects SET status = ${status}, manager_notes = ${notes}, taken_out_of_use = ${takenOut},
+        updated_by = ${auth.sub}, updated_at = now(),
+        resolved_at = ${status === "RESOLVED" ? (cur.resolved_at ?? new Date()) : null},
+        resolved_by = ${status === "RESOLVED" ? (cur.resolved_by ?? auth.sub) : null}
+      WHERE id = ${id}
+    `;
+    return json(await getEquipmentDefect(id));
+  }
+  if (dm && method === "DELETE") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can delete an equipment defect." }, 403);
+    const [cur] = await sql`SELECT photos FROM equipment_defects WHERE id = ${Number(dm[1])}`;
+    if (!cur) return json({ error: "Not found" }, 404);
+    for (const ph of (Array.isArray(cur.photos) ? cur.photos : [])) await storageDelete(ph.key).catch(() => {});
+    await sql`DELETE FROM equipment_defects WHERE id = ${Number(dm[1])}`;
+    return json({ ok: true });
+  }
+  return json({ error: "Not found" }, 404);
+}
+
 async function handleIpcRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
   if (!path.startsWith("/api/ipc")) return null;
   const auth = await getAuth(req);
@@ -11483,6 +11740,14 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     // Vehicle defect and Out of Service: one code for all vehicles (the crew
     // choose the registration on the form). Holds only the public form's
     // address, so no sign-in is needed.
+    // Equipment defect: one code for everything (crews choose the equipment on the form).
+    if (path === "/equipment/qr" && method === "GET") {
+      const formUrl = `${publicOrigin(req)}/equipment-defect`;
+      const svg = await QRCode.toString(formUrl, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+      return new Response(renderReportQrPage(formUrl, svg, { title: "Equipment defect QR code", head: "EQUIPMENT DEFECT", sub: "Faulty or damaged equipment? Report it here", colour: "#7c3aed" }), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
+    }
     if ((path === "/fleet/qr/defect" || path === "/fleet/qr/oos") && method === "GET") {
       const isDefect = path.endsWith("defect");
       const formUrl = `${publicOrigin(req)}/${isDefect ? "defect" : "oos"}`;
@@ -11553,6 +11818,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (publicGasResponse) return publicGasResponse;
     const publicIpcResponse = await handlePublicIpcRequest(req, path, method, ip);
     if (publicIpcResponse) return publicIpcResponse;
+    const equipmentResponse = await handleEquipmentRequest(req, url, path, method, ip);
+    if (equipmentResponse) return equipmentResponse;
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.

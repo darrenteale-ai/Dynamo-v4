@@ -833,6 +833,16 @@ const api = {
   updateOos: (id, data) => request(`/fleet/oos/${id}`, { method: 'PUT', body: data }),
   deleteOos: (id) => request(`/fleet/oos/${id}`, { method: 'DELETE' }),
   defectPhoto: (id, n) => request(`/fleet/defects/${id}/photos/${n}`),
+  // Equipment defects (8 Dec 2026)
+  getEquipmentSetup: () => request('/public/equipment/setup'),
+  submitEquipmentDefect: (formData) => uploadRequest('/public/equipment/defect', formData),
+  equipmentSummary: () => request('/equipment/summary'),
+  equipmentTypes: () => request('/equipment/types'),
+  listEquipmentDefects: (status) => request('/equipment/defects', { params: { status } }),
+  addEquipmentDefect: (data) => request('/equipment/defects', { method: 'POST', body: data }),
+  updateEquipmentDefect: (id, data) => request(`/equipment/defects/${id}`, { method: 'PUT', body: data }),
+  deleteEquipmentDefect: (id) => request(`/equipment/defects/${id}`, { method: 'DELETE' }),
+  equipmentDefectPhoto: (id, n) => request(`/equipment/defects/${id}/photos/${n}`),
   listCrew: (removed) => request('/crew', { params: { removed: removed ? 1 : undefined } }),
   createCrew: (data) => request('/crew', { method: 'POST', body: data }),
   importCrew: (formData, preview) => uploadRequest('/crew/import' + (preview ? '?preview=1' : ''), formData),
@@ -986,6 +996,7 @@ const HELP_TOPICS = [
   ['/controlled-drugs', 'sec-controlled-medication', 'Controlled medication'],
   ['/datix', 'sec-datix-documents', 'Datix documents'],
   ['/fleet', 'sec-fleet-management', 'Fleet management'],
+  ['/equipment', 'sec-equipment-defects', 'Equipment defects'],
   ['/ipc/audits', 'sec-ipc-audits', 'IPC audits'],
   ['/ipc/gases', 'sec-medical-gases', 'Medical gases'],
   ['/ipc', 'sec-ipc', 'Infection prevention and control'],
@@ -1139,6 +1150,7 @@ const MENU_SECTIONS = [
   { key: 'recruitment', label: 'Recruitment Centre', hint: 'Vacancies, applicants, pre-employment checks and the online application form' },
   { key: 'rota', label: 'Rota', hint: 'Frontline and events rotas, and the crew list' },
   { key: 'ipc', label: 'Infection Prevention and Control', hint: 'IPC audits, actions and medical gases' },
+  { key: 'equipment', label: 'Equipment', hint: 'Equipment defects reported by crews (QR form)' },
 ];
 function canUse(user, key) {
   if (!user) return false;
@@ -1194,6 +1206,11 @@ function buildNav(user) {
       { to: '/fleet', label: 'Fleet Management', icon: '🚑' },
     ] });
   }
+  if (isAdmin && canUse(user, 'equipment')) {
+    nav.push({ section: 'EQUIPMENT', items: [
+      { to: '/equipment', label: 'Equipment Defects', icon: '🧰' },
+    ] });
+  }
   if (isAdmin && canUse(user, 'resources')) {
     nav.push({ section: 'RESOURCES', items: [
       { to: '/staff', label: 'Staff', icon: '👤' },
@@ -1245,6 +1262,7 @@ function Layout({ children }) {
   const pageTitle = location.pathname.startsWith('/meetings/daily') ? 'Daily Meeting'
     : location.pathname.startsWith('/meetings/weekly') ? 'Weekly Meeting'
     : location.pathname.startsWith('/fleet') ? 'Fleet Management'
+    : location.pathname.startsWith('/equipment') ? 'Equipment Defects'
     : location.pathname.startsWith('/ipc/audits') ? 'IPC Audits'
     : location.pathname.startsWith('/ipc/gases') ? 'Medical Gases'
     : location.pathname.startsWith('/ipc') ? 'IPC Dashboard'
@@ -12570,6 +12588,346 @@ const CrewBrand = () => (
   </div>
 );
 
+
+// ---- Equipment defects (8 Dec 2026) ----
+const EQ_STATUS = { OPEN: ['Open', 'badge-red'], IN_REPAIR: ['Sent for repair', 'badge-amber'], RESOLVED: ['Resolved', 'badge-green'] };
+
+// Public, no login: crew report faulty or damaged equipment.
+function PublicEquipmentDefect() {
+  const [setup, setSetup] = useState(null);
+  const [f, setF] = useState({ reportedBy: '', equipmentType: '', serial: '', description: '', unsafe: '', takenOutOfUse: '', where: '', location: '', callSign: '' });
+  const [photos, setPhotos] = useState([]);
+  const [processing, setProcessing] = useState(false);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [done, setDone] = useState(null);
+  const MAX = 4;
+  const set = (k, v) => setF((c) => ({ ...c, [k]: v }));
+  useEffect(() => {
+    api.getEquipmentSetup().then((s) => {
+      setSetup(s);
+      const v = vehicleFromQuery(s.vehicles);
+      if (v) set('where', 'v:' + v);
+    }).catch((err) => setError(err.message || 'Could not load the form'));
+  }, []);
+  async function addPhotos(e) {
+    const picked = Array.from(e.target.files || []);
+    e.target.value = '';
+    if (!picked.length) return;
+    setProcessing(true);
+    try {
+      const shrunk = await Promise.all(picked.map(compressPhoto));
+      setPhotos((cur) => { const all = [...cur, ...shrunk]; if (all.length > MAX) { setError(`You can attach up to ${MAX} photos`); return all.slice(0, MAX); } return all; });
+    } finally { setProcessing(false); }
+  }
+  async function submit(e) {
+    e.preventDefault();
+    setError('');
+    if (!f.unsafe) { setError('Please say whether the equipment is safe to use.'); return; }
+    setBusy(true);
+    try {
+      const fd = new FormData();
+      Object.entries(f).forEach(([k, v]) => fd.append(k, v));
+      photos.forEach((p) => fd.append('photos', p, p.name));
+      setDone(await api.submitEquipmentDefect(fd));
+    } catch (err) { setError(err.message || 'Failed to send the report'); } finally { setBusy(false); }
+  }
+  if (done) {
+    return (
+      <div className="public-report-page">
+        <div className="public-report-card">
+          <CrewBrand />
+          <h1>Equipment defect reported</h1>
+          <div style={{ fontSize: 14, marginTop: 4 }}>Reference <strong>{done.ref}</strong></div>
+          {done.unsafe ? (
+            <div className="error-banner" style={{ marginTop: 10 }}>Managers have been told it's <strong>not safe to use</strong>. Don't use it: label it as faulty, take it out of use if you can, and tell the on-call manager if you need a replacement now.</div>
+          ) : (
+            <div className="success-banner" style={{ marginTop: 10 }}>Thank you. The fault has been sent to managers.</div>
+          )}
+          <button type="button" className="btn btn-ghost" style={{ marginTop: 10 }} onClick={() => { setDone(null); setF((c) => ({ ...c, equipmentType: '', serial: '', description: '', unsafe: '', takenOutOfUse: '' })); setPhotos([]); }}>Report another</button>
+        </div>
+      </div>
+    );
+  }
+  return (
+    <div className="public-report-page">
+      <form className="public-report-card" onSubmit={submit}>
+        <CrewBrand />
+        <h1>Equipment Defect</h1>
+        <div className="page-sub">Report faulty, damaged or missing-part equipment</div>
+        {error && <div className="error-banner" style={{ marginTop: 10 }}>{error}</div>}
+        {!setup ? <div className="page-loading">Loading…</div> : (
+          <div className="form-grid">
+            <div className="form-field">
+              <label>Your name</label>
+              <input value={f.reportedBy} onChange={(e) => set('reportedBy', e.target.value)} placeholder="e.g. A. Smith" required />
+            </div>
+            <div className="form-field">
+              <label>Where is it?</label>
+              <select value={f.where} onChange={(e) => set('where', e.target.value)} required>
+                <option value="" disabled>Choose</option>
+                <optgroup label="On a vehicle">{setup.vehicles.map((v) => <option key={v.id} value={'v:' + v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}</optgroup>
+                <optgroup label="At a station">{setup.stations.map((st) => <option key={st} value={'s:' + st}>{st}</option>)}</optgroup>
+                <option value="other">Somewhere else</option>
+              </select>
+            </div>
+            {f.where === 'other' && (
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Where exactly?</label>
+                <input value={f.location} onChange={(e) => set('location', e.target.value)} placeholder="e.g. Event medical tent, Luton Hoo" required />
+              </div>
+            )}
+            <div className="form-field">
+              <label>Type of equipment</label>
+              <select value={f.equipmentType} onChange={(e) => set('equipmentType', e.target.value)} required>
+                <option value="" disabled>Choose one</option>
+                {setup.types.map((t) => <option key={t} value={t}>{t}</option>)}
+              </select>
+            </div>
+            <div className="form-field">
+              <label>Serial or asset number <span className="muted">(if you can see it)</span></label>
+              <input value={f.serial} onChange={(e) => set('serial', e.target.value)} placeholder="e.g. LP15-12345 or MES-EQ-021" />
+            </div>
+            <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+              <label>Describe the fault</label>
+              <textarea rows={4} value={f.description} onChange={(e) => set('description', e.target.value)} placeholder="What's wrong, any error message or warning, what you were doing when it happened" required />
+            </div>
+            <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+              <label>Is it safe to use?</label>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                <button type="button" className={'btn ' + (f.unsafe === 'no' ? 'btn-primary' : 'btn-ghost')} onClick={() => set('unsafe', 'no')}>Yes, still safe to use</button>
+                <button type="button" className={'btn ' + (f.unsafe === 'yes' ? 'btn-danger' : 'btn-ghost')} onClick={() => set('unsafe', 'yes')} style={f.unsafe === 'yes' ? { background: '#b4231c', color: '#fff' } : undefined}>No — not safe to use</button>
+              </div>
+            </div>
+            {f.unsafe === 'yes' && (
+              <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+                <label>Have you taken it out of use and labelled it?</label>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <button type="button" className={'btn ' + (f.takenOutOfUse === 'yes' ? 'btn-primary' : 'btn-ghost')} onClick={() => set('takenOutOfUse', 'yes')}>Yes</button>
+                  <button type="button" className={'btn ' + (f.takenOutOfUse === 'no' ? 'btn-primary' : 'btn-ghost')} onClick={() => set('takenOutOfUse', 'no')}>Not yet</button>
+                </div>
+                <small style={{ color: '#b4231c' }}>Don't use it. If you need a replacement now, call the on-call manager as well as sending this.</small>
+              </div>
+            )}
+            <div className="form-field" style={{ gridColumn: '1 / -1' }}>
+              <label>Photos <span className="muted">(optional, up to {MAX})</span></label>
+              <input type="file" accept="image/*" multiple onChange={addPhotos} disabled={photos.length >= MAX || processing} />
+              <small className="muted">{processing ? 'Preparing photos…' : 'Photograph the equipment only, not people or patients.'}</small>
+              {photos.length > 0 && (
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
+                  {photos.map((p, i) => (
+                    <span key={i} className="badge badge-grey" style={{ display: 'inline-flex', gap: 6, alignItems: 'center' }}>
+                      Photo {i + 1}
+                      <button type="button" onClick={() => setPhotos((cur) => cur.filter((_, j) => j !== i))} style={{ border: 0, background: 'none', cursor: 'pointer' }} aria-label="Remove photo">✕</button>
+                    </span>
+                  ))}
+                </div>
+              )}
+            </div>
+            <div style={{ gridColumn: '1 / -1' }}>
+              <button type="submit" className="btn btn-primary" disabled={busy || processing} style={{ width: '100%' }}>{busy ? 'Sending…' : 'Send report'}</button>
+              <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>Your name and this report are kept as part of MES's equipment records. <a href="/privacy">Privacy notice</a></div>
+            </div>
+          </div>
+        )}
+      </form>
+    </div>
+  );
+}
+
+function EquipmentDefectModal({ defect, onClose, onSaved }) {
+  const { user } = useAuth();
+  const [status, setStatus] = useState(defect.status);
+  const [notes, setNotes] = useState(defect.managerNotes || '');
+  const [takenOut, setTakenOut] = useState(defect.takenOutOfUse);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  async function save(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    try { await api.updateEquipmentDefect(defect.id, { status, notes, takenOutOfUse: takenOut }); onSaved(); }
+    catch (err) { setError(err.message || 'Failed to save'); } finally { setBusy(false); }
+  }
+  async function del() {
+    if (!window.confirm(`Delete ${defect.ref} and its photos? This can't be undone.`)) return;
+    setBusy(true);
+    try { await api.deleteEquipmentDefect(defect.id); onSaved(); } catch (err) { setError(err.message || 'Failed to delete'); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 560 }}>
+        <div className="modal-header">
+          <h2>{defect.ref} — {defect.equipmentType}</h2>
+          <button type="button" className="modal-close" onClick={onClose}>✕</button>
+        </div>
+        {error && <div className="error-banner">{error}</div>}
+        <div style={{ fontSize: 14 }}>
+          {defect.unsafe && <div style={{ marginBottom: 6 }}><span className="badge badge-red">Reported not safe to use</span></div>}
+          <div>{defect.description}</div>
+          <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
+            {[defect.serial ? `Serial / asset ${defect.serial}` : null, [defect.callSign, defect.vehicleReg].filter(Boolean).join(' / ') || null, defect.location].filter(Boolean).join(' · ')}
+          </div>
+          <div className="muted" style={{ fontSize: 13 }}>Reported {fmtDate(defect.reportedAt)} {fmtTime(defect.reportedAt)}{defect.reportedBy ? ` by ${defect.reportedBy}` : ''}{defect.source === 'QR' ? ' (QR form)' : ' (entered by a manager)'}</div>
+          {defect.photoCount > 0 && (
+            <div style={{ display: 'flex', gap: 4, marginTop: 6, flexWrap: 'wrap' }}>
+              {Array.from({ length: defect.photoCount }, (_, n) => <button key={n} type="button" className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.equipmentDefectPhoto(defect.id, n))}>Photo {n + 1}</button>)}
+            </div>
+          )}
+        </div>
+        <div className="form-field form-field-wide">
+          <label>Status</label>
+          <select value={status} onChange={(e) => setStatus(e.target.value)}>
+            <option value="OPEN">Open</option><option value="IN_REPAIR">Sent for repair</option><option value="RESOLVED">Resolved (repaired, replaced or written off)</option>
+          </select>
+        </div>
+        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 14 }}><input type="checkbox" checked={takenOut} onChange={(e) => setTakenOut(e.target.checked)} /> Taken out of use</label>
+        <div className="form-field form-field-wide">
+          <label>Notes {status === 'RESOLVED' && defect.status !== 'RESOLVED' ? '(say what was done)' : ''}</label>
+          <textarea rows={3} value={notes} onChange={(e) => setNotes(e.target.value)} placeholder="e.g. Sent to Physio-Control for repair, loan unit on MES03" required={status === 'RESOLVED' && defect.status !== 'RESOLVED'} />
+        </div>
+        <div className="modal-footer">
+          <div>{user?.role === 'ADMIN' && <button type="button" className="btn btn-ghost" style={{ color: 'var(--red)' }} onClick={del} disabled={busy}>Delete</button>}</div>
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+            <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  );
+}
+
+function AddEquipmentDefectModal({ onClose, onSaved }) {
+  const [types, setTypes] = useState([]);
+  const [vehicles, setVehicles] = useState([]);
+  const [f, setF] = useState({ equipmentType: '', serial: '', description: '', unsafe: false, takenOutOfUse: false, vehicleId: '', location: '', reportedBy: '' });
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+  const set = (k, v) => setF((c) => ({ ...c, [k]: v }));
+  useEffect(() => {
+    api.equipmentTypes().then((r) => setTypes(r.types)).catch(() => {});
+    api.listVehicles(false).then((v) => setVehicles(v.filter((x) => x.active))).catch(() => {});
+  }, []);
+  async function save(e) {
+    e.preventDefault(); setError(''); setBusy(true);
+    try { await api.addEquipmentDefect({ ...f, vehicleId: f.vehicleId || null }); onSaved(); }
+    catch (err) { setError(err.message || 'Failed to save'); } finally { setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" onMouseDown={(e) => e.stopPropagation()} onSubmit={save} style={{ maxWidth: 560 }}>
+        <div className="modal-header"><h2>Add equipment defect</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Type of equipment</label>
+            <select value={f.equipmentType} onChange={(e) => set('equipmentType', e.target.value)} required><option value="" disabled>Choose one</option>{types.map((t) => <option key={t} value={t}>{t}</option>)}</select></div>
+          <div className="form-field"><label>Serial or asset number</label><input value={f.serial} onChange={(e) => set('serial', e.target.value)} /></div>
+          <div className="form-field"><label>Vehicle <span className="muted">(optional)</span></label>
+            <select value={f.vehicleId} onChange={(e) => set('vehicleId', e.target.value)}><option value="">Not on a vehicle</option>{vehicles.map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}</select></div>
+          <div className="form-field"><label>Location <span className="muted">(optional)</span></label><input value={f.location} onChange={(e) => set('location', e.target.value)} placeholder="e.g. Luton Base store" /></div>
+          <div className="form-field form-field-wide" style={{ gridColumn: '1 / -1' }}><label>Describe the fault</label><textarea rows={3} value={f.description} onChange={(e) => set('description', e.target.value)} required /></div>
+          <div className="form-field"><label>Reported by <span className="muted">(leave blank for you)</span></label><input value={f.reportedBy} onChange={(e) => set('reportedBy', e.target.value)} /></div>
+          <div className="form-field" style={{ justifyContent: 'flex-end' }}>
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}><input type="checkbox" checked={f.unsafe} onChange={(e) => set('unsafe', e.target.checked)} /> Not safe to use</label>
+            {f.unsafe && <label style={{ display: 'flex', gap: 8, alignItems: 'center' }}><input type="checkbox" checked={f.takenOutOfUse} onChange={(e) => set('takenOutOfUse', e.target.checked)} /> Taken out of use</label>}
+          </div>
+        </div>
+        <div className="modal-footer"><div /><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : 'Add'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function EquipmentDefects() {
+  const [summary, setSummary] = useState(null);
+  const [rows, setRows] = useState([]);
+  const [status, setStatus] = useState('ACTIVE');
+  const [type, setType] = useState('');
+  const [q, setQ] = useState('');
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [editing, setEditing] = useState(null);
+  const [adding, setAdding] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const formUrl = window.location.origin + '/equipment-defect';
+  function load() {
+    setError('');
+    return Promise.all([api.equipmentSummary().then(setSummary), api.listEquipmentDefects(status).then(setRows)])
+      .catch((err) => setError(err.message || 'Failed to load')).finally(() => setLoading(false));
+  }
+  useEffect(() => { load(); /* eslint-disable-next-line */ }, [status]);
+  if (loading) return <div className="page-loading">Loading…</div>;
+  const needle = q.trim().toLowerCase();
+  const shown = rows.filter((d) => (!type || d.equipmentType === type) && (!needle || [d.ref, d.serial, d.description, d.vehicleReg, d.callSign, d.location, d.reportedBy].some((x) => x && String(x).toLowerCase().includes(needle))));
+  const types = [...new Set(rows.map((d) => d.equipmentType))].sort();
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>Equipment Defects</h1><div className="page-sub">Faulty or damaged equipment reported by crews (QR form) or managers</div></div>
+        <div className="page-header-actions"><button className="btn btn-primary" onClick={() => setAdding(true)}>+ Add defect</button></div>
+      </div>
+      {error && <div className="error-banner" style={{ marginBottom: 12 }}>{error}</div>}
+      {summary && (
+        <div className="kpi-grid">
+          <div className={'kpi-card ' + (summary.unsafeOpen ? 'kpi-card-red' : 'kpi-card-green')}><div className="kpi-value">{summary.unsafeOpen}</div><div className="kpi-label">Not safe to use</div><div className="kpi-sub">Reported not safe and not yet resolved</div></div>
+          <div className={'kpi-card ' + (summary.open ? 'kpi-card-amber' : 'kpi-card-green')}><div className="kpi-value">{summary.open}</div><div className="kpi-label">Open</div><div className="kpi-sub">{summary.reported7} reported in the last 7 days</div></div>
+          <div className="kpi-card"><div className="kpi-value">{summary.inRepair}</div><div className="kpi-label">Sent for repair</div><div className="kpi-sub">Waiting to come back</div></div>
+          <div className="kpi-card kpi-card-green"><div className="kpi-value">{summary.resolved30}</div><div className="kpi-label">Resolved</div><div className="kpi-sub">In the last 30 days</div></div>
+        </div>
+      )}
+      <div className="card">
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 700 }}>Crew QR form</div>
+            <div className="muted" style={{ fontStyle: 'normal', fontSize: 13 }}>One code for all equipment, no login. Put it in vehicles and stations.</div>
+          </div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <code style={{ background: '#f1f5f9', border: '1px solid var(--border)', borderRadius: 4, padding: '4px 8px', fontSize: 13 }}>{formUrl}</code>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => navigator.clipboard?.writeText(formUrl).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); })}>{copied ? 'Copied' : 'Copy link'}</button>
+            <a className="btn btn-ghost btn-sm" href="/equipment-defect" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open</a>
+            <a className="btn btn-primary btn-sm" href="/equipment/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR code</a>
+          </div>
+        </div>
+      </div>
+      <div className="card table-card">
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '14px 14px 0' }}>
+          <select value={status} onChange={(e) => setStatus(e.target.value)} style={{ maxWidth: 220 }}>
+            <option value="ACTIVE">Open and sent for repair</option><option value="OPEN">Open</option><option value="IN_REPAIR">Sent for repair</option><option value="RESOLVED">Resolved</option><option value="ALL">All</option>
+          </select>
+          <select value={type} onChange={(e) => setType(e.target.value)} style={{ maxWidth: 260 }}><option value="">All equipment types</option>{types.map((t) => <option key={t} value={t}>{t}</option>)}</select>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search serial, vehicle, words…" style={{ maxWidth: 240 }} />
+        </div>
+        {shown.length === 0 ? <div className="empty">No equipment defects here.</div> : (
+          <table className="table">
+            <thead><tr><th>Ref / reported</th><th>Equipment</th><th>Where</th><th>Status</th><th className="actions-cell"></th></tr></thead>
+            <tbody>
+              <Paged items={shown} table>{(page) => page.map((d) => (
+                <tr key={d.id}>
+                  <td><span className="ref-link">{d.ref}</span><div className="muted" style={{ fontSize: 12 }}>{shortDateStr(d.reportedAt)} {fmtTime(d.reportedAt)}</div><div className="muted" style={{ fontSize: 12 }}>{d.reportedBy || ''}{d.source === 'QR' ? ' · QR' : ' · Manager'}</div></td>
+                  <td>
+                    <div style={{ fontWeight: 600 }}>{d.equipmentType}{d.unsafe && d.status !== 'RESOLVED' && <span className="badge badge-red" style={{ marginLeft: 6 }}>Not safe to use</span>}{d.takenOutOfUse && d.status !== 'RESOLVED' && <span className="badge badge-grey" style={{ marginLeft: 6 }}>Out of use</span>}</div>
+                    {d.serial && <div className="muted" style={{ fontSize: 12 }}>Serial / asset {d.serial}</div>}
+                    <div style={{ fontSize: 13, marginTop: 2 }}>{d.description}</div>
+                    {d.photoCount > 0 && <div style={{ display: 'flex', gap: 4, marginTop: 4, flexWrap: 'wrap' }}>{Array.from({ length: d.photoCount }, (_, n) => <button key={n} type="button" className="btn btn-ghost btn-sm" onClick={() => openViaUrl(api.equipmentDefectPhoto(d.id, n))}>Photo {n + 1}</button>)}</div>}
+                    {d.managerNotes && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Notes: {d.managerNotes}{d.updatedByName ? ` (${d.updatedByName})` : ''}</div>}
+                  </td>
+                  <td>{[d.callSign, d.vehicleReg].filter(Boolean).join(' / ') || d.location || '—'}{(d.callSign || d.vehicleReg) && d.location ? <div className="muted" style={{ fontSize: 12 }}>{d.location}</div> : null}</td>
+                  <td><span className={'badge ' + EQ_STATUS[d.status][1]}>{EQ_STATUS[d.status][0]}</span>{d.status === 'RESOLVED' && d.resolvedAt && <div className="muted" style={{ fontSize: 12 }}>{shortDateStr(d.resolvedAt)}{d.resolvedByName ? ` · ${d.resolvedByName}` : ''}</div>}</td>
+                  <td className="actions-cell"><button type="button" className="btn btn-primary btn-sm" onClick={() => setEditing(d)}>Update</button></td>
+                </tr>
+              ))}</Paged>
+            </tbody>
+          </table>
+        )}
+      </div>
+      {editing && <EquipmentDefectModal defect={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {adding && <AddEquipmentDefectModal onClose={() => setAdding(false)} onSaved={() => { setAdding(false); load(); }} />}
+    </div>
+  );
+}
+
 function PublicDefect() {
   const [setup, setSetup] = useState(null);
   const [vehicleId, setVehicleId] = useState('');
@@ -14295,6 +14653,7 @@ function AppRoutes() {
       <Route path="/apply" element={<PublicApply />} />
       <Route path="/vdi" element={<PublicVdi />} />
       <Route path="/defect" element={<PublicDefect />} />
+      <Route path="/equipment-defect" element={<PublicEquipmentDefect />} />
       <Route path="/oos" element={<PublicOos />} />
       <Route path="/drug-bag" element={<PublicDrugBag />} />
       <Route path="/gases" element={<PublicGases />} />
@@ -14312,6 +14671,7 @@ function AppRoutes() {
                 <Route path="/actions" element={<AdminRoute section="safety"><Actions /></AdminRoute>} />
                 <Route path="/safety-alerts" element={<AdminRoute section="safety"><SafetyAlerts /></AdminRoute>} />
                 <Route path="/fleet" element={<AdminRoute section="fleet"><FleetManagement /></AdminRoute>} />
+                <Route path="/equipment" element={<AdminRoute section="equipment"><EquipmentDefects /></AdminRoute>} />
                 <Route path="/ipc" element={<AdminRoute section="ipc"><IpcDashboard /></AdminRoute>} />
                 <Route path="/ipc/audits" element={<AdminRoute section="ipc"><IpcAudits /></AdminRoute>} />
                 <Route path="/ipc/gases" element={<AdminRoute section="ipc"><IpcGases /></AdminRoute>} />
