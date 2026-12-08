@@ -79,7 +79,7 @@ flowchart TD
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
 | — | Dashboard | `/dashboard` (home) | Managers, admins | Summary of all modules; Fleet panel (cards + needs attention) for those with Fleet |
-| SAFETY & COMPLIANCE | Incident Reporting | `/incidents` | Managers, admins (merge: Safety managers; undo merge: admins) | incidents, incident_attachments, incident_audit_log, incident_deadline_alerts, incident_merges |
+| INCIDENT REPORTING (was Safety & Compliance) | Incident Reports | `/incidents` | Managers, admins (merge: Safety managers; undo merge: admins) | incidents, incident_attachments, incident_audit_log, incident_deadline_alerts, incident_merges |
 | | Corrective Actions | `/actions` | Managers, admins | corrective_actions |
 | | Safety Alerts | `/safety-alerts` | Managers, admins | safety_alerts, safety_alert_acks |
 | MANAGERS' MEETINGS | Daily Meeting | `/meetings/daily` (+ `/meetings/daily/:id`) | Managers, admins | meetings, meeting_actions |
@@ -133,7 +133,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v6.6; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v6.7; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -281,3 +281,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 8 Dec 2026 | **Equipment defects** (Darren: type list + serial, own sidebar section, urgent email). New section switch `equipment` (sidebar EQUIPMENT → Equipment Defects `/equipment`). Public QR form `/equipment-defect` (`GET /api/public/equipment/setup`, `POST /api/public/equipment/defect`, multipart, photos checked by file signature, max 4, rate-limited) and print page `/equipment/qr`. New table `equipment_defects` (statuses OPEN / IN_REPAIR / RESOLVED, refs ED-xxxx; in backups/restore); photos in bucket `equipment-defects/`. Managers: `GET/POST /api/equipment/defects`, `PUT /api/equipment/defects/:id`, photos, `DELETE` admins only, `/api/equipment/summary`. URGENT email (`notifyEquipmentDefect`) to admins + managers with the section when not safe; no crew names. GDPR: export `equipmentDefectsReported`, anonymise, retention (names removed from resolved reports after the vehicle checks period), privacy notice. Previewed on branch `equipment-preview`. Guide v6.4. | Claude for Darren |
 | 8 Dec 2026 | **IPC audits: one generic QR code** (Darren). `/ipc/qr` now prints a single code for `/ipc-audit` (shared `renderReportQrPage`, A4 poster or 9 stickers, no sign-in); the old per-audit/station/vehicle sticker page (`IPC_QR_PAGE`) removed; `/api/ipc/qr` returns only the general code (plus the gases code). IPC Audits → QR code tab shows the one code. The form still reads `?audit=&station=&vehicle=`, so older stickers keep working. No new personal data. Previewed on branch `ipc-generic-qr-preview`. Guide v6.5. | Claude for Darren |
 | 8 Dec 2026 | **Sidebar: "Dashboard" renamed "Main Dashboard"** (Darren). Sidebar item, page heading and help pop-up label changed; route stays `/dashboard`. No new personal data. Previewed on branch `main-dashboard-label`. Guide v6.6. | Claude for Darren |
+| 8 Dec 2026 | **Renamed:** sidebar section "Safety & Compliance" → **Incident Reporting**; page "Incident Reporting" → **Incident Reports** (sidebar, heading, top bar, section switch label, new-incident email button, guide). Section key stays `safety`; addresses unchanged. Top bar on the Main Dashboard now says Main Dashboard. No new personal data. Previewed on branch `incident-labels`. Guide v6.7. | Claude for Darren |
