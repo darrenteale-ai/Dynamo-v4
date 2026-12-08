@@ -1011,12 +1011,12 @@ const HELP_TOPICS = [
   ['/policies', 'sec-policy-centre', 'Policy Centre'],
   ['/compliance', 'sec-compliance-centre', 'Compliance Centre'],
   ['/recruitment', 'sec-recruitment-centre', 'Recruitment Centre'],
-  ['/dashboard', 'sec-dashboard', 'Dashboard'],
+  ['/dashboard', 'sec-dashboard', 'Main Dashboard'],
 ];
 function helpTopicFor(pathname) {
   const hit = HELP_TOPICS.find(([prefix]) => pathname === prefix || pathname.startsWith(prefix + '/') || (prefix === '/datix' && pathname.startsWith('/datix-')));
   if (hit) return { anchor: hit[1], label: hit[2] };
-  if (pathname === '/' || pathname === '') return { anchor: 'sec-dashboard', label: 'Dashboard' };
+  if (pathname === '/' || pathname === '') return { anchor: 'sec-dashboard', label: 'Main Dashboard' };
   return { anchor: 'sec-finding-your-way-around', label: 'Finding your way around' };
 }
 // The help text comes from the user guide itself (/guide), so it always
@@ -1161,7 +1161,7 @@ function canUse(user, key) {
 function buildNav(user) {
   const isAdmin = isMgrOrAdmin(user?.role);
   const nav = [];
-  nav.push({ section: null, items: [{ to: '/dashboard', label: 'Dashboard', icon: '📊' }] });
+  nav.push({ section: null, items: [{ to: '/dashboard', label: 'Main Dashboard', icon: '📊' }] });
   const safety = [
     { to: '/incidents', label: 'Incident Reporting', icon: '🚨' },
   ];
@@ -7652,7 +7652,7 @@ function Dashboard() {
   return (
     <div>
       <div className="page-header">
-        <h1>Dashboard</h1>
+        <h1>Main Dashboard</h1>
       </div>
       {user?.role === 'ADMIN' && <AdminHealthStrip />}
       <PolicyReviewPanel />
