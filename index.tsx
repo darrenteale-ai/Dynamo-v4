@@ -9151,20 +9151,9 @@ async function handleIpcRequest(req: Request, url: URL, path: string, method: st
     const qr = (text: string) => QRCode.toString(text, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
     const types = (await sql`SELECT * FROM ipc_audit_types WHERE active = TRUE ORDER BY sort, id`) as any[];
     const vehicles = (await sql`SELECT id, reg, call_sign FROM vehicles WHERE active = TRUE ORDER BY call_sign NULLS LAST, reg`) as any[];
-    const codes: any[] = [];
+    // One generic code: the crew choose the audit on the form (8 Dec 2026).
     const generalUrl = `${origin}/ipc-audit`;
-    codes.push({ key: "general", typeId: null, title: "IPC AUDIT", name: "Any audit", where: "Choose the audit on the form", url: generalUrl, svg: await qr(generalUrl) });
-    for (const t of types) {
-      const targets = t.target === "VEHICLE"
-        ? vehicles.map((v) => ({ where: v.call_sign ? `${v.call_sign} · ${v.reg}` : v.reg, q: `&vehicle=${encodeURIComponent(v.reg.replace(/\s+/g, ""))}` }))
-        : t.target === "STATION"
-          ? (t.fixed_station ? [t.fixed_station] : IPC_STATIONS).map((st) => ({ where: st, q: `&station=${encodeURIComponent(st)}` }))
-          : [{ where: "", q: "" }];
-      for (const tg of targets) {
-        const url = `${origin}/ipc-audit?audit=${t.id}${tg.q}`;
-        codes.push({ key: `${t.id}${tg.q}`, typeId: t.id, title: "IPC AUDIT", name: t.name, where: tg.where, url, svg: await qr(url) });
-      }
-    }
+    const codes: any[] = [{ key: "general", typeId: null, title: "IPC AUDIT", name: "Any audit", where: "Choose the audit on the form", url: generalUrl, svg: await qr(generalUrl) }];
     const gasesUrl = `${origin}/gases`;
     return json({ types: types.map((t) => ({ id: t.id, name: t.name })), codes, gasesUrl, gasesSvg: await qr(gasesUrl) });
   }
@@ -9388,58 +9377,6 @@ async function handleIpcRequest(req: Request, url: URL, path: string, method: st
   return json({ error: "Not found" }, 404);
 }
 
-// Print page for IPC audit QR codes (needs a manager sign-in to read the list;
-// the codes themselves only hold the public form's address).
-const IPC_QR_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
-<meta name="robots" content="noindex"/><title>IPC audit QR codes</title><style>
-  * { box-sizing: border-box; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  body { margin: 0; font: 15px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #1d1d1b; background: #f4f4f2; }
-  .bar { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; padding: 14px 16px; background: #fff; border-bottom: 1px solid #e2e1dc; position: sticky; top: 0; z-index: 2; }
-  .bar h1 { font-size: 18px; margin: 0 auto 0 0; }
-  .bar label { font-size: 14px; color: #5f5f5a; display: flex; gap: 6px; align-items: center; }
-  select, button { font: inherit; padding: 7px 10px; border-radius: 7px; border: 1px solid #ccc; }
-  button { background: #0f766e; color: #fff; border: 0; cursor: pointer; }
-  .wrap { padding: 16px; }
-  .grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10mm; max-width: 190mm; margin: 0 auto; }
-  .tag { background: #fff; border: 2px solid #0f766e; border-radius: 10px; padding: 6mm; text-align: center; break-inside: avoid; page-break-inside: avoid; height: 85mm; display: flex; flex-direction: column; align-items: center; justify-content: center; }
-  .tag .head { background: #0f766e; color: #fff; font-weight: 800; letter-spacing: .06em; border-radius: 6px; padding: 2px 10px; font-size: 13px; }
-  .tag .name { font-weight: 800; font-size: 17px; margin-top: 4px; }
-  .tag .where { font-size: 14px; color: #333; }
-  .tag svg { width: 42mm; height: 42mm; margin: 2mm 0; }
-  .tag .how { font-size: 11px; color: #555; }
-  .muted { color: #666; padding: 20px; }
-  @page { size: A4 portrait; margin: 10mm; }
-  @media print { .bar { display: none; } body { background: #fff; } .wrap { padding: 0; } }
-</style></head><body>
-<div class="bar"><h1>IPC audit QR codes</h1>
-<label>Audit <select id="f"><option value="">All audits</option></select></label>
-<label><input type="checkbox" id="gen" checked/> Include general code (any audit)</label>
-<button onclick="window.print()">Print</button></div>
-<div class="wrap"><div id="out" class="muted">Loading…</div></div>
-<script>
-const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-let data = null;
-function draw() {
-  const f = document.getElementById("f").value, gen = document.getElementById("gen").checked;
-  const list = data.codes.filter((c) => c.typeId === null ? gen : (!f || String(c.typeId) === f));
-  document.getElementById("out").className = list.length ? "grid" : "muted";
-  document.getElementById("out").innerHTML = list.length ? list.map((c) => '<div class="tag"><div class="head">' + esc(c.title) + '</div><div class="name">' + esc(c.name) + '</div><div class="where">' + esc(c.where) + '</div>' + c.svg + '<div class="how">Scan with your phone camera · no login needed</div></div>').join("") : "No codes to show.";
-}
-(async () => {
-  const token = localStorage.getItem("dynamo_token");
-  try {
-    const r = await fetch("/api/ipc/qr", { headers: token ? { Authorization: "Bearer " + token } : {} });
-    if (!r.ok) throw new Error(r.status === 401 ? "Sign in to Dynamo first, then open this page again." : "Could not load the codes (" + r.status + ").");
-    data = await r.json();
-    const sel = document.getElementById("f");
-    data.types.forEach((t) => { const o = document.createElement("option"); o.value = t.id; o.textContent = t.name; sel.appendChild(o); });
-    const want = new URLSearchParams(location.search).get("audit");
-    if (want) sel.value = want;
-    sel.onchange = draw; document.getElementById("gen").onchange = draw;
-    draw();
-  } catch (e) { document.getElementById("out").textContent = e.message; }
-})();
-</script></body></html>`;
 
 // ---- IPC audit QR form (no login): /ipc-audit ----
 const PUBLIC_IPC_WINDOW_MS = 60 * 60 * 1000;
@@ -11761,8 +11698,15 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     }
     // Medical gases sign out / sign in: one code for all cylinders (the crew
     // choose the cylinder on the form). No sign-in needed to print it.
+    // IPC audits: one generic code (since 8 Dec 2026); the crew choose the audit,
+    // station or vehicle from drop-downs on the form. Older per-audit stickers
+    // still work because the form still reads ?audit=&station=&vehicle=.
     if (path === "/ipc/qr" && method === "GET") {
-      return new Response(IPC_QR_PAGE, { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+      const formUrl = `${publicOrigin(req)}/ipc-audit`;
+      const svg = await QRCode.toString(formUrl, { type: "svg", errorCorrectionLevel: "M", margin: 1 });
+      return new Response(renderReportQrPage(formUrl, svg, { title: "IPC audit QR code", head: "IPC AUDIT", sub: "Choose your audit on the form", colour: "#0f766e" }), {
+        headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" },
+      });
     }
     if (path === "/ipc/gases/qr" && method === "GET") {
       const formUrl = `${publicOrigin(req)}/gases`;

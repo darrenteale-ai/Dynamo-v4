@@ -13527,7 +13527,7 @@ function IpcDashboard() {
       <div className="page-header">
         <div><h1>IPC Dashboard</h1><div className="page-sub">Infection prevention and control audits, actions and medical gases</div></div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <button className="btn btn-ghost" onClick={() => navigate('/ipc/audits?tab=qr')}>Audit QR codes</button>
+          <button className="btn btn-ghost" onClick={() => navigate('/ipc/audits?tab=qr')}>Audit QR code</button>
           <button className="btn btn-primary" onClick={() => setStarting({})}>+ New audit</button>
         </div>
       </div>
@@ -13886,7 +13886,7 @@ function IpcAudits() {
       <div className="page-header">
         <div><h1>IPC Audits</h1><div className="page-sub">Every infection prevention and control audit, its score and actions</div></div>
         <div style={{ display: 'flex', gap: 8 }}>
-          <a className="btn btn-ghost" href="/ipc/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print audit QR codes</a>
+          <a className="btn btn-ghost" href="/ipc/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print audit QR code</a>
           <button className="btn btn-primary" onClick={() => setCreating(true)}>+ New audit</button>
         </div>
       </div>
@@ -13895,7 +13895,7 @@ function IpcAudits() {
         <button className={'tab-btn' + (tab === 'audits' ? ' active' : '')} onClick={() => setTab('audits')}>Audits</button>
         <button className={'tab-btn' + (tab === 'actions' ? ' active' : '')} onClick={() => setTab('actions')}>Actions</button>
         <button className={'tab-btn' + (tab === 'questions' ? ' active' : '')} onClick={() => setTab('questions')}>Questions{isAdminUser ? '' : ' (view)'}</button>
-        <button className={'tab-btn' + (tab === 'qr' ? ' active' : '')} onClick={() => setTab('qr')}>QR codes</button>
+        <button className={'tab-btn' + (tab === 'qr' ? ' active' : '')} onClick={() => setTab('qr')}>QR code</button>
       </div>
       {tab === 'qr' && <IpcQrCodes />}
 
@@ -13984,30 +13984,28 @@ function IpcAudits() {
 // or print them as stickers).
 function IpcQrCodes() {
   const [d, setD] = useState(null);
-  const [f, setF] = useState('');
   const [error, setError] = useState('');
+  const [copied, setCopied] = useState(false);
   useEffect(() => { api.ipcQr().then(setD).catch((e) => setError(e.message)); }, []);
   if (!d) return <div className="page-loading">{error || 'Loading…'}</div>;
-  const list = d.codes.filter((c) => c.typeId === null || !f || String(c.typeId) === f);
+  const c = d.codes[0];
   return (
-    <div>
-      <div className="card" style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
-        <span>Anyone can scan these to fill in an audit without logging in. The code opens the right audit, with the station or vehicle already chosen.</span>
-        <select value={f} onChange={(e) => setF(e.target.value)} style={{ marginLeft: 'auto' }}>
-          <option value="">All audits</option>{d.types.map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
-        </select>
-        <a className="btn btn-primary" href={'/ipc/qr' + (f ? `?audit=${f}` : '')} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print stickers</a>
+    <div className="card" style={{ display: 'flex', gap: 24, alignItems: 'center', flexWrap: 'wrap' }}>
+      <div className="ipc-qr-tag" style={{ width: 240 }}>
+        <div className="ipc-qr-head">IPC AUDIT</div>
+        <div style={{ fontWeight: 800 }}>Any audit</div>
+        <div className="ipc-qr-svg" dangerouslySetInnerHTML={{ __html: c.svg }} />
+        <div className="muted" style={{ fontStyle: 'normal', fontSize: 12 }}>Scan with your phone camera · no login needed</div>
       </div>
-      <div className="ipc-qr-grid">
-        {list.map((c) => (
-          <div key={c.key} className="ipc-qr-tag">
-            <div className="ipc-qr-head">IPC AUDIT</div>
-            <div style={{ fontWeight: 800 }}>{c.name}</div>
-            <div className="muted" style={{ fontStyle: 'normal', fontSize: 13 }}>{c.where || '\u00a0'}</div>
-            <div className="ipc-qr-svg" dangerouslySetInnerHTML={{ __html: c.svg }} />
-            <a href={c.url} target="_blank" rel="noopener" style={{ fontSize: 12 }}>Open the form</a>
-          </div>
-        ))}
+      <div style={{ flex: '1 1 320px' }}>
+        <div style={{ fontWeight: 700, marginBottom: 4 }}>One QR code for every IPC audit</div>
+        <p style={{ marginTop: 0 }}>Anyone can scan it to fill in an audit without logging in. The form opens with drop-down lists to choose the <strong>audit</strong>, then the <strong>station</strong> or <strong>vehicle</strong>. Put the same code up in stations and vehicles.</p>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+          <a className="btn btn-primary" href="/ipc/qr" target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Print QR code</a>
+          <a className="btn btn-ghost" href={c.url} target="_blank" rel="noopener" style={{ textDecoration: 'none' }}>Open the form</a>
+          <button type="button" className="btn btn-ghost" onClick={() => navigator.clipboard?.writeText(c.url).then(() => { setCopied(true); setTimeout(() => setCopied(false), 2000); })}>{copied ? 'Copied' : 'Copy link'}</button>
+        </div>
+        <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>Older stickers for a single audit still work, so you can replace them in your own time.</div>
       </div>
     </div>
   );
