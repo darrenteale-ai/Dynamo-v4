@@ -4207,7 +4207,11 @@ function Staff() {
   const { user: me } = useAuth();
   const [staff, setStaff] = useState([]);
   const [removed, setRemoved] = useState([]);
+  const [crew, setCrew] = useState([]);
   const [tab, setTab] = useState('current');
+  const [filt, setFilt] = useState({ q: '', grade: '', who: '', rota: '' });
+  const [editingCrew, setEditingCrew] = useState(null); // crew object, 'new', or null
+  const [importing, setImporting] = useState(false);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState(null); // staff object, 'new', or null
   const [linkShown, setLinkShown] = useState(null);
@@ -4238,7 +4242,10 @@ function Staff() {
   function load() {
     setLoading(true);
     api.listRemovedStaff().then(setRemoved).catch(() => {});
-    return api.listStaff().then(setStaff).finally(() => setLoading(false));
+    return Promise.all([
+      api.listStaff().then(setStaff),
+      api.listCrew(false).then(setCrew).catch(() => setCrew([])),
+    ]).finally(() => setLoading(false));
   }
 
   async function handleRestore(s) {
@@ -4266,6 +4273,45 @@ function Staff() {
     }
   }
 
+  async function handleRemoveCrew(e, r) {
+    e.stopPropagation();
+    if (!confirm(`Remove ${r.name} from the crew list? They'll come off any future shifts (those places become unfilled). Past shifts keep their name. You can restore them from Removed crew.`)) return;
+    try { await api.removeCrew(r.id); load(); } catch (err) { alert(err.message); }
+  }
+
+  // One combined list: managers/admins (sign in) and crew (no sign-in).
+  const everyone = [
+    ...staff.map((s) => ({ kind: 'STAFF', key: 'u' + s.id, name: s.name, grade: s.grade || '', s })),
+    ...crew.map((c) => ({ kind: 'CREW', key: 'c' + c.id, name: c.name, grade: c.grade || '', c })),
+  ].sort((a, b) => a.name.localeCompare(b.name));
+  const shownPeople = everyone.filter((p) => {
+    if (filt.q && !p.name.toLowerCase().includes(filt.q.toLowerCase())) return false;
+    if (filt.grade && p.grade !== filt.grade) return false;
+    if (filt.who === 'MANAGER' && !(p.kind === 'STAFF' && p.s.role === 'MANAGER')) return false;
+    if (filt.who === 'ADMIN' && !(p.kind === 'STAFF' && p.s.role === 'ADMIN')) return false;
+    if (filt.who === 'CREW' && p.kind !== 'CREW') return false;
+    if (filt.rota) {
+      if (p.kind !== 'CREW') return false;
+      if (p.c.rotas !== filt.rota && p.c.rotas !== 'BOTH') return false;
+    }
+    return true;
+  });
+  const counts = {
+    MANAGER: staff.filter((s) => s.role === 'MANAGER').length,
+    ADMIN: staff.filter((s) => s.role === 'ADMIN').length,
+    CREW: crew.length,
+    FRONTLINE: crew.filter((c) => c.rotas === 'FRONTLINE' || c.rotas === 'BOTH').length,
+    EVENTS: crew.filter((c) => c.rotas === 'EVENTS' || c.rotas === 'BOTH').length,
+  };
+  const anyFilter = filt.q || filt.grade || filt.who || filt.rota;
+  const chip = (field, value, label, n) => (
+    <button type="button" key={field + value}
+      className={'btn btn-sm ' + (filt[field] === value ? 'btn-primary' : 'btn-ghost')}
+      onClick={() => setFilt({ ...filt, [field]: filt[field] === value ? '' : value })}>
+      {label} ({n})
+    </button>
+  );
+
   async function handleMfaReset(e, s) {
     e.stopPropagation();
     if (!confirm(`Reset two-factor sign-in for ${s.name}? They'll be signed out and must set it up again (for example on a new phone) when they next sign in.`)) return;
@@ -4283,26 +4329,25 @@ function Staff() {
         <h1>Staff</h1>
         <div style={{ display: 'flex', gap: 8 }}>
           {emailOn && me?.role === 'ADMIN' && <button className="btn btn-ghost" onClick={handleInviteAll}>✉ Email invites to everyone not set up</button>}
-          {tab !== 'crew' && tab !== 'crewRemoved' && <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add staff</button>}
+          {tab === 'current' && <button className="btn btn-ghost" onClick={() => setImporting(true)}>Import crew from spreadsheet</button>}
+          {tab === 'current' && <button className="btn btn-ghost" onClick={() => setEditingCrew('new')}>+ Add crew member</button>}
+          {tab !== 'crewRemoved' && <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add manager or admin</button>}
         </div>
       </div>
 
       <div className="tabs">
         <button className={'tab-btn' + (tab === 'current' ? ' active' : '')} onClick={() => setTab('current')}>
-          Current staff ({staff.length})
+          Staff ({staff.length + crew.length})
         </button>
         <button className={'tab-btn' + (tab === 'removed' ? ' active' : '')} onClick={() => setTab('removed')}>
           Removed staff ({removed.length})
-        </button>
-        <button className={'tab-btn' + (tab === 'crew' ? ' active' : '')} onClick={() => setTab('crew')}>
-          Crew
         </button>
         <button className={'tab-btn' + (tab === 'crewRemoved' ? ' active' : '')} onClick={() => setTab('crewRemoved')}>
           Removed crew
         </button>
       </div>
 
-      {tab === 'crew' || tab === 'crewRemoved' ? <CrewPanel removedView={tab === 'crewRemoved'} /> : tab === 'removed' ? (
+      {tab === 'crewRemoved' ? <CrewPanel removedView /> : tab === 'removed' ? (
         <div className="card table-card">
           {removed.length === 0 ? (
             <div className="empty">No removed staff members.</div>
@@ -4342,53 +4387,88 @@ function Staff() {
         </div>
       ) : (
       <div className="card table-card">
+        <div className="staff-filters" style={{ padding: '10px 16px', display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', borderBottom: '1px solid #e5e7eb' }}>
+          <input placeholder="Search name" value={filt.q} onChange={(e) => setFilt({ ...filt, q: e.target.value })} style={{ width: 200 }} />
+          <select value={filt.grade} onChange={(e) => setFilt({ ...filt, grade: e.target.value })} aria-label="Skill grade">
+            <option value="">All skill grades</option>
+            {ROTA_GRADES.map((g) => <option key={g} value={g}>{ROTA_GRADE_LABELS[g]}</option>)}
+          </select>
+          <span className="muted" style={{ fontSize: 12, marginLeft: 6 }}>Show:</span>
+          {chip('who', 'MANAGER', 'Managers', counts.MANAGER)}
+          {chip('who', 'ADMIN', 'Admins', counts.ADMIN)}
+          {chip('who', 'CREW', 'Crew', counts.CREW)}
+          <span className="muted" style={{ fontSize: 12, marginLeft: 6 }}>Rota:</span>
+          {chip('rota', 'FRONTLINE', 'Frontline', counts.FRONTLINE)}
+          {chip('rota', 'EVENTS', 'Events', counts.EVENTS)}
+          {anyFilter && <button type="button" className="btn btn-ghost btn-sm" onClick={() => setFilt({ q: '', grade: '', who: '', rota: '' })}>Clear filters</button>}
+          <span className="muted" style={{ fontSize: 12, marginLeft: 'auto' }}>{shownPeople.length} of {everyone.length} shown</span>
+        </div>
         {loading ? (
           <div className="empty">Loading…</div>
-        ) : staff.length === 0 ? (
+        ) : everyone.length === 0 ? (
           <div className="empty">No staff added yet.</div>
+        ) : shownPeople.length === 0 ? (
+          <div className="empty">Nobody matches these filters.</div>
         ) : (
           <table className="table">
             <thead>
               <tr>
                 <th>Name</th>
-                <th>Email</th>
+                <th>Type</th>
+                <th>Skill grade</th>
+                <th>Rota</th>
                 <th>Phone</th>
-                <th>Role</th>
-                <th>Status</th>
-                <th>Two-factor</th>
-                <th>Datix</th>
+                <th>Sign-in</th>
+                <th>Access</th>
                 <th></th>
               </tr>
             </thead>
             <tbody>
-              <Paged items={staff} table>{(pageItems) => pageItems.map((s) => (
-                <tr key={s.id} className="row-clickable" onClick={() => setEditing(s)}>
-                  <td>{s.name}</td>
-                  <td>{s.email}</td>
-                  <td>{s.phone || '—'}</td>
+              <Paged items={shownPeople} table>{(pageItems) => pageItems.map((p) => {
+                if (p.kind === 'CREW') {
+                  const r = p.c;
+                  return (
+                    <tr key={p.key} className="row-clickable" onClick={() => setEditingCrew(r)}>
+                      <td><div>{r.name}</div>{r.base && <div className="muted" style={{ fontSize: 12 }}>{r.base}</div>}</td>
+                      <td><span className="badge badge-grey">Crew</span></td>
+                      <td>{r.grade ? <span className="badge badge-blue">{ROTA_GRADE_LABELS[r.grade]}</span> : <span className="muted">—</span>}</td>
+                      <td>{CREW_ROTA_LABELS[r.rotas] || r.rotas || '—'}{typeof r.shiftsThisWeek === 'number' && r.shiftsThisWeek > 0 && <div className="muted" style={{ fontSize: 12 }}>{r.shiftsThisWeek} shift{r.shiftsThisWeek === 1 ? '' : 's'} this week</div>}</td>
+                      <td>{r.phone || '—'}</td>
+                      <td><span className="muted" style={{ fontSize: 12 }}>No sign-in</span></td>
+                      <td><span className="muted">—</span></td>
+                      <td className="actions-cell">
+                        <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => handleRemoveCrew(e, r)}>Remove</button>
+                      </td>
+                    </tr>
+                  );
+                }
+                const s = p.s;
+                return (
+                <tr key={p.key} className="row-clickable" onClick={() => setEditing(s)}>
+                  <td><div>{s.name}</div><div className="muted" style={{ fontSize: 12 }}>{s.email}</div></td>
                   <td>
-                    {s.role}
+                    <span className={'badge ' + (s.role === 'ADMIN' ? 'badge-blue' : 'badge-green')}>{s.role === 'ADMIN' ? 'Admin' : 'Manager'}</span>
+                    {!s.active && <span className="badge badge-grey" style={{ marginLeft: 4 }}>Inactive</span>}
                     {s.role === 'MANAGER' && (
                       <div className="muted" style={{ fontSize: 12 }} title={MENU_SECTIONS.filter((m) => (s.menuAccess || []).includes(m.key)).map((m) => m.label).join(', ') || 'No sections'}>
                         {(s.menuAccess || []).length ? `${s.menuAccess.length} of ${MENU_SECTIONS.length} sections` : 'No sections yet'}
                       </div>
                     )}
                   </td>
-                  <td>
-                    <span className={'badge ' + (s.active ? 'badge-green' : 'badge-grey')}>
-                      {s.active ? 'Active' : 'Inactive'}
-                    </span>
-                  </td>
+                  <td>{s.grade ? <span className="badge badge-blue">{ROTA_GRADE_LABELS[s.grade] || s.grade}</span> : <span className="muted">—</span>}</td>
+                  <td><span className="muted">—</span></td>
+                  <td>{s.phone || '—'}</td>
                   <td>
                     <span className={'badge ' + (s.mfaEnabled ? 'badge-green' : 'badge-grey')}>
-                      {s.mfaEnabled ? 'On' : 'Not set up'}
+                      {s.mfaEnabled ? 'Two-factor on' : 'Not set up'}
                     </span>
                   </td>
                   <td>
                     {s.datixAccess
-                      ? <span className="badge badge-blue" title="Can open Datix documents">🔓 {s.datixRole || 'Access'}</span>
-                      : <span className="muted">—</span>}
+                      ? <span className="badge badge-blue" title="Can open Datix documents">🔓 {s.datixRole || 'Datix'}</span>
+                      : null}
                     {s.hrAccess && <span className="badge badge-blue" title="Can see DBS details and applicants' CVs" style={{ marginLeft: 4 }}>HR</span>}
+                    {!s.datixAccess && !s.hrAccess && <span className="muted">—</span>}
                   </td>
                   <td className="actions-cell">
                     {s.active && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
@@ -4411,10 +4491,14 @@ function Staff() {
                     </button>
                   </td>
                 </tr>
-              ))}</Paged>
+                );
+              })}</Paged>
             </tbody>
           </table>
         )}
+        <div className="muted" style={{ fontSize: 12, padding: '10px 16px' }}>
+          Managers and admins sign in to Dynamo. Crew don't sign in; they're the people you put on the Frontline and Events rotas. Click anyone to edit them.
+        </div>
       </div>
 
       )}
@@ -4447,6 +4531,8 @@ function Staff() {
           </div>
         </div>
       )}
+      {importing && <CrewImportModal onClose={() => setImporting(false)} onDone={(n) => { setImporting(false); load(); alert(`${n} crew member${n === 1 ? '' : 's'} added.`); }} />}
+      {editingCrew && <CrewModal crew={editingCrew === 'new' ? null : editingCrew} onClose={() => setEditingCrew(null)} onSaved={() => { setEditingCrew(null); load(); }} />}
       {editing && (
         <StaffModal
           staff={editing === 'new' ? null : editing}
@@ -11628,7 +11714,7 @@ function CrewPanel({ removedView }) {
           </table>
         )}
       </div>
-      <p className="muted" style={{ fontSize: 12 }}>Crew don't sign in to Dynamo. Managers and admins can also go on the rota: set their grade on the Current staff tab.</p>
+      <p className="muted" style={{ fontSize: 12 }}>Crew don't sign in to Dynamo. Removed crew come off future shifts; Restore puts them back on the Staff tab.</p>
       {editing && <CrewModal crew={editing === 'new' ? null : editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
     </div>
   );
