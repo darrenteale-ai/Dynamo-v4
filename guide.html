@@ -51,7 +51,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 6.3, 7 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 6.4, 8 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -650,6 +650,16 @@ hr { display:none; }
 <p>The <strong>Out of service now</strong> card at the top shows how many vehicles are out of service right now and the total time in the last 30 days. Daily and weekly meeting snapshots also show vehicles out of service and the time lost.</p>
 <p><strong>Crew QR forms:</strong> the box near the top has the three crew forms: <strong>Vehicle daily check</strong>, <strong>Vehicle defect</strong> and <strong>Out of service (OOS)</strong>. The daily check's <strong>Print QR codes</strong> prints one code per vehicle (scanning it opens the form with that vehicle chosen) plus a general one. The defect and out of service forms have <strong>one code each for all vehicles</strong>: <strong>Print QR code</strong> gives an A4 poster or a sheet of 9 stickers, and the crew choose the registration from the list on the form. The codes are colour-coded: red for the daily check, orange for defects, blue for out of service. Put all three in each vehicle.</p>
 <p><strong>Print vehicle sheets (all 4 codes on one A4 page)</strong> makes one A4 page per vehicle with the vehicle's registration and call sign at the top and four codes: <strong>Vehicle daily check</strong> (with that vehicle already chosen), <strong>Vehicle defect</strong>, <strong>Out of service</strong> and <strong>Report an incident</strong>. Choose one vehicle or <em>All vehicles (one page each)</em>, then Print.</p>
+<h3 id="sec-equipment-defects">Equipment defects</h3>
+<p>The <strong>Equipment</strong> section of the sidebar has the <strong>Equipment Defects</strong> page. Admins see it automatically; a manager needs the <strong>Equipment</strong> section switched on (Staff → click the person → tick Equipment).</p>
+<ul>
+<li><strong>Crew report it by QR code (no login).</strong> One code for all equipment: click <strong>Print QR code</strong> on the page for an A4 poster or 9 stickers, and put them in vehicles and stations. Crew give their name, where the equipment is (a vehicle, Luton Base, Stevenage or somewhere else), the type of equipment, the serial or asset number if they can see it, what's wrong, whether it's <strong>safe to use</strong>, and up to 4 photos. Each report gets a reference such as <em>ED-0004</em>.</li>
+<li><strong>Not safe to use:</strong> the form also asks whether they've taken it out of use and labelled it, and tells them not to use it. Admins and managers with the Equipment section get an <strong>URGENT</strong> email (no crew names in it).</li>
+<li>The page shows cards for <strong>Not safe to use</strong>, <strong>Open</strong>, <strong>Sent for repair</strong> and <strong>Resolved</strong> in the last 30 days, and the list with filters (status, equipment type) and a search box (serial, vehicle, words). Reports marked not safe come first.</li>
+<li>Click <strong>Update</strong> to change the status (Open, Sent for repair, Resolved), tick <strong>Taken out of use</strong>, add notes and open the photos. To mark it Resolved, say what was done (repaired, replaced or written off).</li>
+<li><strong>+ Add defect</strong> lets a manager enter one themselves, for example when a crew phones it in. Only admins can delete a report.</li>
+<li>The crew member's name is covered by the data protection tools, and it's removed from resolved reports after the same period as vehicle checks.</li>
+</ul>
 <h3 id="sec-vehicle-daily-inspection-crew">Vehicle daily inspection (crew)</h3>
 <p>At the start of every shift, crew scan the vehicle's QR code (no login):</p>
 <ol>

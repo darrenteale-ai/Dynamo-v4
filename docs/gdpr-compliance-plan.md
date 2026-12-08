@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 8 December 2026 (equipment defects)
+
+- **Equipment defect QR form (crew, no login)** and an Equipment Defects page for managers with the new **Equipment** section. New personal data: the crew member's **name** on each report, plus where the equipment is (vehicle / call sign / station), the description and optional **photos** (EU bucket, `equipment-defects/`; the form says to photograph the equipment only, not people or patients; only image files accepted). Managers' names on updates come from their staff account. Urgent emails when something is not safe leave out crew names. Covered by: subject access export (`equipmentDefectsReported`), anonymise (name replaced), retention (names removed from resolved reports after the "Vehicle checks" period; the equipment record is kept), backups, privacy notice (new line, and equipment added to the defects retention line). Lawful basis as for vehicle defects (legitimate interests / health and safety of equipment). No new outside service.
+
 ## Update — 5 December 2026 (rota checks the Compliance Centre)
 
 - **Crew can't be booked if their Compliance Centre record has anything required missing or expired** (Darren's decision; no override). To show why, managers with the **Rota** section now see, in the rota crew list and refusal message, the *names* of a crew member's missing or expired items (for example "DBS check (enhanced) missing"). They don't see dates, certificate numbers, copies or DBS details (still HR access only). No new data is stored and nothing new is logged beyond the usual audit log. No new outside service.
@@ -170,6 +174,7 @@ Remaining clean-up:
 | `vehicles` | none (registrations, due dates) | — |
 | `crew_members`, `rota_shifts`, `rota_shift_crew`, `rota_events`, `rota_event_resources`, `rota_event_places` | crew names, grades, phone/email, base, notes; who works which shift/event | Added 2 Dec; in exports; anonymised on request and after the leavers period once removed |
 | `vdi_checks`, `vehicle_defects`, `vehicle_oos` | crew member names, defect notes and photos, out of service reasons and times | Low risk; retention setting available (names removed) |
+| `equipment_defects` (+ photos under `equipment-defects/`) | crew member's name, where the equipment is, fault description, photos, manager notes | Added 8 Dec; in exports; anonymise; names removed from resolved reports after the "Vehicle checks" period |
 | `ipc_audit_types`, `ipc_audits`, `ipc_actions` | auditor's name and account, action owners, free-text notes | Added 3 Dec; in exports; auditor name anonymised on request; kept as infection control records |
 | `gas_cylinders`, `gas_movements` | crew names on cylinder sign-out / sign-in, vehicle, call sign, notes | Added 3 Dec; in exports; anonymise; names removed after the "Medication records" period |
 | `drug_bags`, `drug_bag_movements`, `drug_bag_events` | crew names, crew mate, event attended, who signed in/out | Covered by export and anonymise; "Medication records" retention setting |

@@ -55,6 +55,7 @@ flowchart TD
   S13 --> S13a[IPC Dashboard] & S13b[IPC Audits] & S13c[Medical Gases]
   S12 --> S12a[Frontline Rota] & S12b[Events Rota]
   D --> S5[Fleet]
+  D --> S14[Equipment] --> S14a[Equipment Defects]
   D --> S6[Resources]
   D --> S7[Account]
   S1 --> S1a[Incident Reporting] & S1b[Corrective Actions] & S1c[Safety Alerts]
@@ -67,13 +68,13 @@ flowchart TD
   S7 --> S7a[Settings] --> G[/guide/]
   D --> S8[Admin, admins only]
   S8 --> S8a[System Health] & S8b[Backups] & S8c[Audit Log]
-  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/] & Q4[/apply/] & Q5[/defect/] & Q6[/oos/] & Q7[/gases/] & Q8[/ipc-audit/]
+  Q --> Q1[/report/] & Q2[/vdi/] & Q3[/drug-bag/] & Q4[/apply/] & Q5[/defect/] & Q6[/oos/] & Q7[/gases/] & Q8[/ipc-audit/] & Q9[/equipment-defect/]
   P --> P1[/privacy/] & P2[/gdpr admins/]
 ```
 
 ### Signed-in screens (managers and admins, two-factor required)
 
-**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`, `compliance`, `recruitment`, `rota`, `ipc`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet, Medication, Rota or IPC), crew list (Resources or Rota). "Who sees it" below means admins, plus managers with that section switched on.
+**Section switches (since 30 Nov 2026):** admins see every section. Managers only see the sections an admin has switched on for them (stored in `users.menu_access`; keys `safety`, `meetings`, `medication`, `datix`, `fleet`, `resources`, `policies`, `compliance`, `recruitment`, `rota`, `ipc`, `equipment`). Dashboard and Settings are always available. New managers start with none. Enforced on the server for every `/api/...` request (`sectionsForRequest` in `index.tsx`), with these shared reads: current staff list (open to all managers, for name pickers), incident list (Safety or Datix), vehicle list (Fleet, Medication, Rota or IPC), crew list (Resources or Rota). "Who sees it" below means admins, plus managers with that section switched on.
 
 | Sidebar section | Screen | Address | Who sees it | Main data |
 |---|---|---|---|---|
@@ -95,6 +96,7 @@ flowchart TD
 | | IPC Audits (tabs: Audits, Actions, Questions, QR codes) | `/ipc/audits` | Same (questions, score bands and deleting audits: admins only) | ipc_audit_types, ipc_audits, ipc_actions |
 | | Medical Gases (tabs: Cylinders, Sign out / sign in log) | `/ipc/gases` | Same | gas_cylinders, gas_movements |
 | FLEET | Fleet Management | `/fleet` | Managers, admins | vehicles, vdi_checks, vehicle_defects, vehicle_oos |
+| EQUIPMENT | Equipment Defects | `/equipment` | Managers, admins (section `equipment`; delete: admins only) | equipment_defects (refs ED-xxxx); photos in bucket `equipment-defects/` |
 | RESOURCES | Staff (+ Removed staff, Crew, Removed crew tabs) | `/staff` | Managers, admins (only admins manage admin accounts); Crew tabs also with Rota | users, crew_members |
 | | Case Notes | `/case-notes` | Managers, admins | case_notes, case_note_entries |
 | COMPLIANCE CENTRE | Compliance Centre | `/compliance` (tabs: Matrix, Needs attention, Documents and training list (admins)) | Managers, admins; DBS details/files only for HR access (max 4). People = active Dynamo users **and** active crew-list members | compliance_types, compliance_records, compliance_exemptions, compliance_events (each row belongs to `user_id` or `crew_id`); files in bucket `compliance/` |
@@ -116,6 +118,7 @@ Any unknown address sends you to the Dashboard.
 | Vehicle defect on shift | `/defect` (one code for all vehicles; crew pick the registration) | Fault found while out on shift: category, description, safe to continue?, mileage, location, up to 4 photos (bucket `fleet-defects/`) | `/fleet/qr/defect` (A4 poster or 9 stickers, no sign-in) |
 | Out of service (OOS) | `/oos` (one code for all vehicles; `&defect=<id>` links a defect) | Start/finish times, reason, crew names; same code again to go back in service | `/fleet/qr/oos` (A4 poster or 9 stickers, no sign-in) |
 | Vehicle QR sheet | `/fleet/qr/sheet` (`?vehicle=<id>` picks one) | One A4 page per vehicle with all four crew codes: that vehicle's daily check, vehicle defect, out of service, incident report. Needs a manager sign-in (reads `/api/fleet/qr`, which now also returns the shared codes) | Fleet Management → Crew QR forms → Print vehicle sheets |
+| Equipment defect | `/equipment-defect` (`?reg=` pre-selects a vehicle) | Faulty equipment: name, where (vehicle / Luton Base / Stevenage / other), equipment type, serial or asset number, description, safe to use?, taken out of use?, up to 4 photos. URGENT email when not safe. Rate-limited like the vehicle forms | `/equipment/qr` (A4 poster or 9 stickers, no sign-in) |
 | Drug bag | `/drug-bag` | Sign a drug bag out or in | `/medication/qr` |
 | IPC audit | `/ipc-audit` (`?audit=<type id>&station=<station>` or `&vehicle=<reg>` pre-selects) | Fill in any active IPC audit without signing in: name, station / vehicle / what was audited, Yes/No/N/A answers with a note for each No, notes. Scored like manager audits; saved with `source='QR'`. Dates within the last 14 days; Luton Base / Stevenage only; 30 per hour per connection. Setup shows questions, stations and vehicle numbers only | `/ipc/qr` (stickers, 6 per A4; needs a manager sign-in to list them) |
 | Medical gases | `/gases` | Sign an oxygen / Entonox cylinder out (cylinder, name, vehicle) or in (how full). Cylinder list shows no names; expired cylinders can't be signed out; 40 per hour per connection | `/ipc/gases/qr` (A4 poster or 9 stickers, no sign-in) |
@@ -130,7 +133,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v6.3; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v6.4; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -151,6 +154,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | `/api/medication/*`, `/api/med-store/*`, `/api/cd/*` | Medication |
 | `/api/datix/*` | Datix |
 | `/api/fleet/*` | Fleet |
+| `/api/equipment/*` (summary, types, defects, photos), `/api/public/equipment/*` (setup, defect) | Equipment defects |
 | `/api/rota/*` (shifts, copy-week, events, resources, people, availability, vehicle-availability, summary) | Rota |
 | `/api/crew*` (incl. `POST /api/crew/import`, `?preview=1`) | Crew list (Staff → Crew; Resources or Rota) |
 | `/api/ipc/*` (summary, types, settings, audits, actions, gases, gas-movements, qr) | Infection Prevention and Control |
@@ -174,7 +178,7 @@ Each screen talks to the server through these groups. Listed so we can spot left
 | Store | Location | Contents |
 |---|---|---|
 | Postgres (Railway) | Amsterdam | All tables listed in SEED.md section 8, including unused `assets` and `asset_issues` |
-| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `policies/` (policy documents, every version kept), `compliance/` (staff document and certificate copies), `recruitment/` (CVs and pre-employment check copies; deleted with the applicant), `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
+| Bucket dynamo-documents-eu | Amsterdam | `datix/`, `policies/` (policy documents, every version kept), `compliance/` (staff document and certificate copies), `equipment-defects/` (equipment defect photos), `recruitment/` (CVs and pre-employment check copies; deleted with the applicant), `incidents/` (emptied 30 Nov before go-live), `backups/` (database snapshots; latest 30 Nov 14:02, taken just before the test data was cleared) |
 | Old US stores | — | **None left.** US bucket deleted 30 Nov; old US app, US database (Postgres-QGT-) and its volume, and both Dynamo-Rota volumes deleted 30 Nov 17:53 UTC. |
 
 ## 5. Access register (who can get into what)
@@ -274,3 +278,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 5 Dec 2026 | Frontline Rota crew lists: when grades are ticked for a place, other grades are **hidden** until *＋ Show other grades (n)* is chosen in the drop-down (*− Hide other grades* puts it back; someone already booked always shows). Screen only. Previewed on branch `hide-other-grades-preview`. Guide v6.1. No new personal data. | Claude for Darren |
 | 5 Dec 2026 | **Rota compliance check** (Darren: missing or expired, no override, Frontline and Events). `crewComplianceGaps` (uses `complianceStatus`: required & missing, or expired; Not applicable ignored; due soon allowed) and `checkCrewCompliance` (only newly added crew) on shift create (incl. repeats), shift update and event resource save; Copy last week leaves non-compliant crew unfilled (`complianceCleared`). `/api/rota/people` returns `complianceGaps` per crew member; crew drop-downs grey them out with the reason. Already-booked people stay. Previewed on branch `compliance-block-preview`. Guide v6.2. | Claude for Darren |
 | 7 Dec 2026 | **Fleet panel on the main Dashboard** (`FleetDashPanel`): the five Fleet Management cards (from `/api/fleet/summary`) plus a Needs attention list (not-safe defects, off road / maintenance, MOT/service/insurance/tax overdue or due in 30 days; up to 8 lines), links to `/fleet`. Shown only with the Fleet section. Screen only, no new data. Previewed on branch `dash-fleet-preview`. Guide v6.3. | Claude for Darren |
+| 8 Dec 2026 | **Equipment defects** (Darren: type list + serial, own sidebar section, urgent email). New section switch `equipment` (sidebar EQUIPMENT → Equipment Defects `/equipment`). Public QR form `/equipment-defect` (`GET /api/public/equipment/setup`, `POST /api/public/equipment/defect`, multipart, photos checked by file signature, max 4, rate-limited) and print page `/equipment/qr`. New table `equipment_defects` (statuses OPEN / IN_REPAIR / RESOLVED, refs ED-xxxx; in backups/restore); photos in bucket `equipment-defects/`. Managers: `GET/POST /api/equipment/defects`, `PUT /api/equipment/defects/:id`, photos, `DELETE` admins only, `/api/equipment/summary`. URGENT email (`notifyEquipmentDefect`) to admins + managers with the section when not safe; no crew names. GDPR: export `equipmentDefectsReported`, anonymise, retention (names removed from resolved reports after the vehicle checks period), privacy notice. Previewed on branch `equipment-preview`. Guide v6.4. | Claude for Darren |
