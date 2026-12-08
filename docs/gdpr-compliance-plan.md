@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 8 December 2026 (adding accounts)
+
+- Only admins can now add manager or admin accounts (previously managers could add managers). Enforced on the server. Tightens access control (Art. 32); no new personal data.
+
 ## Update — 8 December 2026 (who can open case notes)
 
 - Case Notes moved into the Incident Reporting section. Access now follows the **Incident Reporting** section switch (was Resources, now labelled Staff). Managers with Incident Reporting but not Staff can now read case notes; managers with Staff but not Incident Reporting no longer can. Admins unchanged. Enforced on the server. No new personal data; exports, anonymise and retention for case notes unchanged.
