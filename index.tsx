@@ -4093,6 +4093,8 @@ async function renderPrivacyPage() {
 <h2>Your rights</h2>
 <p>You can ask for a copy of the personal information we hold about you, ask us to correct it, ask us to delete it or restrict how we use it, and object to how we use it. Some rights are limited where we must keep records by law (for example, we may anonymise rather than delete an incident record). We will respond within one month. To make a request, use the contact details above.</p>
 <p>If you are unhappy with how we have handled your information you can complain to the Information Commissioner's Office: <a href="https://ico.org.uk/make-a-complaint/">ico.org.uk/make-a-complaint</a>, telephone 0303 123 1113.</p>
+<hr/>
+<p class="muted">${escapeHtml(copyrightText())} Dynamo and its content, layout and design belong to ${c} and may not be copied or reused without permission.</p>
 </main></body></html>`;
 }
 
@@ -4100,11 +4102,18 @@ async function renderPrivacyPage() {
 // the public /report form) without needing to rebuild the bundled frontend.
 // On phones it sits at the end of the page instead of floating, so it never
 // covers form buttons.
-const PRIVACY_LINK_SNIPPET = `<style>#dyn-privacy-link{position:fixed;right:10px;bottom:8px;z-index:2147483000;font:12px system-ui,sans-serif;color:#555;background:rgba(255,255,255,.85);padding:3px 8px;border-radius:6px;text-decoration:underline}@media (max-width:700px){#root{height:auto;min-height:100%}#dyn-privacy-link{position:static;display:block;width:max-content;margin:12px auto 20px;background:none}}</style><a id="dyn-privacy-link" href="/privacy" target="_blank" rel="noopener">Privacy notice</a>`;
+// Copyright line shown with the privacy link (Darren, 8 Dec 2026).
+function copyrightText() {
+  return `© ${new Date().getFullYear()} ${PRIVACY.controller}. All rights reserved.`;
+}
+function privacyLinkSnippet() {
+  return `<style>#dyn-privacy-link{position:fixed;right:10px;bottom:8px;z-index:2147483000;font:12px system-ui,sans-serif;color:#555;background:rgba(255,255,255,.85);padding:3px 8px;border-radius:6px}#dyn-privacy-link a{color:inherit;text-decoration:underline}@media (max-width:700px){#root{height:auto;min-height:100%}#dyn-privacy-link{position:static;display:block;width:max-content;max-width:94vw;text-align:center;margin:12px auto 20px;background:none}}</style><div id="dyn-privacy-link"><span>${escapeHtml(copyrightText())}</span> · <a href="/privacy" target="_blank" rel="noopener">Privacy notice</a></div>`;
+}
 
 function injectPrivacyLink(html: string) {
   const i = html.lastIndexOf("</body>");
-  return i === -1 ? html + PRIVACY_LINK_SNIPPET : html.slice(0, i) + PRIVACY_LINK_SNIPPET + html.slice(i);
+  const snip = privacyLinkSnippet();
+  return i === -1 ? html + snip : html.slice(0, i) + snip + html.slice(i);
 }
 
 const GDPR_ADMIN_PAGE = `<!doctype html><html lang="en-GB"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width, initial-scale=1"/>
