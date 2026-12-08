@@ -12054,13 +12054,9 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
     if (path === "/api/staff" && method === "POST") {
       const auth = await getAuth(req);
       if (!auth) return json({ error: "Unauthorized" }, 401);
-      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      // Only admins can add manager or admin accounts (Darren, 8 Dec 2026).
+      if (!isAdmin(auth)) return json({ error: "Only an admin can add a manager or admin." }, 403);
       const body = await req.json();
-      // Only admins can create admin accounts (admins hold the data
-      // protection tools, so a manager must not be able to make one).
-      if (body.role === "ADMIN" && !isAdmin(auth)) {
-        return json({ error: "Only an admin can create an admin account." }, 403);
-      }
       // No default password: use the one given (if strong enough) or
       // generate a one-off temporary password and show it once.
       // No password given: the account gets an unusable random password and an

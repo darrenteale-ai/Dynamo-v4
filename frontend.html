@@ -4331,7 +4331,7 @@ function Staff() {
           {emailOn && me?.role === 'ADMIN' && <button className="btn btn-ghost" onClick={handleInviteAll}>✉ Email invites to everyone not set up</button>}
           {tab === 'current' && <button className="btn btn-ghost" onClick={() => setImporting(true)}>Import crew from spreadsheet</button>}
           {tab === 'current' && <button className="btn btn-ghost" onClick={() => setEditingCrew('new')}>+ Add crew member</button>}
-          {tab !== 'crewRemoved' && <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add manager or admin</button>}
+          {tab !== 'crewRemoved' && me?.role === 'ADMIN' && <button className="btn btn-primary" onClick={() => setEditing('new')}>+ Add manager or admin</button>}
         </div>
       </div>
 
