@@ -1139,7 +1139,7 @@ function fmtTime(d) {
 
 // Sidebar sections a manager can be given (admins always have all of them).
 const MENU_SECTIONS = [
-  { key: 'safety', label: 'Safety & Compliance', hint: 'Incidents, corrective actions, safety alerts' },
+  { key: 'safety', label: 'Incident Reporting', hint: 'Incidents, corrective actions, safety alerts' },
   { key: 'meetings', label: "Managers' Meetings", hint: 'Daily and weekly meetings' },
   { key: 'medication', label: 'Medication', hint: 'Drug bags, medication store, controlled drugs register' },
   { key: 'datix', label: 'Datix', hint: 'Datix dashboard and documents (opening documents also needs Datix access)' },
@@ -1163,11 +1163,11 @@ function buildNav(user) {
   const nav = [];
   nav.push({ section: null, items: [{ to: '/dashboard', label: 'Main Dashboard', icon: '📊' }] });
   const safety = [
-    { to: '/incidents', label: 'Incident Reporting', icon: '🚨' },
+    { to: '/incidents', label: 'Incident Reports', icon: '🚨' },
   ];
   if (isAdmin) safety.push({ to: '/actions', label: 'Corrective Actions', icon: '✅' });
   safety.push({ to: '/safety-alerts', label: 'Safety Alerts', icon: '⚠️' });
-  if (canUse(user, 'safety')) nav.push({ section: 'SAFETY & COMPLIANCE', items: safety });
+  if (canUse(user, 'safety')) nav.push({ section: 'INCIDENT REPORTING', items: safety });
   if (isAdmin && canUse(user, 'meetings')) {
     nav.push({ section: "MANAGERS' MEETINGS", items: [
       { to: '/meetings/daily', label: 'Daily Meeting', icon: '🗓️' },
@@ -1259,7 +1259,8 @@ function Layout({ children }) {
     if (currentSection && !openSections[currentSection]) saveOpen({ ...openSections, [currentSection]: true });
   }, [currentSection]);
   const toggleSection = (sec) => saveOpen({ ...openSections, [sec]: !openSections[sec] });
-  const pageTitle = location.pathname.startsWith('/meetings/daily') ? 'Daily Meeting'
+  const pageTitle = (location.pathname === '/dashboard' || location.pathname === '/') ? 'Main Dashboard'
+    : location.pathname.startsWith('/meetings/daily') ? 'Daily Meeting'
     : location.pathname.startsWith('/meetings/weekly') ? 'Weekly Meeting'
     : location.pathname.startsWith('/fleet') ? 'Fleet Management'
     : location.pathname.startsWith('/equipment') ? 'Equipment Defects'
@@ -1281,7 +1282,7 @@ function Layout({ children }) {
     : location.pathname.startsWith('/compliance') ? 'Compliance Centre'
     : location.pathname.startsWith('/recruitment') ? 'Recruitment Centre'
     : location.pathname.startsWith('/system') ? 'System Health'
-    : location.pathname.startsWith('/backups') ? 'Backups' : 'Incident Reporting';
+    : location.pathname.startsWith('/backups') ? 'Backups' : 'Incident Reports';
 
   return (
     <div className="app-shell">
@@ -6177,7 +6178,7 @@ function EmailSettingsCard() {
             <input type="checkbox" checked={st.newIncidentEmails !== false} disabled={!!busy} onChange={(e) => act('save', () => api.saveEmailSettings({ newIncidentEmails: e.target.checked }), (r) => `New incident emails turned ${r.newIncidentEmails ? 'on' : 'off'}.`)} />
             Email managers when a new incident is reported
           </label>
-          <p className="muted" style={{ fontSize: 13, marginTop: -4 }}>Goes to admins and managers with the Safety &amp; Compliance section{typeof st.newIncidentRecipients === 'number' ? ` (${st.newIncidentRecipients} people now)` : ''}. Urgent and high-severity reports get their own alert instead.</p>
+          <p className="muted" style={{ fontSize: 13, marginTop: -4 }}>Goes to admins and managers with the Incident Reporting section{typeof st.newIncidentRecipients === 'number' ? ` (${st.newIncidentRecipients} people now)` : ''}. Urgent and high-severity reports get their own alert instead.</p>
           <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
             <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy || !st.enabled} onClick={() => act('test', api.testEmail, (r) => `Test email sent to ${r.to}. Check your inbox.`)}>{busy === 'test' ? <><Spinner /> Sending…</> : 'Send me a test email'}</button>
             <button type="button" className="btn btn-ghost btn-sm" disabled={!!busy || !st.enabled} onClick={() => act('digest', api.sendDigestNow, (r) => `Weekly summary sent to ${r.recipientCount} manager${r.recipientCount === 1 ? '' : 's'} and admins.`)}>{busy === 'digest' ? <><Spinner /> Sending…</> : 'Send weekly summary now'}</button>
@@ -6849,7 +6850,7 @@ function Incidents() {
   return (
     <div>
       <div className="page-header">
-        <h1>Incident Reporting</h1>
+        <h1>Incident Reports</h1>
         <div>
           <button className="btn btn-ghost" onClick={() => setShowQr(true)} style={{ marginRight: 8 }}>
             Show QR code

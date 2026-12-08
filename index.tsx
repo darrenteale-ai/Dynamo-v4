@@ -708,7 +708,7 @@ ${link}`,
       `<p><strong>Reference:</strong> ${escapeHtml(o.ref)}<br/><strong>Category:</strong> ${escapeHtml(cat)}<br/>` +
       `<strong>Location:</strong> ${escapeHtml(o.location || "Not specified")}<br/><strong>When it happened:</strong> ${escapeHtml(when)}<br/>` +
       `<strong>Reported:</strong> ${escapeHtml(o.via)}</p>` +
-      `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600">Open Incident Reporting</a></p>` +
+      `<p><a href="${escapeHtml(link)}" style="display:inline-block;background:#2563eb;color:#fff;padding:10px 18px;border-radius:6px;text-decoration:none;font-weight:600">Open Incident Reports</a></p>` +
       `<p>The description isn't included in emails; read it in Dynamo.</p>`,
     "New incident"
   );
@@ -2070,7 +2070,7 @@ function signToken(user: any, via?: string) {
 // Enforced here on the server for every request, not just by hiding menus.
 const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment", "rota", "ipc", "equipment"] as const;
 const MENU_SECTION_LABELS: Record<string, string> = {
-  safety: "Safety & Compliance", meetings: "Managers' Meetings", medication: "Medication",
+  safety: "Incident Reporting", meetings: "Managers' Meetings", medication: "Medication",
   datix: "Datix", fleet: "Fleet", resources: "Resources", policies: "Policy Centre",
   compliance: "Compliance Centre", recruitment: "Recruitment Centre", rota: "Rota", ipc: "Infection Prevention and Control",
   equipment: "Equipment",
@@ -6137,7 +6137,7 @@ async function handlePolicyRequest(req: Request, url: URL, path: string, method:
 
   // Incident links (incident pages also need the Safety & Compliance section).
   if (path === "/api/policies/incident-links") {
-    if (!canUseSafety(auth)) return json({ error: "You don't have access to Safety & Compliance." }, 403);
+    if (!canUseSafety(auth)) return json({ error: "You don't have access to Incident Reporting." }, 403);
     if (method === "GET") {
       const incidentId = Number(url.searchParams.get("incidentId"));
       if (!Number.isInteger(incidentId)) return json({ error: "Missing incident" }, 400);
