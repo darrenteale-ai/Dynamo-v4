@@ -2071,7 +2071,7 @@ function signToken(user: any, via?: string) {
 const MENU_SECTIONS = ["safety", "meetings", "medication", "datix", "fleet", "resources", "policies", "compliance", "recruitment", "rota", "ipc", "equipment"] as const;
 const MENU_SECTION_LABELS: Record<string, string> = {
   safety: "Incident Reporting", meetings: "Managers' Meetings", medication: "Medication",
-  datix: "Datix", fleet: "Fleet", resources: "Resources", policies: "Policy Centre",
+  datix: "Datix", fleet: "Fleet", resources: "Staff", policies: "Policy Centre",
   compliance: "Compliance Centre", recruitment: "Recruitment Centre", rota: "Rota", ipc: "Infection Prevention and Control",
   equipment: "Equipment",
 };
@@ -2086,7 +2086,9 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   // Staff names are needed by pickers on other pages (responsible manager,
   // meeting attendees, witnesses), so the plain current-staff list stays open.
   if (path === "/api/staff" && method === "GET" && url.searchParams.get("removed") !== "1") return null;
-  if (path.startsWith("/api/staff") || path.startsWith("/api/case-notes")) return ["resources"];
+  if (path.startsWith("/api/staff")) return ["resources"];
+  // Case notes sit in the Incident Reporting section (8 Dec 2026).
+  if (path.startsWith("/api/case-notes")) return ["safety"];
   // The crew list lives on the Staff page but is also used to fill the rota.
   if (path.startsWith("/api/crew")) return ["resources", "rota"];
   // The rota picks call signs from the vehicle list.

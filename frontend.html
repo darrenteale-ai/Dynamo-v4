@@ -1139,12 +1139,12 @@ function fmtTime(d) {
 
 // Sidebar sections a manager can be given (admins always have all of them).
 const MENU_SECTIONS = [
-  { key: 'safety', label: 'Incident Reporting', hint: 'Incidents, corrective actions, safety alerts' },
+  { key: 'safety', label: 'Incident Reporting', hint: 'Incidents, corrective actions, safety alerts, case notes' },
   { key: 'meetings', label: "Managers' Meetings", hint: 'Daily and weekly meetings' },
   { key: 'medication', label: 'Medication', hint: 'Drug bags, medication store, controlled drugs register' },
   { key: 'datix', label: 'Datix', hint: 'Datix dashboard and documents (opening documents also needs Datix access)' },
   { key: 'fleet', label: 'Fleet', hint: 'Vehicles, daily checks, defects' },
-  { key: 'resources', label: 'Resources', hint: 'Staff accounts and case notes' },
+  { key: 'resources', label: 'Staff', hint: 'Staff accounts, crew list and password resets' },
   { key: 'policies', label: 'Policy Centre', hint: 'Company policies, versions, approvals and review dates' },
   { key: 'compliance', label: 'Compliance Centre', hint: 'Staff documents (DBS, registration, licence, right to work, ID) and mandatory training with expiry dates' },
   { key: 'recruitment', label: 'Recruitment Centre', hint: 'Vacancies, applicants, pre-employment checks and the online application form' },
@@ -1167,6 +1167,7 @@ function buildNav(user) {
   ];
   if (isAdmin) safety.push({ to: '/actions', label: 'Corrective Actions', icon: '✅' });
   safety.push({ to: '/safety-alerts', label: 'Safety Alerts', icon: '⚠️' });
+  if (isAdmin) safety.push({ to: '/case-notes', label: 'Case Notes', icon: '📝' });
   if (canUse(user, 'safety')) nav.push({ section: 'INCIDENT REPORTING', items: safety });
   if (isAdmin && canUse(user, 'meetings')) {
     nav.push({ section: "MANAGERS' MEETINGS", items: [
@@ -1212,9 +1213,8 @@ function buildNav(user) {
     ] });
   }
   if (isAdmin && canUse(user, 'resources')) {
-    nav.push({ section: 'RESOURCES', items: [
+    nav.push({ section: 'STAFF', items: [
       { to: '/staff', label: 'Staff', icon: '👤' },
-      { to: '/case-notes', label: 'Case Notes', icon: '📝' },
     ] });
   }
   if (isAdmin && canUse(user, 'compliance')) {
@@ -14684,7 +14684,7 @@ function AppRoutes() {
                 <Route path="/meetings/:type" element={<AdminRoute section="meetings"><MeetingsList /></AdminRoute>} />
                 <Route path="/meetings/:type/:id" element={<AdminRoute section="meetings"><MeetingEditor /></AdminRoute>} />
                 <Route path="/staff" element={<AdminRoute section="resources"><Staff /></AdminRoute>} />
-                <Route path="/case-notes" element={<AdminRoute section="resources"><CaseNotes /></AdminRoute>} />
+                <Route path="/case-notes" element={<AdminRoute section="safety"><CaseNotes /></AdminRoute>} />
                 <Route path="/policies" element={<AdminRoute section="policies"><PolicyCentre /></AdminRoute>} />
                 <Route path="/compliance" element={<AdminRoute section="compliance"><ComplianceCentre /></AdminRoute>} />
                 <Route path="/recruitment" element={<AdminRoute section="recruitment"><RecruitmentCentre /></AdminRoute>} />
