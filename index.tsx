@@ -1167,6 +1167,8 @@ async function ensureSchema() {
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_auto BOOLEAN NOT NULL DEFAULT TRUE`;
   // Email managers about every new incident report (3 Dec 2026).
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS new_incident_emails BOOLEAN NOT NULL DEFAULT TRUE`;
+  // Rota compliance check on/off (10 Dec 2026, Darren: on hold for now, so it starts off).
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS rota_compliance_check BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_last_sent_at TIMESTAMPTZ`;
   await sql`
     CREATE TABLE IF NOT EXISTS backup_jobs (
@@ -6783,8 +6785,15 @@ function serializeCrew(r: any) {
 // required document or training missing, or anything expired, can't be newly added to
 // a shift or event place. Items marked Not applicable don't count; "due soon" is allowed.
 // No override. Returns crew id -> list like ["DBS check (enhanced) missing", "Basic life support expired"].
+// 10 Dec 2026: the check can be put on hold (app_settings.rota_compliance_check, admins).
+// When it's off, nobody has gaps, so crew can be booked whatever their record says.
+async function rotaComplianceOn(): Promise<boolean> {
+  const [st] = await sql`SELECT rota_compliance_check FROM app_settings WHERE id = 1`;
+  return st?.rota_compliance_check === true;
+}
 async function crewComplianceGaps(crewIds: number[]): Promise<Map<number, string[]>> {
   const out = new Map<number, string[]>();
+  if (!(await rotaComplianceOn())) return out;
   const ids = [...new Set(crewIds.filter((x) => Number.isFinite(x)))];
   if (!ids.length) return out;
   const types = await complianceTypes();
@@ -7095,6 +7104,22 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const [r] = await sql`UPDATE crew_members SET removed_at = NULL, active = TRUE, updated_at = now() WHERE id = ${id} RETURNING *`;
       return json(serializeCrew(r));
     }
+  }
+
+  // ---- Rota settings: compliance check on hold or on ----
+  if (path === "/api/rota/settings" && method === "GET") {
+    return json({ complianceCheck: await rotaComplianceOn() });
+  }
+  if (path === "/api/rota/settings" && method === "PUT") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can change this." }, 403);
+    const b = await req.json().catch(() => ({}));
+    if (typeof b.complianceCheck !== "boolean") return json({ error: "complianceCheck must be true or false" }, 400);
+    const before = await rotaComplianceOn();
+    await sql`UPDATE app_settings SET rota_compliance_check = ${b.complianceCheck} WHERE id = 1`;
+    if (before !== b.complianceCheck) {
+      await logGdpr(auth, "ROTA_COMPLIANCE_CHECK", b.complianceCheck ? "Rota compliance check turned ON" : "Rota compliance check put ON HOLD");
+    }
+    return json({ complianceCheck: b.complianceCheck });
   }
 
   // ---- People and availability for pickers ----

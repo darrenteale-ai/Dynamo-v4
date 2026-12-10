@@ -850,6 +850,8 @@ const api = {
   removeCrew: (id) => request(`/crew/${id}/remove`, { method: 'POST' }),
   restoreCrew: (id) => request(`/crew/${id}/restore`, { method: 'POST' }),
   rotaPeople: () => request('/rota/people'),
+  rotaSettings: () => request('/rota/settings'),
+  setRotaSettings: (body) => request('/rota/settings', { method: 'PUT', body: JSON.stringify(body) }),
   rotaAvailability: (params) => request('/rota/availability', { params }),
   rotaVehicleAvailability: (params) => request('/rota/vehicle-availability', { params }),
   listRotaShifts: (params) => request('/rota/shifts', { params }),
@@ -11761,6 +11763,36 @@ function CrewModal({ crew, onClose, onSaved }) {
 }
 
 // ---- Frontline Rota ----
+// Compliance Centre check for the rotas: on or on hold (admins switch it).
+function RotaComplianceBar({ onChanged }) {
+  const { user } = useAuth();
+  const [on, setOn] = useState(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.rotaSettings().then((r) => setOn(!!r.complianceCheck)).catch(() => {}); }, []);
+  if (on === null) return null;
+  async function flip() {
+    const next = !on;
+    if (!window.confirm(next
+      ? 'Turn the compliance check ON?\n\nCrew with anything required missing or expired in the Compliance Centre will be greyed out and can\'t be newly added to shifts or events. People already booked stay.'
+      : 'Put the compliance check ON HOLD?\n\nCrew can be added to shifts and events whatever their Compliance Centre record says.')) return;
+    setBusy(true);
+    try { const r = await api.setRotaSettings({ complianceCheck: next }); setOn(!!r.complianceCheck); onChanged && onChanged(); }
+    catch (e) { alert(e.message || 'Failed'); } finally { setBusy(false); }
+  }
+  return (
+    <div className="no-print" style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', margin: '0 0 12px', padding: '8px 12px', borderRadius: 8, fontSize: 13,
+      background: on ? '#ecfdf5' : '#fffbeb', border: `1px solid ${on ? '#a7f3d0' : '#fde68a'}` }}>
+      <span><strong>Compliance Centre check: {on ? 'On' : 'On hold'}</strong>{' — '}
+        {on ? "crew with anything missing or expired can't be newly added." : 'crew can be added whatever their Compliance Centre record says.'}</span>
+      {user?.role === 'ADMIN' && (
+        <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={flip} disabled={busy}>
+          {on ? 'Put on hold' : 'Turn check on'}
+        </button>
+      )}
+    </div>
+  );
+}
+
 function FrontlineRota() {
   const [mon, setMon] = useState(() => mondayOf(new Date()));
   const [shifts, setShifts] = useState(null);
@@ -11817,6 +11849,7 @@ function FrontlineRota() {
           <button className="btn btn-primary" onClick={() => setEditing({ new: true, date: from >= today ? from : today, vehicleId: vehicles.find((v) => v.active)?.id || null })}>+ Add shift</button>
         </div>
       </div>
+      <RotaComplianceBar onChanged={() => api.rotaPeople().then(setPeople).catch(() => {})} />
       {error && <div className="error-banner">{error}</div>}
       {msg && <div className="success-banner no-print">{msg}</div>}
       <div className="kpi-grid no-print">
@@ -12073,6 +12106,7 @@ function EventsRota() {
           <button className="btn btn-primary" onClick={() => setEditingEvent('new')}>+ New event</button>
         </div>
       </div>
+      <RotaComplianceBar onChanged={() => api.rotaPeople().then(setPeople).catch(() => {})} />
       {error && <div className="error-banner">{error}</div>}
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
         {range === 'week' && (
