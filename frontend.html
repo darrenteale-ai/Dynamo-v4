@@ -852,6 +852,8 @@ const api = {
   rotaPeople: () => request('/rota/people'),
   rotaSettings: () => request('/rota/settings'),
   setRotaSettings: (body) => request('/rota/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  goldenRules: () => request('/rota/golden-rules'),
+  setGoldenRules: (body) => request('/rota/golden-rules', { method: 'PUT', body: JSON.stringify(body) }),
   rotaAvailability: (params) => request('/rota/availability', { params }),
   rotaVehicleAvailability: (params) => request('/rota/vehicle-availability', { params }),
   listRotaShifts: (params) => request('/rota/shifts', { params }),
@@ -6286,6 +6288,55 @@ function EmailSettingsCard() {
   );
 }
 
+// Golden rules for rota staff allocation (Darren, 10 Dec 2026). Never broken; no override.
+function GoldenRulesCard({ admin }) {
+  const [hours, setHours] = useState('');
+  const [days, setDays] = useState('7');
+  const [saved, setSaved] = useState(null);
+  const [err, setErr] = useState('');
+  const [ok, setOk] = useState('');
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { api.goldenRules().then((r) => { setSaved(r); setHours(r.maxHours == null ? '' : String(r.maxHours)); setDays(String(r.maxHoursDays || 7)); }).catch(() => {}); }, []);
+  async function save(e) {
+    e.preventDefault(); setErr(''); setOk('');
+    if (!window.confirm(hours === ''
+      ? 'Remove the maximum hours limit? Crew could then be booked for any number of hours.'
+      : `Set the golden rule to a maximum of ${hours} hours in any ${days} days in a row?\n\nFrom now on nobody can be booked on the Frontline or Events Rota past this, and there's no override. People already booked stay where they are.`)) return;
+    setBusy(true);
+    try { const r = await api.setGoldenRules({ maxHours: hours === '' ? null : Number(hours), maxHoursDays: Number(days) }); setSaved(r); setOk('Saved.'); }
+    catch (e2) { setErr(e2.message || 'Could not save'); } finally { setBusy(false); }
+  }
+  if (!saved) return null;
+  return (
+    <div className="card" style={{ maxWidth: 560, marginTop: 20 }}>
+      <div className="settings-section-title">Golden rules — rota staff allocation</div>
+      <p className="muted" style={{ marginTop: -4, marginBottom: 12, fontSize: 13 }}>
+        Golden rules can never be broken: Dynamo refuses any booking on the Frontline or Events Rota that would break one, for everyone, with no override. They still apply when the Compliance Centre check is on hold.
+      </p>
+      <div style={{ fontWeight: 600, marginBottom: 6 }}>1. Maximum hours</div>
+      {admin ? (
+        <form onSubmit={save}>
+          {err && <div className="error-banner">{err}</div>}
+          {ok && <div className="success-banner">{ok}</div>}
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>No more than</span>
+            <input type="number" min="1" max="744" step="0.5" value={hours} onChange={(e) => setHours(e.target.value)} placeholder="not set" style={{ width: 90 }} aria-label="Maximum hours" />
+            <span>hours in any</span>
+            <input type="number" min="1" max="31" step="1" value={days} onChange={(e) => setDays(e.target.value)} style={{ width: 70 }} aria-label="Number of days" />
+            <span>days in a row</span>
+            <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
+          </div>
+          <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+            Frontline and Events hours count together; cancelled shifts don't count. For a 4 on / 4 off pattern use 8 days; for a normal week use 7. Leave the hours blank to switch the limit off. One limit for everyone for now.
+          </p>
+        </form>
+      ) : (
+        <div>{saved.maxHours == null ? <span className="muted">Not set yet.</span> : <span>No more than <strong>{saved.maxHours} hours</strong> in any <strong>{saved.maxHoursDays} days</strong> in a row. Only an admin can change this.</span>}</div>
+      )}
+    </div>
+  );
+}
+
 function Settings() {
   const { user, refreshUser } = useAuth();
   const isAdmin = isMgrOrAdmin(user?.role);
@@ -6478,6 +6529,8 @@ function Settings() {
       </div>
 
       <TwoFactorSettingsCard />
+
+      {(user?.role === 'ADMIN' || canUse(user, 'rota')) && <GoldenRulesCard admin={user?.role === 'ADMIN'} />}
 
       {isAdmin && (
         <div className="card" style={{ maxWidth: 560, marginTop: 20 }}>
@@ -11768,7 +11821,8 @@ function RotaComplianceBar({ onChanged }) {
   const { user } = useAuth();
   const [on, setOn] = useState(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.rotaSettings().then((r) => setOn(!!r.complianceCheck)).catch(() => {}); }, []);
+  const [golden, setGolden] = useState(null);
+  useEffect(() => { api.rotaSettings().then((r) => setOn(!!r.complianceCheck)).catch(() => {}); api.goldenRules().then(setGolden).catch(() => {}); }, []);
   if (on === null) return null;
   async function flip() {
     const next = !on;
@@ -11788,6 +11842,11 @@ function RotaComplianceBar({ onChanged }) {
         <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto' }} onClick={flip} disabled={busy}>
           {on ? 'Put on hold' : 'Turn check on'}
         </button>
+      )}
+      {golden && golden.maxHours != null && (
+        <div style={{ flexBasis: '100%', borderTop: '1px solid rgba(0,0,0,.08)', paddingTop: 6 }}>
+          <strong>Golden rule:</strong> nobody can be booked for more than {golden.maxHours} hours in any {golden.maxHoursDays} days in a row (Frontline and Events together). No override.
+        </div>
       )}
     </div>
   );
@@ -11827,7 +11886,7 @@ function FrontlineRota() {
     if (!confirm(`Copy every shift from the week of ${weekLabel(addDays(mon, -7))} into this week? The copies are saved as Draft. Anyone already busy this week is left off (their place shows unfilled).`)) return;
     try {
       const r = await api.copyRotaWeek({ fromWeek: localDateStr(addDays(mon, -7)), toWeek: from });
-      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}${r.vehiclesCleared ? `; ${r.vehiclesCleared} shift${r.vehiclesCleared === 1 ? '' : 's'} left without a vehicle because it's already in use then` : ''}${r.complianceCleared ? `; ${r.complianceCleared} crew place${r.complianceCleared === 1 ? '' : 's'} left unfilled because the person's Compliance Centre record isn't complete` : ''}.`);
+      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}${r.vehiclesCleared ? `; ${r.vehiclesCleared} shift${r.vehiclesCleared === 1 ? '' : 's'} left without a vehicle because it's already in use then` : ''}${r.complianceCleared ? `; ${r.complianceCleared} crew place${r.complianceCleared === 1 ? '' : 's'} left unfilled because the person's Compliance Centre record isn't complete` : ''}${r.goldenCleared ? `; ${r.goldenCleared} crew place${r.goldenCleared === 1 ? '' : 's'} left unfilled because the person would go over the golden rule maximum hours` : ''}.`);
       load();
     } catch (err) { alert(err.message); }
   }

@@ -1169,6 +1169,9 @@ async function ensureSchema() {
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS new_incident_emails BOOLEAN NOT NULL DEFAULT TRUE`;
   // Rota compliance check on/off (10 Dec 2026, Darren: on hold for now, so it starts off).
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS rota_compliance_check BOOLEAN NOT NULL DEFAULT FALSE`;
+  // Golden rule 1 (10 Dec 2026): maximum hours in any N days in a row. NULL hours = not set yet.
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS golden_max_hours NUMERIC(6,2)`;
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS golden_max_hours_days INT NOT NULL DEFAULT 7`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_last_sent_at TIMESTAMPTZ`;
   await sql`
     CREATE TABLE IF NOT EXISTS backup_jobs (
@@ -6880,6 +6883,76 @@ async function personNames(keys: string[]) {
 }
 
 // Checks the chosen people exist, aren't chosen twice and aren't booked elsewhere.
+// ======================= GOLDEN RULES (rota staff allocation) =======================
+// Darren, 10 Dec 2026: golden rules must never be broken. They are checked on the server
+// for every way someone can be put on the rota (new shift incl. repeat copies, shift edit,
+// Copy last week, event places). No override for anyone, and the Compliance Centre on/off
+// switch doesn't affect them. Add any new golden rule to checkGoldenRules below and to
+// the guide's Rota section and SEED.md §5a.
+//
+// Golden rule 1 — maximum hours: nobody may be booked for more than the set number of hours
+// in any run of N days in a row (both set by an admin in Settings; Frontline and Events
+// hours count together; cancelled shifts/events don't count). Not enforced until set.
+async function goldenMaxHours(): Promise<{ hours: number | null; days: number }> {
+  const [st] = await sql`SELECT golden_max_hours, golden_max_hours_days FROM app_settings WHERE id = 1`;
+  const hours = st?.golden_max_hours == null ? null : Number(st.golden_max_hours);
+  return { hours: hours && hours > 0 ? hours : null, days: Math.max(1, Math.min(31, Number(st?.golden_max_hours_days) || 7)) };
+}
+type Span = { start: number; end: number };
+// Most hours worked in any window of windowMs that overlaps one of the new spans.
+function peakWindowHours(all: Span[], fresh: Span[], windowMs: number): { hours: number; from: number } {
+  let best = { hours: 0, from: 0 };
+  const starts = new Set<number>();
+  for (const a of all) { starts.add(a.start); starts.add(a.end - windowMs); }
+  for (const w0 of starts) {
+    const w1 = w0 + windowMs;
+    if (!fresh.some((f) => f.start < w1 && f.end > w0)) continue;
+    let ms = 0;
+    for (const a of all) ms += Math.max(0, Math.min(a.end, w1) - Math.max(a.start, w0));
+    const h = ms / 3600000;
+    if (h > best.hours + 1e-9) best = { hours: h, from: w0 };
+  }
+  return best;
+}
+async function personSpans(key: string, from: Date, to: Date, ex: { excludeShiftId?: number | null; excludeResourceId?: number | null }): Promise<Span[]> {
+  const crewId = key.startsWith("c:") ? Number(key.slice(2)) : null;
+  const userId = key.startsWith("u:") ? Number(key.slice(2)) : null;
+  const exShift = ex.excludeShiftId ?? null, exRes = ex.excludeResourceId ?? null;
+  const a = await sql`
+    SELECT s.start_at, s.end_at FROM rota_shift_crew c JOIN rota_shifts s ON s.id = c.shift_id
+    WHERE s.status <> 'CANCELLED' AND ((${crewId}::int IS NOT NULL AND c.crew_id = ${crewId}) OR (${userId}::int IS NOT NULL AND c.user_id = ${userId}))
+      AND s.start_at < ${to} AND s.end_at > ${from} AND (${exShift}::int IS NULL OR s.id <> ${exShift})
+  `;
+  const b = await sql`
+    SELECT r.start_at, r.end_at FROM rota_event_places p JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
+    WHERE e.status <> 'CANCELLED' AND ((${crewId}::int IS NOT NULL AND p.crew_id = ${crewId}) OR (${userId}::int IS NOT NULL AND p.user_id = ${userId}))
+      AND r.start_at < ${to} AND r.end_at > ${from} AND (${exRes}::int IS NULL OR r.id <> ${exRes})
+  `;
+  return [...(a as any[]), ...(b as any[])].map((r) => ({ start: new Date(r.start_at).getTime(), end: new Date(r.end_at).getTime() }));
+}
+const fmtHours = (h: number) => (Math.round(h * 10) / 10).toString().replace(/\.0$/, "");
+// people: who to check; spans: the new times they'd work (all repeat copies together).
+async function checkGoldenRules(people: (string | null)[], spans: { start: Date; end: Date }[], ex: { excludeShiftId?: number | null; excludeResourceId?: number | null } = {}): Promise<string | null> {
+  const keys = [...new Set(people.filter(Boolean) as string[])];
+  if (!keys.length || !spans.length) return null;
+  const rule = await goldenMaxHours();
+  if (rule.hours == null) return null;
+  const windowMs = rule.days * 86400000;
+  const fresh: Span[] = spans.map((x) => ({ start: x.start.getTime(), end: x.end.getTime() }));
+  const from = new Date(Math.min(...fresh.map((f) => f.start)) - windowMs);
+  const to = new Date(Math.max(...fresh.map((f) => f.end)) + windowMs);
+  const names = await personNames(keys);
+  for (const k of keys) {
+    const peak = peakWindowHours([...(await personSpans(k, from, to, ex)), ...fresh], fresh, windowMs);
+    if (peak.hours > rule.hours + 1e-9) {
+      const d0 = new Date(Math.max(peak.from, 0)).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short" });
+      return `Golden rule: ${names.get(k) || "This person"} can't be booked — that would be ${fmtHours(peak.hours)} hours in ${rule.days} day${rule.days === 1 ? "" : "s"} (from ${d0}), and the most allowed is ${fmtHours(rule.hours)} hours in any ${rule.days} day${rule.days === 1 ? "" : "s"} in a row.`;
+    }
+  }
+  return null;
+}
+// ===================================================================================
+
 // Only crew can be allocated on the rotas (5 Dec 2026, Darren). Managers/admins already booked in a place
 // can stay there (so old shifts still save), but can't be newly added.
 function checkCrewOnly(keys: (string | null)[], existing: (string | null)[] = []): string | null {
@@ -7122,6 +7195,27 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     return json({ complianceCheck: b.complianceCheck });
   }
 
+  // ---- Golden rules (set in Settings by admins) ----
+  if (path === "/api/rota/golden-rules" && method === "GET") {
+    const g = await goldenMaxHours();
+    return json({ maxHours: g.hours, maxHoursDays: g.days });
+  }
+  if (path === "/api/rota/golden-rules" && method === "PUT") {
+    if (!isAdmin(auth)) return json({ error: "Only an admin can change the golden rules." }, 403);
+    const b = await req.json().catch(() => ({}));
+    const hours = b.maxHours === null || b.maxHours === "" ? null : Number(b.maxHours);
+    const days = Math.round(Number(b.maxHoursDays));
+    if (hours !== null && (!Number.isFinite(hours) || hours < 1 || hours > 744)) return json({ error: "Maximum hours must be between 1 and 744, or left blank." }, 400);
+    if (!Number.isFinite(days) || days < 1 || days > 31) return json({ error: "The number of days must be between 1 and 31." }, 400);
+    const before = await goldenMaxHours();
+    await sql`UPDATE app_settings SET golden_max_hours = ${hours === null ? null : Math.round(hours * 100) / 100}, golden_max_hours_days = ${days} WHERE id = 1`;
+    const after = await goldenMaxHours();
+    if (before.hours !== after.hours || before.days !== after.days) {
+      await logGdpr(auth, "GOLDEN_RULE_CHANGED", `Maximum hours: ${before.hours == null ? "not set" : `${before.hours}h in ${before.days} days`} → ${after.hours == null ? "not set" : `${after.hours}h in ${after.days} days`}`);
+    }
+    return json({ maxHours: after.hours, maxHoursDays: after.days });
+  }
+
   // ---- People and availability for pickers ----
   if (path === "/api/rota/people" && method === "GET") return json(await rotaPeople());
   if (path === "/api/rota/availability" && method === "GET") {
@@ -7212,6 +7306,11 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const err = checkCrewOnly(crew) || (d === 0 ? await checkCrewCompliance(crew) : null) || await checkRotaPeople(crew, s, e, {}, status);
       if (err) return json({ error: offsets.length > 1 ? `${err} (on ${new Date(s).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short" })})` : err }, 400);
     }
+    // Golden rules: all copies count together.
+    if (status !== "CANCELLED") {
+      const gErr = await checkGoldenRules(crew, offsets.map((d) => ({ start: new Date(t.start!.getTime() + d * 86400000), end: new Date(t.end!.getTime() + d * 86400000) })));
+      if (gErr) return json({ error: gErr, goldenRule: true }, 400);
+    }
     // Locked vehicle: needs a reason and comment (applies to every copy when repeating).
     const override = cleanVehicleOverride(b.vehicleOverride);
     const lockedOn = new Set<number>();
@@ -7250,7 +7349,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     if (shiftDays === 0) return json({ error: "Those are the same week." }, 400);
     const endFrom = new Date(new Date(`${from}T12:00:00Z`).getTime() + 6 * dayMs).toISOString().slice(0, 10);
     const src = (await loadShifts({ from, to: endFrom })).filter((s) => s.status !== "CANCELLED");
-    let copied = 0, cleared = 0, vehiclesCleared = 0, complianceCleared = 0;
+    let copied = 0, cleared = 0, vehiclesCleared = 0, complianceCleared = 0, goldenCleared = 0;
     const srcCrewIds = src.flatMap((s) => s.crew.map((c: any) => c.person)).filter((k: any) => k && k.startsWith("c:")).map((k: string) => Number(k.slice(2)));
     const copyGaps = await crewComplianceGaps(srcCrewIds);
     for (const s of src) {
@@ -7263,8 +7362,11 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       // Crew whose Compliance Centre record isn't complete aren't copied either.
       const notCompliant = (k: string) => k.startsWith("c:") && copyGaps.has(Number(k.slice(2)));
       complianceCleared += s.crew.filter((c) => c.person && !c.person.startsWith("u:") && notCompliant(c.person)).length;
-      const crew = s.crew.map((c) => (c.person && !c.person.startsWith("u:") && !busy.has(c.person) && !notCompliant(c.person) ? c.person : null));
-      cleared += s.crew.filter((c, i) => c.person && !crew[i] && !notCompliant(c.person)).length;
+      const crew0 = s.crew.map((c) => (c.person && !c.person.startsWith("u:") && !busy.has(c.person) && !notCompliant(c.person) ? c.person : null));
+      // Golden rules: anyone who'd go over is left off the copy (their place shows unfilled).
+      const crew: (string | null)[] = [];
+      for (const k of crew0) crew.push(k && (await checkGoldenRules([k], [{ start, end }])) ? (goldenCleared++, null) : k);
+      cleared += s.crew.filter((c, i) => c.person && !crew0[i] && !notCompliant(c.person)).length;
       // A vehicle that is locked in the new week is left off the copy (the manager picks one, or overrides).
       const vClash = s.vehicleId ? await rotaVehicleClash(s.vehicleId, start, end) : null;
       if (vClash) vehiclesCleared++;
@@ -7277,7 +7379,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       await saveShiftCrew(row.id, crew);
       copied++;
     }
-    return json({ copied, cleared, vehiclesCleared, complianceCleared });
+    return json({ copied, cleared, vehiclesCleared, complianceCleared, goldenCleared });
   }
   const shiftMatch = path.match(/^\/api\/rota\/shifts\/(\d+)$/);
   if (shiftMatch && method === "PUT") {
@@ -7291,6 +7393,14 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const crew: (string | null)[] = Array.isArray(b.crew) ? [b.crew[0] || null, b.crew[1] || null] : cur.crew.map((c: any) => c.person);
     const err = checkCrewOnly(crew, cur.crew.map((c: any) => c.person)) || await checkCrewCompliance(crew, cur.crew.map((c: any) => c.person)) || await checkRotaPeople(crew, t.start!, t.end!, { excludeShiftId: id }, status);
     if (err) return json({ error: err }, 400);
+    // Golden rules: newly added people always; everyone on the shift if the times change or it's un-cancelled.
+    if (status !== "CANCELLED") {
+      const timesChanged = t.start!.getTime() !== new Date(cur.startAt).getTime() || t.end!.getTime() !== new Date(cur.endAt).getTime() || cur.status === "CANCELLED";
+      const before = new Set(cur.crew.map((c: any) => c.person).filter(Boolean));
+      const who = timesChanged ? crew : crew.filter((k) => k && !before.has(k));
+      const gErr = await checkGoldenRules(who, [{ start: t.start!, end: t.end! }], { excludeShiftId: id });
+      if (gErr) return json({ error: gErr, goldenRule: true }, 400);
+    }
     const vehicleId = b.vehicleId === undefined ? cur.vehicleId : Number(b.vehicleId) || null;
     // Locked vehicle check. An override already on this shift for the same vehicle is kept unless a new one is given.
     let ov: { reason: string; comment: string; by: number | null; at: Date | null } | null = null;
@@ -7430,6 +7540,18 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const existingPeople = rid ? ((await sql`SELECT crew_id, user_id FROM rota_event_places WHERE resource_id = ${rid}`) as any[]).map((p) => personKey(p.crew_id, p.user_id)) : [];
     const err = checkCrewOnly(places.map((p: any) => p.person), existingPeople) || await checkCrewCompliance(places.map((p: any) => p.person), existingPeople) || await checkRotaPeople(places.map((p: any) => p.person), t.start!, t.end!, { excludeResourceId: rid }, ev.status);
     if (err) return json({ error: err }, 400);
+    // Golden rules: newly added people always; everyone if the times change.
+    if (ev.status !== "CANCELLED") {
+      let timesChanged = !rid;
+      if (rid) {
+        const [old] = await sql`SELECT start_at, end_at FROM rota_event_resources WHERE id = ${rid}`;
+        timesChanged = !old || new Date(old.start_at).getTime() !== t.start!.getTime() || new Date(old.end_at).getTime() !== t.end!.getTime();
+      }
+      const before = new Set(existingPeople.filter(Boolean));
+      const ppl = places.map((p: any) => p.person);
+      const gErr = await checkGoldenRules(timesChanged ? ppl : ppl.filter((k: any) => k && !before.has(k)), [{ start: t.start!, end: t.end! }], { excludeResourceId: rid });
+      if (gErr) return json({ error: gErr, goldenRule: true }, 400);
+    }
     if (vehicleId && ev.status !== "CANCELLED") {
       const [clash] = await sql`
         SELECT e.name FROM rota_event_resources r JOIN rota_events e ON e.id = r.event_id
