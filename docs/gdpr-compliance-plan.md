@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 10 December 2026 (rota compliance check on hold)
+
+- The rota's Compliance Centre check is **on hold** (Darren's decision): crew can be booked whatever their record says, and while it's off rota managers no longer see the names of anyone's missing or expired items. Admins can turn it back on from the rota pages; each change is logged in `gdpr_log`. No new personal data.
+
 ## Update — 8 December 2026 (privacy notice wording)
 
 - The privacy notice now names the controller as **Medical Emergency Solutions Limited** (the registered company name; was "Medical Emergency Solutions") and ends with a copyright line. No change to the data held.
