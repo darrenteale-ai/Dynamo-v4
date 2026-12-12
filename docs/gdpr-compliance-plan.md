@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 12 December 2026 (rota golden rules)
+
+- Two **golden rules** now limit how crew can be booked: maximum hours in any N days, and for crew marked **4 on / 4 off** a maximum number of Core/Short shifts in a row. New personal data: one yes/no field on each crew record (`crew_members.four_on_four_off`, the person's work pattern), visible to managers with Staff or Rota access; included in the subject access export with the rest of the crew record and removed with it. The rules use existing rota bookings only; nothing else is stored. Admin changes to the limits are logged in `gdpr_log` (GOLDEN_RULE_CHANGED). Supports working-time safeguards (Working Time Regulations: rest and maximum hours).
+
 ## Update — 10 December 2026 (rota compliance check on hold)
 
 - The rota's Compliance Centre check is **on hold** (Darren's decision): crew can be booked whatever their record says, and while it's off rota managers no longer see the names of anyone's missing or expired items. Admins can turn it back on from the rota pages; each change is logged in `gdpr_log`. No new personal data.
