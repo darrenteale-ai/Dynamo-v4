@@ -1172,6 +1172,9 @@ async function ensureSchema() {
   // Golden rule 1 (10 Dec 2026): maximum hours in any N days in a row. NULL hours = not set yet.
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS golden_max_hours NUMERIC(6,2)`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS golden_max_hours_days INT NOT NULL DEFAULT 7`;
+  // Golden rule 2 (12 Dec 2026): crew ticked "4 on / 4 off" can't have more than this many Core/Short shifts on days in a row.
+  await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS golden_max_days_on INT NOT NULL DEFAULT 4`;
+  await sql`ALTER TABLE crew_members ADD COLUMN IF NOT EXISTS four_on_four_off BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_last_sent_at TIMESTAMPTZ`;
   await sql`
     CREATE TABLE IF NOT EXISTS backup_jobs (
@@ -6780,6 +6783,7 @@ function serializeCrew(r: any) {
   return {
     id: r.id, name: r.name, grade: r.grade, phone: r.phone, email: r.email, rotas: r.rotas, base: r.base, notes: r.notes,
     active: r.active, removedAt: r.removed_at, createdAt: r.created_at, shiftsThisWeek: r.shifts_this_week ?? 0,
+    fourOnFourOff: !!r.four_on_four_off,
   };
 }
 
@@ -6893,6 +6897,47 @@ async function personNames(keys: string[]) {
 // Golden rule 1 — maximum hours: nobody may be booked for more than the set number of hours
 // in any run of N days in a row (both set by an admin in Settings; Frontline and Events
 // hours count together; cancelled shifts/events don't count). Not enforced until set.
+// Golden rule 2 — 4 on / 4 off: crew ticked "Works 4 on / 4 off" can't be booked on a
+// Core or Short Frontline shift on more than N days in a row (N set by an admin in Settings,
+// default 4; day and night shifts both count, by the date the shift starts). Any shift on a
+// rest day is overtime and allowed (Darren, 12 Dec 2026): Ad-hoc shifts and Events never
+// count towards the run. The maximum hours rule still caps the total.
+const GOLDEN_RUN_TYPES = ["CORE", "SHORT"];
+async function goldenMaxDaysOn(): Promise<number> {
+  const [st] = await sql`SELECT golden_max_days_on FROM app_settings WHERE id = 1`;
+  return Math.max(1, Math.min(14, Number(st?.golden_max_days_on) || 4));
+}
+async function checkDaysOnRule(people: (string | null)[], dates: string[], excludeShiftId: number | null): Promise<string | null> {
+  const crewIds = [...new Set((people.filter((k) => k && k.startsWith("c:")) as string[]).map((k) => Number(k.slice(2))))];
+  if (!crewIds.length || !dates.length) return null;
+  const flagged = (await sql`SELECT id, name FROM crew_members WHERE id IN ${sql(crewIds)} AND four_on_four_off = TRUE`) as any[];
+  if (!flagged.length) return null;
+  const maxOn = await goldenMaxDaysOn();
+  const dayMs = 86400000;
+  const toN = (d: string) => Math.floor(new Date(`${d}T12:00:00Z`).getTime() / dayMs);
+  const fresh = [...new Set(dates)].map(toN);
+  const lo = new Date((Math.min(...fresh) - maxOn - 1) * dayMs).toISOString().slice(0, 10);
+  const hi = new Date((Math.max(...fresh) + maxOn + 1) * dayMs).toISOString().slice(0, 10);
+  for (const c of flagged) {
+    const rows = (await sql`
+      SELECT DISTINCT to_char(s.shift_date, 'YYYY-MM-DD') AS d FROM rota_shift_crew x JOIN rota_shifts s ON s.id = x.shift_id
+      WHERE x.crew_id = ${c.id} AND s.status <> 'CANCELLED' AND s.shift_type IN ${sql(GOLDEN_RUN_TYPES)}
+        AND s.shift_date BETWEEN ${lo}::date AND ${hi}::date AND (${excludeShiftId}::int IS NULL OR s.id <> ${excludeShiftId})
+    `) as any[];
+    const on = new Set<number>([...rows.map((r) => toN(r.d)), ...fresh]);
+    for (const d of fresh) {
+      let a = d, b = d;
+      while (on.has(a - 1)) a--;
+      while (on.has(b + 1)) b++;
+      const run = b - a + 1;
+      if (run > maxOn) {
+        const f = (n: number) => new Date(n * dayMs).toLocaleDateString("en-GB", { timeZone: "UTC", day: "numeric", month: "short" });
+        return `Golden rule: ${c.name} works 4 on / 4 off and can't be on a Core or Short shift more than ${maxOn} days in a row — this would make ${run} days in a row (${f(a)} to ${f(b)}). To work a rest day, book it as an Ad-hoc (overtime) shift.`;
+      }
+    }
+  }
+  return null;
+}
 async function goldenMaxHours(): Promise<{ hours: number | null; days: number }> {
   const [st] = await sql`SELECT golden_max_hours, golden_max_hours_days FROM app_settings WHERE id = 1`;
   const hours = st?.golden_max_hours == null ? null : Number(st.golden_max_hours);
@@ -7108,9 +7153,9 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const name = cleanText(b.name, 120);
     if (!name) return json({ error: "Enter the crew member's name." }, 400);
     const [r] = await sql`
-      INSERT INTO crew_members (name, grade, phone, email, rotas, base, notes)
+      INSERT INTO crew_members (name, grade, phone, email, rotas, base, notes, four_on_four_off)
       VALUES (${name}, ${cleanGrade(b.grade)}, ${cleanText(b.phone, 40)}, ${cleanText(b.email, 200)},
-        ${CREW_ROTAS.includes(b.rotas) ? b.rotas : "BOTH"}, ${cleanText(b.base, 80)}, ${cleanText(b.notes, 1000)})
+        ${CREW_ROTAS.includes(b.rotas) ? b.rotas : "BOTH"}, ${cleanText(b.base, 80)}, ${cleanText(b.notes, 1000)}, ${!!b.fourOnFourOff})
       RETURNING *
     `;
     return json(serializeCrew(r), 201);
@@ -7155,7 +7200,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
         UPDATE crew_members SET name = ${name}, grade = ${b.grade === undefined ? cur.grade : cleanGrade(b.grade)},
           phone = ${keep("phone", 40, "phone")}, email = ${keep("email", 200, "email")},
           rotas = ${CREW_ROTAS.includes(b.rotas) ? b.rotas : cur.rotas}, base = ${keep("base", 80, "base")},
-          notes = ${keep("notes", 1000, "notes")}, active = ${b.active === undefined ? cur.active : !!b.active}, updated_at = now()
+          notes = ${keep("notes", 1000, "notes")}, active = ${b.active === undefined ? cur.active : !!b.active},
+          four_on_four_off = ${b.fourOnFourOff === undefined ? cur.four_on_four_off : !!b.fourOnFourOff}, updated_at = now()
         WHERE id = ${id} RETURNING *
       `;
       return json(serializeCrew(r));
@@ -7198,7 +7244,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
   // ---- Golden rules (set in Settings by admins) ----
   if (path === "/api/rota/golden-rules" && method === "GET") {
     const g = await goldenMaxHours();
-    return json({ maxHours: g.hours, maxHoursDays: g.days });
+    return json({ maxHours: g.hours, maxHoursDays: g.days, maxDaysOn: await goldenMaxDaysOn() });
   }
   if (path === "/api/rota/golden-rules" && method === "PUT") {
     if (!isAdmin(auth)) return json({ error: "Only an admin can change the golden rules." }, 403);
@@ -7207,13 +7253,17 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const days = Math.round(Number(b.maxHoursDays));
     if (hours !== null && (!Number.isFinite(hours) || hours < 1 || hours > 744)) return json({ error: "Maximum hours must be between 1 and 744, or left blank." }, 400);
     if (!Number.isFinite(days) || days < 1 || days > 31) return json({ error: "The number of days must be between 1 and 31." }, 400);
+    const daysOn = b.maxDaysOn === undefined ? await goldenMaxDaysOn() : Math.round(Number(b.maxDaysOn));
+    if (!Number.isFinite(daysOn) || daysOn < 1 || daysOn > 14) return json({ error: "Days on in a row must be between 1 and 14." }, 400);
     const before = await goldenMaxHours();
-    await sql`UPDATE app_settings SET golden_max_hours = ${hours === null ? null : Math.round(hours * 100) / 100}, golden_max_hours_days = ${days} WHERE id = 1`;
+    const beforeOn = await goldenMaxDaysOn();
+    await sql`UPDATE app_settings SET golden_max_hours = ${hours === null ? null : Math.round(hours * 100) / 100}, golden_max_hours_days = ${days}, golden_max_days_on = ${daysOn} WHERE id = 1`;
     const after = await goldenMaxHours();
     if (before.hours !== after.hours || before.days !== after.days) {
       await logGdpr(auth, "GOLDEN_RULE_CHANGED", `Maximum hours: ${before.hours == null ? "not set" : `${before.hours}h in ${before.days} days`} → ${after.hours == null ? "not set" : `${after.hours}h in ${after.days} days`}`);
     }
-    return json({ maxHours: after.hours, maxHoursDays: after.days });
+    if (beforeOn !== daysOn) await logGdpr(auth, "GOLDEN_RULE_CHANGED", `4 on / 4 off: most Core/Short days in a row ${beforeOn} → ${daysOn}`);
+    return json({ maxHours: after.hours, maxHoursDays: after.days, maxDaysOn: daysOn });
   }
 
   // ---- People and availability for pickers ----
@@ -7308,7 +7358,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     }
     // Golden rules: all copies count together.
     if (status !== "CANCELLED") {
-      const gErr = await checkGoldenRules(crew, offsets.map((d) => ({ start: new Date(t.start!.getTime() + d * 86400000), end: new Date(t.end!.getTime() + d * 86400000) })));
+      const gErr = await checkGoldenRules(crew, offsets.map((d) => ({ start: new Date(t.start!.getTime() + d * 86400000), end: new Date(t.end!.getTime() + d * 86400000) })))
+        || (GOLDEN_RUN_TYPES.includes(type) ? await checkDaysOnRule(crew, offsets.map((d) => new Date(new Date(`${date}T12:00:00Z`).getTime() + d * 86400000).toISOString().slice(0, 10)), null) : null);
       if (gErr) return json({ error: gErr, goldenRule: true }, 400);
     }
     // Locked vehicle: needs a reason and comment (applies to every copy when repeating).
@@ -7365,7 +7416,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const crew0 = s.crew.map((c) => (c.person && !c.person.startsWith("u:") && !busy.has(c.person) && !notCompliant(c.person) ? c.person : null));
       // Golden rules: anyone who'd go over is left off the copy (their place shows unfilled).
       const crew: (string | null)[] = [];
-      for (const k of crew0) crew.push(k && (await checkGoldenRules([k], [{ start, end }])) ? (goldenCleared++, null) : k);
+      for (const k of crew0) crew.push(k && ((await checkGoldenRules([k], [{ start, end }])) || (GOLDEN_RUN_TYPES.includes(s.type) && (await checkDaysOnRule([k], [day], null)))) ? (goldenCleared++, null) : k);
       cleared += s.crew.filter((c, i) => c.person && !crew0[i] && !notCompliant(c.person)).length;
       // A vehicle that is locked in the new week is left off the copy (the manager picks one, or overrides).
       const vClash = s.vehicleId ? await rotaVehicleClash(s.vehicleId, start, end) : null;
@@ -7398,7 +7449,11 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const timesChanged = t.start!.getTime() !== new Date(cur.startAt).getTime() || t.end!.getTime() !== new Date(cur.endAt).getTime() || cur.status === "CANCELLED";
       const before = new Set(cur.crew.map((c: any) => c.person).filter(Boolean));
       const who = timesChanged ? crew : crew.filter((k) => k && !before.has(k));
-      const gErr = await checkGoldenRules(who, [{ start: t.start!, end: t.end! }], { excludeShiftId: id });
+      const newType = ROTA_SHIFT_TYPES.includes(b.type) ? b.type : cur.type;
+      const newDate = cleanDate(b.date) || cur.date;
+      const runChanged = timesChanged || newDate !== cur.date || (GOLDEN_RUN_TYPES.includes(newType) && !GOLDEN_RUN_TYPES.includes(cur.type));
+      const gErr = await checkGoldenRules(who, [{ start: t.start!, end: t.end! }], { excludeShiftId: id })
+        || (GOLDEN_RUN_TYPES.includes(newType) ? await checkDaysOnRule(runChanged ? crew : who, [newDate], id) : null);
       if (gErr) return json({ error: gErr, goldenRule: true }, 400);
     }
     const vehicleId = b.vehicleId === undefined ? cur.vehicleId : Number(b.vehicleId) || null;

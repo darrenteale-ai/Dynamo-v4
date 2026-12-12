@@ -4436,7 +4436,7 @@ function Staff() {
                       <td><div>{r.name}</div>{r.base && <div className="muted" style={{ fontSize: 12 }}>{r.base}</div>}</td>
                       <td><span className="badge badge-grey">Crew</span></td>
                       <td>{r.grade ? <span className="badge badge-blue">{ROTA_GRADE_LABELS[r.grade]}</span> : <span className="muted">—</span>}</td>
-                      <td>{CREW_ROTA_LABELS[r.rotas] || r.rotas || '—'}{typeof r.shiftsThisWeek === 'number' && r.shiftsThisWeek > 0 && <div className="muted" style={{ fontSize: 12 }}>{r.shiftsThisWeek} shift{r.shiftsThisWeek === 1 ? '' : 's'} this week</div>}</td>
+                      <td>{CREW_ROTA_LABELS[r.rotas] || r.rotas || '—'}{r.fourOnFourOff && <span className="badge badge-grey" style={{ marginLeft: 6 }}>4 on / 4 off</span>}{typeof r.shiftsThisWeek === 'number' && r.shiftsThisWeek > 0 && <div className="muted" style={{ fontSize: 12 }}>{r.shiftsThisWeek} shift{r.shiftsThisWeek === 1 ? '' : 's'} this week</div>}</td>
                       <td>{r.phone || '—'}</td>
                       <td><span className="muted" style={{ fontSize: 12 }}>No sign-in</span></td>
                       <td><span className="muted">—</span></td>
@@ -6292,18 +6292,19 @@ function EmailSettingsCard() {
 function GoldenRulesCard({ admin }) {
   const [hours, setHours] = useState('');
   const [days, setDays] = useState('7');
+  const [daysOn, setDaysOn] = useState('4');
   const [saved, setSaved] = useState(null);
   const [err, setErr] = useState('');
   const [ok, setOk] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { api.goldenRules().then((r) => { setSaved(r); setHours(r.maxHours == null ? '' : String(r.maxHours)); setDays(String(r.maxHoursDays || 7)); }).catch(() => {}); }, []);
+  useEffect(() => { api.goldenRules().then((r) => { setSaved(r); setHours(r.maxHours == null ? '' : String(r.maxHours)); setDays(String(r.maxHoursDays || 7)); setDaysOn(String(r.maxDaysOn || 4)); }).catch(() => {}); }, []);
   async function save(e) {
     e.preventDefault(); setErr(''); setOk('');
     if (!window.confirm(hours === ''
       ? 'Remove the maximum hours limit? Crew could then be booked for any number of hours.'
-      : `Set the golden rule to a maximum of ${hours} hours in any ${days} days in a row?\n\nFrom now on nobody can be booked on the Frontline or Events Rota past this, and there's no override. People already booked stay where they are.`)) return;
+      : `Save the golden rules?\n\n1. No more than ${hours} hours in any ${days} days in a row.\n2. Crew on 4 on / 4 off: no more than ${daysOn} Core/Short shifts on days in a row.\n\nFrom now on nobody can be booked past these, and there's no override. People already booked stay where they are.`)) return;
     setBusy(true);
-    try { const r = await api.setGoldenRules({ maxHours: hours === '' ? null : Number(hours), maxHoursDays: Number(days) }); setSaved(r); setOk('Saved.'); }
+    try { const r = await api.setGoldenRules({ maxHours: hours === '' ? null : Number(hours), maxHoursDays: Number(days), maxDaysOn: Number(daysOn) }); setSaved(r); setOk('Saved.'); }
     catch (e2) { setErr(e2.message || 'Could not save'); } finally { setBusy(false); }
   }
   if (!saved) return null;
@@ -6324,14 +6325,28 @@ function GoldenRulesCard({ admin }) {
             <span>hours in any</span>
             <input type="number" min="1" max="31" step="1" value={days} onChange={(e) => setDays(e.target.value)} style={{ width: 70 }} aria-label="Number of days" />
             <span>days in a row</span>
-            <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save'}</button>
           </div>
           <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
             Frontline and Events hours count together; cancelled shifts don't count. For a 4 on / 4 off pattern use 8 days; for a normal week use 7. Leave the hours blank to switch the limit off. One limit for everyone for now.
           </p>
+          <div style={{ fontWeight: 600, margin: '14px 0 6px' }}>2. 4 on / 4 off</div>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            <span>Crew ticked "Works 4 on / 4 off": no more than</span>
+            <input type="number" min="1" max="14" step="1" value={daysOn} onChange={(e) => setDaysOn(e.target.value)} style={{ width: 70 }} aria-label="Most days on in a row" />
+            <span>Core or Short shifts on days in a row</span>
+          </div>
+          <p className="muted" style={{ fontSize: 12, marginTop: 8 }}>
+            Day and night shifts both count (by the day they start). Rest days can still be worked as overtime: Ad-hoc shifts and Events don't count towards the run. Tick the crew member on their record (Staff page).
+          </p>
+          <button className="btn btn-primary btn-sm" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save golden rules'}</button>
         </form>
       ) : (
-        <div>{saved.maxHours == null ? <span className="muted">Not set yet.</span> : <span>No more than <strong>{saved.maxHours} hours</strong> in any <strong>{saved.maxHoursDays} days</strong> in a row. Only an admin can change this.</span>}</div>
+        <div>
+          <div>{saved.maxHours == null ? <span className="muted">Not set yet.</span> : <span>No more than <strong>{saved.maxHours} hours</strong> in any <strong>{saved.maxHoursDays} days</strong> in a row.</span>}</div>
+          <div style={{ fontWeight: 600, margin: '14px 0 6px' }}>2. 4 on / 4 off</div>
+          <div>Crew ticked "Works 4 on / 4 off": no more than <strong>{saved.maxDaysOn}</strong> Core or Short shifts on days in a row. Rest days can be worked as Ad-hoc (overtime) or Events.</div>
+          <div className="muted" style={{ fontSize: 12, marginTop: 8 }}>Only an admin can change these.</div>
+        </div>
       )}
     </div>
   );
@@ -11779,6 +11794,7 @@ function CrewModal({ crew, onClose, onSaved }) {
   const [f, setF] = useState({
     name: crew?.name || '', grade: crew?.grade || '', phone: crew?.phone || '', email: crew?.email || '',
     rotas: crew?.rotas || 'BOTH', base: crew?.base || '', notes: crew?.notes || '', active: crew ? crew.active : true,
+    fourOnFourOff: !!crew?.fourOnFourOff,
   });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -11804,6 +11820,13 @@ function CrewModal({ crew, onClose, onSaved }) {
             <select value={f.rotas} onChange={set('rotas')}>{Object.entries(CREW_ROTA_LABELS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
           <div className="form-field"><label>Base</label>
             <select value={f.base} onChange={set('base')}><option value="">Not set</option>{PUBLIC_REPORT_LOCATIONS.map((b) => <option key={b} value={b}>{b}</option>)}</select></div>
+          <div className="form-field form-field-wide">
+            <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontWeight: 500 }}>
+              <input type="checkbox" checked={f.fourOnFourOff} onChange={(e) => setF({ ...f, fourOnFourOff: e.target.checked })} style={{ width: 'auto' }} />
+              Works 4 on / 4 off
+            </label>
+            <div className="muted" style={{ fontSize: 12 }}>Golden rule: Core and Short shifts can't be booked on more days in a row than the limit in Settings (usually 4). Rest days can still be worked as Ad-hoc (overtime) shifts or Events.</div>
+          </div>
           <div className="form-field form-field-wide"><label>Notes <span className="muted">(e.g. driving categories, availability)</span></label><textarea rows={2} value={f.notes} onChange={set('notes')} /></div>
         </div>
         <div className="modal-footer"><div /><div className="modal-footer-right">
@@ -11843,9 +11866,11 @@ function RotaComplianceBar({ onChanged }) {
           {on ? 'Put on hold' : 'Turn check on'}
         </button>
       )}
-      {golden && golden.maxHours != null && (
+      {golden && (
         <div style={{ flexBasis: '100%', borderTop: '1px solid rgba(0,0,0,.08)', paddingTop: 6 }}>
-          <strong>Golden rule:</strong> nobody can be booked for more than {golden.maxHours} hours in any {golden.maxHoursDays} days in a row (Frontline and Events together). No override.
+          <strong>Golden rules (no override):</strong>{' '}
+          {golden.maxHours != null ? `1. no more than ${golden.maxHours} hours in any ${golden.maxHoursDays} days in a row (Frontline and Events together). ` : ''}
+          {`${golden.maxHours != null ? '2' : '1'}. crew on 4 on / 4 off: no more than ${golden.maxDaysOn} Core or Short shifts in a row (rest days can be worked as Ad-hoc overtime or Events).`}
         </div>
       )}
     </div>
