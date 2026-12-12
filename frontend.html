@@ -12139,10 +12139,12 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
             <div className="form-field"><label>Repeat</label>
               <div style={{ display: 'flex', gap: 6 }}>
                 <select value={f.repeat} onChange={set('repeat')} style={{ flex: 1 }}>
-                  <option value="NONE">Don't repeat</option><option value="DAILY">Every day</option><option value="WEEKDAYS">Every Mon–Fri</option><option value="WEEKLY">Same day each week</option>
+                  <option value="NONE">Don't repeat</option><option value="DAILY">Every day</option><option value="WEEKDAYS">Every Mon–Fri</option><option value="WEEKLY">Same day each week</option><option value="FOUR_ON_FOUR_OFF">4 on / 4 off (this date is day 1)</option>
                 </select>
                 {f.repeat !== 'NONE' && <select value={f.repeatWeeks} onChange={(e) => setF({ ...f, repeatWeeks: Number(e.target.value) })}>{[[1, '1 week'], [2, '2 weeks'], [3, '3 weeks'], [4, '4 weeks (1 month)'], [6, '6 weeks'], [8, '8 weeks (2 months)'], [13, '13 weeks (3 months)'], [17, '17 weeks (4 months)'], [22, '22 weeks (5 months)'], [26, '26 weeks (6 months)']].map(([n, l]) => <option key={n} value={n}>for {l}</option>)}</select>}
-              </div></div>
+              </div>
+              {f.repeat === 'FOUR_ON_FOUR_OFF' && <div className="muted" style={{ fontSize: 12, marginTop: 4 }}>Books this shift on this date and the next 3 days, then 4 days off, then 4 on again, and so on. Every shift is checked first; if any can't be booked (for example someone is already working, or a golden rule), nothing is saved.</div>}
+            </div>
           ) : <div className="form-field" />}
           <div className="form-field form-field-wide"><label>Notes</label><textarea rows={2} value={f.notes} onChange={set('notes')} /></div>
         </div>

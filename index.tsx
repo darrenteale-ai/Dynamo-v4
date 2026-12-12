@@ -7339,15 +7339,17 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const type = ROTA_SHIFT_TYPES.includes(b.type) ? b.type : "CORE";
     const status = ROTA_STATUSES.includes(b.status) ? b.status : "CONFIRMED";
     const crew: (string | null)[] = Array.isArray(b.crew) ? [b.crew[0] || null, b.crew[1] || null] : [null, null];
-    // Repeat: "NONE", "DAILY", "WEEKDAYS" or "WEEKLY", for a number of weeks (max 12).
-    const repeat = ["DAILY", "WEEKDAYS", "WEEKLY"].includes(b.repeat) ? b.repeat : "NONE";
+    // Repeat: "NONE", "DAILY", "WEEKDAYS", "WEEKLY" or "FOUR_ON_FOUR_OFF" (12 Dec 2026: 4 days on from the chosen
+    // date, 4 days off, and so on), for a number of weeks (max 26).
+    const repeat = ["DAILY", "WEEKDAYS", "WEEKLY", "FOUR_ON_FOUR_OFF"].includes(b.repeat) ? b.repeat : "NONE";
     const weeks = Math.min(26, Math.max(1, Number(b.repeatWeeks) || 1)); // up to 6 months (5 Dec 2026)
     const offsets: number[] = [0];
     if (repeat !== "NONE") {
       const base = new Date(`${date}T12:00:00Z`);
       for (let d = 1; d < weeks * 7; d++) {
         const day = new Date(base.getTime() + d * 86400000).getUTCDay();
-        if (repeat === "DAILY" || (repeat === "WEEKDAYS" && day >= 1 && day <= 5) || (repeat === "WEEKLY" && d % 7 === 0)) offsets.push(d);
+        if (repeat === "DAILY" || (repeat === "WEEKDAYS" && day >= 1 && day <= 5) || (repeat === "WEEKLY" && d % 7 === 0)
+          || (repeat === "FOUR_ON_FOUR_OFF" && d % 8 < 4)) offsets.push(d);
       }
     }
     // Check every copy for clashes first, so nothing is half-saved.
