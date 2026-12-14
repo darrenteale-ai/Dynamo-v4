@@ -7393,6 +7393,62 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     }
     return json({ created: created.length, shift: (await loadShifts({ id: created[0] }))[0] }, 201);
   }
+  // ---- Allocate a crew member to existing shifts on a 4 on / 4 off pattern (Darren, 14 Dec 2026) ----
+  // Day 1 = the chosen date; on-days are offsets where d % 8 < 4. On each on-day, the shift on that
+  // call sign starting at that time gets the person in an empty place. Days that can't be done are
+  // skipped with a reason (no shift, both places filled, already working, compliance, golden rules).
+  // preview: true checks everything and saves nothing.
+  if (path === "/api/rota/shifts/allocate-pattern" && method === "POST") {
+    const b = await req.json().catch(() => ({}));
+    const key = typeof b.person === "string" && b.person.startsWith("c:") ? b.person : null;
+    if (!key || !parsePersonKey(key).crewId) return json({ error: "Choose a crew member." }, 400);
+    const vehicleId = Number(b.vehicleId) || null;
+    if (!vehicleId) return json({ error: "Choose a call sign." }, 400);
+    const startTime = /^\d{2}:\d{2}$/.test(String(b.startTime || "")) ? String(b.startTime) : null;
+    if (!startTime) return json({ error: "Choose the shift's start time." }, 400);
+    const from = cleanDate(b.from);
+    if (!from) return json({ error: "Choose the date of day 1." }, 400);
+    const weeks = Math.max(1, Math.min(26, Math.round(Number(b.weeks) || 4)));
+    const dayMs = 86400000;
+    const base = new Date(`${from}T12:00:00Z`).getTime();
+    const onDays: string[] = [];
+    for (let d = 0; d < weeks * 7; d++) if (d % 8 < 4) onDays.push(new Date(base + d * dayMs).toISOString().slice(0, 10));
+    const [cm] = await sql`SELECT name, grade, active FROM crew_members WHERE id = ${parsePersonKey(key).crewId}`;
+    if (!cm || !cm.active) return json({ error: "That crew member isn't on the crew list." }, 400);
+    const shifts = await loadShifts({ from, to: onDays[onDays.length - 1] });
+    const results: any[] = [];
+    const pending: { start: Date; end: Date; date: string; type: string }[] = [];
+    const toSave: { id: number; crew: (string | null)[] }[] = [];
+    for (const day of onDays) {
+      const s = (shifts as any[]).find((x) => x.date === day && x.vehicleId === vehicleId && x.status !== "CANCELLED" && ukTime(x.startAt) === startTime);
+      const label = { date: day, shiftRef: s?.ref || null, shiftId: s?.id || null };
+      if (!s) { results.push({ ...label, ok: false, reason: "No shift on this call sign at this time" }); continue; }
+      const crew: (string | null)[] = s.crew.map((c: any) => c.person || null);
+      if (crew.includes(key)) { results.push({ ...label, ok: false, reason: "Already on this shift" }); continue; }
+      // Prefer an empty place whose grades include theirs, otherwise any empty place.
+      let pos = s.crew.findIndex((c: any, i: number) => !crew[i] && (c.gradesNeeded || []).includes(cm.grade));
+      if (pos < 0) pos = crew.findIndex((k) => !k);
+      if (pos < 0) { results.push({ ...label, ok: false, reason: "Both places already filled" }); continue; }
+      const start = new Date(s.startAt), end = new Date(s.endAt);
+      const err = await checkCrewCompliance([key], [])
+        || await checkRotaPeople([key], start, end, { excludeShiftId: s.id }, s.status)
+        || await checkGoldenRules([key], [...pending, { start, end }], { excludeShiftId: s.id })
+        || (GOLDEN_RUN_TYPES.includes(s.type) ? await checkDaysOnRule([key], [...pending.filter((p) => GOLDEN_RUN_TYPES.includes(p.type)).map((p) => p.date), day], s.id) : null);
+      if (err) { results.push({ ...label, ok: false, reason: String(err) }); continue; }
+      const next = [...crew]; next[pos] = key;
+      toSave.push({ id: s.id, crew: next });
+      pending.push({ start, end, date: day, type: s.type });
+      results.push({ ...label, ok: true, place: pos + 1 });
+    }
+    if (!b.preview) {
+      for (const t of toSave) {
+        await saveShiftCrew(t.id, t.crew);
+        await sql`UPDATE rota_shifts SET updated_at = now(), updated_by = ${auth.sub} WHERE id = ${t.id}`;
+      }
+    }
+    return json({ preview: !!b.preview, person: cm.name, added: toSave.length, skipped: results.filter((r) => !r.ok).length, days: results });
+  }
+
   if (path === "/api/rota/shifts/copy-week" && method === "POST") {
     const b = await req.json().catch(() => ({}));
     const from = cleanDate(b.fromWeek), to = cleanDate(b.toWeek);

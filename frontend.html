@@ -851,9 +851,9 @@ const api = {
   restoreCrew: (id) => request(`/crew/${id}/restore`, { method: 'POST' }),
   rotaPeople: () => request('/rota/people'),
   rotaSettings: () => request('/rota/settings'),
-  setRotaSettings: (body) => request('/rota/settings', { method: 'PUT', body: JSON.stringify(body) }),
+  setRotaSettings: (body) => request('/rota/settings', { method: 'PUT', body }),
   goldenRules: () => request('/rota/golden-rules'),
-  setGoldenRules: (body) => request('/rota/golden-rules', { method: 'PUT', body: JSON.stringify(body) }),
+  setGoldenRules: (body) => request('/rota/golden-rules', { method: 'PUT', body }),
   rotaAvailability: (params) => request('/rota/availability', { params }),
   rotaVehicleAvailability: (params) => request('/rota/vehicle-availability', { params }),
   listRotaShifts: (params) => request('/rota/shifts', { params }),
@@ -861,6 +861,7 @@ const api = {
   updateRotaShift: (id, data) => request(`/rota/shifts/${id}`, { method: 'PUT', body: data }),
   deleteRotaShift: (id) => request(`/rota/shifts/${id}`, { method: 'DELETE' }),
   copyRotaWeek: (data) => request('/rota/shifts/copy-week', { method: 'POST', body: data }),
+  allocatePattern: (data) => request('/rota/shifts/allocate-pattern', { method: 'POST', body: data }),
   listRotaEvents: (params) => request('/rota/events', { params }),
   createRotaEvent: (data) => request('/rota/events', { method: 'POST', body: data }),
   updateRotaEvent: (id, data) => request(`/rota/events/${id}`, { method: 'PUT', body: data }),
@@ -11881,6 +11882,7 @@ function FrontlineRota() {
   const [mon, setMon] = useState(() => mondayOf(new Date()));
   const [shifts, setShifts] = useState(null);
   const [vehicles, setVehicles] = useState([]);
+  const [allocating, setAllocating] = useState(false);
   const [people, setPeople] = useState([]);
   const [filter, setFilter] = useState({ area: '', type: '', person: '' });
   const [editing, setEditing] = useState(null); // shift | {new: true, date, vehicleId}
@@ -11928,6 +11930,7 @@ function FrontlineRota() {
         <div><h1>Frontline Rota</h1><div className="page-sub">Week view. Each shift card shows its call sign. Click a shift to change it, or the space under a day to add one.</div></div>
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
           <button className="btn btn-ghost" onClick={copyLastWeek}>Copy last week</button>
+          <button className="btn btn-ghost" onClick={() => setAllocating(true)}>Allocate 4 on / 4 off</button>
           <button className="btn btn-ghost" onClick={() => window.print()}>Print / PDF</button>
           <button className="btn btn-ghost" onClick={csv} disabled={!shifts?.length}>Excel (CSV)</button>
           <button className="btn btn-primary" onClick={() => setEditing({ new: true, date: from >= today ? from : today, vehicleId: vehicles.find((v) => v.active)?.id || null })}>+ Add shift</button>
@@ -11989,6 +11992,10 @@ function FrontlineRota() {
         <ShiftModal shift={editing.new ? null : editing} defaults={editing.new ? editing : null} vehicles={vehicles} people={people}
           onClose={() => setEditing(null)} onSaved={(n) => { setEditing(null); if (n > 1) setMsg(`${n} shifts added.`); load(); }} />
       )}
+      {allocating && (
+        <AllocatePatternModal vehicles={vehicles} people={people} defaultFrom={from >= today ? from : today}
+          onClose={() => setAllocating(false)} onDone={(r) => { setAllocating(false); setMsg(`${r.person} added to ${r.added} shift${r.added === 1 ? '' : 's'}${r.skipped ? `; ${r.skipped} day${r.skipped === 1 ? '' : 's'} skipped` : ''}.`); load(); }} />
+      )}
     </div>
   );
 }
@@ -12031,6 +12038,82 @@ function GradeChips({ value, onChange }) {
         <button type="button" key={g} className={'rota-chip small' + (v.includes(g) ? ' on' : '')}
           onClick={() => onChange(v.includes(g) ? v.filter((x) => x !== g) : ROTA_GRADES.filter((x) => x === g || v.includes(x)))}>{ROTA_GRADE_LABELS[g]}</button>
       ))}</div>
+    </div>
+  );
+}
+
+// Put one crew member onto shifts already on the rota, on a 4 on / 4 off pattern (Darren, 14 Dec 2026).
+function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }) {
+  const crew = (people || []).filter((p) => p.key && p.key.startsWith('c:')).sort((a, b) => a.name.localeCompare(b.name));
+  const live = (vehicles || []).filter((v) => v.active);
+  const [f, setF] = useState({ person: '', vehicleId: live[0]?.id || '', startTime: '07:00', from: defaultFrom, weeks: 8 });
+  const [result, setResult] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setResult(null); };
+  const body = () => ({ ...f, vehicleId: Number(f.vehicleId), weeks: Number(f.weeks) });
+  async function check(e) {
+    e && e.preventDefault(); setErr('');
+    if (!f.person) { setErr('Choose a crew member.'); return; }
+    setBusy(true);
+    try { setResult(await api.allocatePattern({ ...body(), preview: true })); } catch (e2) { setErr(e2.message || 'Failed'); } finally { setBusy(false); }
+  }
+  async function save() {
+    setBusy(true); setErr('');
+    try { onDone(await api.allocatePattern({ ...body(), preview: false })); } catch (e2) { setErr(e2.message || 'Failed'); setBusy(false); }
+  }
+  const fmt = (d) => new Date(`${d}T12:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' });
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal" style={{ maxWidth: 640 }} onMouseDown={(e) => e.stopPropagation()} onSubmit={check}>
+        <div className="modal-header"><h2>Allocate 4 on / 4 off</h2><button type="button" className="modal-close" onClick={onClose}>×</button></div>
+        <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>Puts one crew member onto shifts that are already on the rota: 4 days on from day 1, then 4 days off, and so on. On each "on" day they go into an empty place on the shift for that call sign and start time.</p>
+        {err && <div className="error-banner">{err}</div>}
+        <div className="form-grid">
+          <div className="form-field"><label>Crew member</label>
+            <select value={f.person} onChange={set('person')} required>
+              <option value="">Choose…</option>
+              {crew.map((p) => <option key={p.key} value={p.key}>{p.name}{p.grade ? ` (${ROTA_GRADE_LABELS[p.grade] || p.grade})` : ''}</option>)}
+            </select></div>
+          <div className="form-field"><label>Call sign</label>
+            <select value={f.vehicleId} onChange={set('vehicleId')} required>
+              {live.map((v) => <option key={v.id} value={v.id}>{v.callSign || v.reg}{v.callSign ? ` (${v.reg})` : ''}</option>)}
+            </select></div>
+          <div className="form-field"><label>Shift starts at</label>
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <input type="time" value={f.startTime} onChange={set('startTime')} required style={{ width: 120 }} />
+              {['07:00', '10:00', '10:30', '19:00', '19:30'].map((t) => <button type="button" key={t} className={'btn btn-sm ' + (f.startTime === t ? 'btn-primary' : 'btn-ghost')} onClick={() => { setF({ ...f, startTime: t }); setResult(null); }}>{t}</button>)}
+            </div></div>
+          <div className="form-field"><label>Day 1 (first day on)</label><input type="date" value={f.from} onChange={set('from')} required /></div>
+          <div className="form-field"><label>For</label>
+            <select value={f.weeks} onChange={set('weeks')}>{[[1, '1 week'], [2, '2 weeks'], [4, '4 weeks'], [8, '8 weeks'], [13, '13 weeks (3 months)'], [26, '26 weeks (6 months)']].map(([n, l]) => <option key={n} value={n}>{l}</option>)}</select></div>
+        </div>
+        {result && (
+          <div style={{ marginTop: 8 }}>
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>{result.added} shift{result.added === 1 ? '' : 's'} can be filled{result.skipped ? `, ${result.skipped} day${result.skipped === 1 ? '' : 's'} will be skipped` : ''}:</div>
+            <div style={{ maxHeight: 260, overflow: 'auto', border: '1px solid #e5e7eb', borderRadius: 8 }}>
+              <table className="table" style={{ fontSize: 13 }}><tbody>
+                {result.days.map((d) => (
+                  <tr key={d.date}>
+                    <td style={{ whiteSpace: 'nowrap' }}>{fmt(d.date)}</td>
+                    <td>{d.shiftRef || '—'}</td>
+                    <td>{d.ok ? <span className="badge badge-green">Will add (place {d.place})</span> : <span style={{ color: '#b45309' }}>Skip: {d.reason}</span>}</td>
+                  </tr>
+                ))}
+              </tbody></table>
+            </div>
+          </div>
+        )}
+        <div className="modal-footer">
+          <div />
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            {!result
+              ? <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Checking…' : 'Check'}</button>
+              : <button type="button" className="btn btn-primary" onClick={save} disabled={busy || !result.added}>{busy ? 'Saving…' : `Add to ${result.added} shift${result.added === 1 ? '' : 's'}`}</button>}
+          </div>
+        </div>
+      </form>
     </div>
   );
 }
