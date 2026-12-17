@@ -194,6 +194,7 @@ Remaining clean-up:
 | `case_notes` / `case_note_entries` | free text, author | Check for patient data |
 | `vehicles` | none (registrations, due dates) | — |
 | `crew_members`, `rota_shifts`, `rota_shift_crew`, `rota_events`, `rota_event_resources`, `rota_event_places` | crew names, grades, phone/email, base, notes; who works which shift/event | Added 2 Dec; in exports; anonymised on request and after the leavers period once removed |
+| `rota_same_day_overrides` | which crew member was booked on the Frontline and Events Rota on the same day, the reason and comment the manager gave, and which manager | Added 17 Dec 2026 (same day rule for staff); in subject access exports (`rotaSameDayOverrides`, both about the person and made by them); comment wiped when the crew member is anonymised (request or leavers retention); deleted with the shift or event booking; in backups. Privacy notice rota line updated. |
 | `vdi_checks`, `vehicle_defects`, `vehicle_oos` | crew member names, defect notes and photos, out of service reasons and times | Low risk; retention setting available (names removed) |
 | `equipment_defects` (+ photos under `equipment-defects/`) | crew member's name, where the equipment is, fault description, photos, manager notes | Added 8 Dec; in exports; anonymise; names removed from resolved reports after the "Vehicle checks" period |
 | `ipc_audit_types`, `ipc_audits`, `ipc_actions` | auditor's name and account, action owners, free-text notes | Added 3 Dec; in exports; auditor name anonymised on request; kept as infection control records |
