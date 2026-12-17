@@ -11596,7 +11596,8 @@ const rotaCss = `
 .rota-shift .cs > span{display:flex;align-items:baseline;min-width:0;overflow:hidden}
 .rota-shift .cs .vt{overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
 .rota-shift .cs .lock,.rota-shift .cs .csn{flex:none}
-.rota-shift .cs > span{flex:0 1 auto}.rota-shift .cs small{flex:0 1000 auto;min-width:0}
+.rota-shift .cs > span{flex:0 1 auto}.rota-shift .cs small{flex:0 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.rota-shift .cs small.reg{font-weight:700;font-size:11px;color:#334155;letter-spacing:.02em}
 .rota-shift .t > span:first-child,.rota-shift .c > span:first-child,.rota-shift .ar{overflow:hidden;text-overflow:ellipsis;min-width:0}
 .rota-shift .t > span,.rota-shift .c > span{flex:0 1 auto}
 .rota-shift .t > span:first-child{flex:none;overflow:visible}.rota-shift .t > span:last-child{overflow:hidden;text-overflow:ellipsis;min-width:0}
@@ -12021,7 +12022,7 @@ function ShiftCard({ s, onClick }) {
   const cls = 'rota-shift' + (full ? ' full' : '') + (s.status === 'DRAFT' ? ' draft' : '') + (s.status === 'CANCELLED' ? ' cancelled' : '');
   return (
     <div className={cls} style={{ borderLeftColor: full ? ROTA_FULL_COLOUR : ROTA_OPEN_COLOUR }} onClick={onClick} title={full ? `${s.ref} · full` : s.ref}>
-      <div className="cs"><span>{s.vehicleOverride && <span className="lock" title={`Locked vehicle allocated: ${s.vehicleOverride.reasonLabel} — ${s.vehicleOverride.comment}`}>🔒</span>}<span className="csn">{s.callSign || s.vehicleReg || 'No call sign'}</span>{s.vehicleType && <em className="vt" title={s.vehicleType}>{s.vehicleType}</em>}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
+      <div className="cs"><span>{s.vehicleOverride && <span className="lock" title={`Locked vehicle allocated: ${s.vehicleOverride.reasonLabel} — ${s.vehicleOverride.comment}`}>🔒</span>}<span className="csn">{s.callSign || s.vehicleReg || 'No call sign'}</span></span>{s.callSign && s.vehicleReg && <small className="reg" title={s.vehicleType ? `${s.vehicleReg} · ${s.vehicleType}` : s.vehicleReg}>{s.vehicleReg}</small>}</div>
       <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span><span style={{ fontWeight: 600, color: ROTA_TYPE_TEXT[s.type] || ROTA_TYPE_TEXT.CORE }}>{ROTA_TYPES[s.type] || 'Core'}{s.status === 'DRAFT' ? ' · draft' : ''}</span></div>
       {s.crew.map((c) => c.person ? (
         <div className="c" key={c.position}><span title={c.name}>{shortName(c.name)}</span>{c.grade && <span className="rota-g">{c.grade}</span>}</div>
