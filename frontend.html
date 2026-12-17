@@ -11524,6 +11524,7 @@ const ROTA_GRADE_LABELS = { PARA: 'PARA', NQP1: 'NQP1', NQP2: 'NQP2', TECH: 'TEC
 const ROTA_TYPES = { CORE: 'Core', SHORT: 'Short', AD_HOC: 'Ad-hoc' };
 const ROTA_TYPE_COLOURS = { CORE: '#2563eb', SHORT: '#0d9488', AD_HOC: '#ea580c' };
 const ROTA_FULL_COLOUR = '#16a34a';
+const ROTA_OPEN_COLOUR = '#2563eb';
 const ROTA_TYPE_TEXT = { CORE: '#64748b', SHORT: '#0f766e', AD_HOC: '#c2410c' };
 // Usual frontline shift times (one-click in the shift window).
 const ROTA_QUICK_TIMES = [['10:00', '22:00'], ['10:00', '20:00'], ['10:30', '22:30'], ['19:00', '05:00'], ['19:30', '05:30']];
@@ -11987,8 +11988,9 @@ function FrontlineRota() {
         </div>
       )}
       <div className="rota-legend">
-        {Object.entries(ROTA_TYPES).map(([k, l]) => <span key={k}><i style={{ background: ROTA_TYPE_COLOURS[k] }}></i>{l}</span>)}
-        <span><i style={{ background: ROTA_FULL_COLOUR }}></i>Green border = shift full</span><span className="rota-gap">Red = crew place not filled</span><span>Dashed = draft (not confirmed)</span><span>Crossed out = cancelled</span>
+        <span><i style={{ background: ROTA_OPEN_COLOUR }}></i>Blue border = places still to fill</span>
+        <span><i style={{ background: ROTA_FULL_COLOUR }}></i>Green border = shift full</span>
+        <span>Type: {Object.entries(ROTA_TYPES).map(([k, l], i) => <b key={k} style={{ color: ROTA_TYPE_TEXT[k] || ROTA_TYPE_TEXT.CORE, marginLeft: i ? 6 : 2 }}>{l}</b>)}</span><span className="rota-gap">Red = crew place not filled</span><span>Dashed = draft (not confirmed)</span><span>Crossed out = cancelled</span>
       </div>
       {editing && (
         <ShiftModal shift={editing.new ? null : editing} defaults={editing.new ? editing : null} vehicles={vehicles} people={people}
@@ -12003,11 +12005,11 @@ function FrontlineRota() {
 }
 
 function ShiftCard({ s, onClick }) {
-  // Green border when every crew place is filled (Darren, 17 Dec 2026); otherwise the shift type colour.
+  // Green border when every crew place is filled, blue while any place is unfilled, whatever the type (Darren, 17 Dec 2026).
   const full = s.status !== 'CANCELLED' && s.crew.length > 0 && s.crew.every((c) => c.person);
   const cls = 'rota-shift' + (full ? ' full' : '') + (s.status === 'DRAFT' ? ' draft' : '') + (s.status === 'CANCELLED' ? ' cancelled' : '');
   return (
-    <div className={cls} style={{ borderLeftColor: full ? ROTA_FULL_COLOUR : (ROTA_TYPE_COLOURS[s.type] || ROTA_TYPE_COLOURS.CORE) }} onClick={onClick} title={full ? `${s.ref} · full` : s.ref}>
+    <div className={cls} style={{ borderLeftColor: full ? ROTA_FULL_COLOUR : ROTA_OPEN_COLOUR }} onClick={onClick} title={full ? `${s.ref} · full` : s.ref}>
       <div className="cs"><span>{s.vehicleOverride && <span className="lock" title={`Locked vehicle allocated: ${s.vehicleOverride.reasonLabel} — ${s.vehicleOverride.comment}`}>🔒</span>}{s.callSign || s.vehicleReg || 'No call sign'}{s.vehicleType && <em className="vt">{s.vehicleType}</em>}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
       <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span><span style={{ fontWeight: 600, color: ROTA_TYPE_TEXT[s.type] || ROTA_TYPE_TEXT.CORE }}>{ROTA_TYPES[s.type] || 'Core'}{s.status === 'DRAFT' ? ' · draft' : ''}</span></div>
       {s.crew.map((c) => c.person ? (
