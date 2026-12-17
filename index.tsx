@@ -123,7 +123,7 @@ async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
     "safety_alerts", "safety_alert_acks", "app_settings", "case_notes", "case_note_entries", "gdpr_log",
-    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "assets", "asset_issues",
+    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "rota_same_day_overrides", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "assets", "asset_issues",
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
@@ -282,7 +282,7 @@ async function runRestoreTest(key: string | null, auth: any) {
 const RESTORE_REPLACE = [
   "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
-  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "rota_same_day_overrides", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
@@ -1393,6 +1393,21 @@ async function ensureSchema() {
       grade_needed TEXT,
       crew_id INTEGER REFERENCES crew_members(id) ON DELETE SET NULL,
       user_id INTEGER REFERENCES users(id) ON DELETE SET NULL
+    )
+  `;
+  // Same day rule for staff (17 Dec 2026): who was put on the Frontline and Events Rota on the same day anyway, and why.
+  await sql`
+    CREATE TABLE IF NOT EXISTS rota_same_day_overrides (
+      id SERIAL PRIMARY KEY,
+      shift_id INTEGER REFERENCES rota_shifts(id) ON DELETE CASCADE,
+      resource_id INTEGER REFERENCES rota_event_resources(id) ON DELETE CASCADE,
+      crew_id INTEGER REFERENCES crew_members(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      other_ref TEXT,
+      reason TEXT NOT NULL,
+      comment TEXT,
+      by_user INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `;
   // 5 Dec 2026: grades AAP and FAR removed (not used by MES). Anyone still holding one becomes "Other";
@@ -4048,7 +4063,7 @@ async function renderPrivacyPage() {
 <li><strong>If you report an equipment defect:</strong> your name, the equipment, its serial or asset number if you give it, where it is (vehicle, call sign or station), the fault you describe and any photos you attach. Please photograph the equipment only, not people or patients.</li>
 <li><strong>If you report a vehicle defect on shift:</strong> your name, the vehicle, call sign, mileage, where the vehicle is, the defect you describe and any photos you attach. Please photograph the fault only, not people or patients.</li>
 <li><strong>If you log a vehicle out of service:</strong> the names of the crew, the vehicle and call sign, where it is, the reason, and the times it went out of service and came back.</li>
-<li><strong>If you're on the rota (crew list):</strong> your name, grade, phone number, email address if given, base, which rotas you work on, and the frontline shifts and event places you're booked on. Crew don't sign in to Dynamo; managers keep this list to plan the rota.</li>
+<li><strong>If you're on the rota (crew list):</strong> your name, grade, phone number, email address if given, base, which rotas you work on, and the frontline shifts and event places you're booked on. If a manager books you on the Frontline and Events Rota on the same day, the reason and comment they give are recorded with your booking. Crew don't sign in to Dynamo; managers keep this list to plan the rota.</li>
 <li><strong>If you are mentioned in a document we receive from an NHS trust's Datix system</strong> (for example an incident report, feedback or a request for information about an incident involving our crews): whatever the trust has included, which may include names and information about a person's health. We store these documents so we can respond and investigate, and only four named senior staff can open them. We also keep the name and work email of our contact at each trust, if they give them to us.</li>
 <li><strong>If you make or witness a controlled drug register entry, or are named in one:</strong> your name, your role, the drug, quantity, date and time, and the patient record reference. We keep this because the Misuse of Drugs Regulations 2001 require a controlled drugs register.</li>
 <li><strong>If you sign a medical gas cylinder out or in</strong> (oxygen, Entonox): your name, the cylinder number, the vehicle and call sign, when it was signed out and in, how full it was, and any notes.</li>
@@ -4597,6 +4612,13 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     SELECT s.ref, s.shift_date, s.vehicle_override_reason AS reason, s.vehicle_override_comment AS comment, s.vehicle_override_at AS at
     FROM rota_shifts s WHERE s.vehicle_override_by = ${subjUserId} ORDER BY s.vehicle_override_at
   `;
+  const rotaSameDayOverrides = await sql`
+    SELECT o.reason, o.comment, o.other_ref, o.at, s.ref AS shift_ref, e.ref AS event_ref,
+      CASE WHEN o.by_user = ${subjUserId} THEN 'made by this person' ELSE 'about this person' END AS relation
+    FROM rota_same_day_overrides o LEFT JOIN rota_shifts s ON s.id = o.shift_id
+      LEFT JOIN rota_event_resources r ON r.id = o.resource_id LEFT JOIN rota_events e ON e.id = r.event_id
+    WHERE o.crew_id IN ${sql(crewIds)} OR o.user_id = ${subjUserId} OR o.by_user = ${subjUserId} ORDER BY o.at
+  `;
   const rotaEventPlaces = await sql`
     SELECT e.ref, e.name AS event, e.venue, e.event_date, r.label, r.start_at, r.end_at, e.status
     FROM rota_event_places p JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
@@ -4731,6 +4753,7 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     crewRecords,
     rotaShifts,
     rotaVehicleOverrides,
+    rotaSameDayOverrides,
     rotaEventPlaces,
     ipcAudits,
     ipcActionsOwned,
@@ -4810,6 +4833,8 @@ async function anonymiseSubject(
     `;
     summary.crewMembersAnonymised = crewRows.length;
     summary.crewComplianceRecordsDeleted = await deleteCrewCompliance((crewRows as any[]).map((c) => c.id));
+    const ovIds = (crewRows as any[]).map((c) => c.id).concat([-1]);
+    await sql`UPDATE rota_same_day_overrides SET comment = NULL WHERE crew_id IN ${sql(ovIds)}`;
   }
 
   // IPC audits (auditor's name) and medical gas sign-outs (person's name).
@@ -5247,6 +5272,7 @@ async function runRetention(auth: any) {
         anonymised_at = now(), updated_at = now() WHERE id = ${c.id} AND anonymised_at IS NULL
     `;
     await deleteCrewCompliance([c.id]);
+    await sql`UPDATE rota_same_day_overrides SET comment = NULL WHERE crew_id = ${c.id}`;
     crewAnonymised++;
   }
   let applicantsDeleted = 0;
@@ -7039,6 +7065,77 @@ async function checkRotaPeople(keys: (string | null)[], start: Date, end: Date, 
   return null;
 }
 
+// ---- Same day rule for staff (Darren, 17 Dec 2026) ----
+// Someone on a Frontline shift can't also be on an event that starts the same day (UK date), and the other way round.
+// A manager can still do it with a reason and comment, which is recorded (rota_same_day_overrides).
+// Overlapping times are already refused outright by checkRotaPeople; a night shift only blocks the next
+// morning if the event starts before the shift finishes (i.e. they overlap).
+const STAFF_SAME_DAY_REASONS: Record<string, string> = {
+  SHORT_STAFFED: "Short of staff", CREW_AGREED: "Agreed with the crew member", ROTA_CORRECTION: "Rota correction", OTHER: "Other",
+};
+function cleanSameDayOverride(v: any): { reason: string; comment: string } | null {
+  if (!v || typeof v !== "object") return null;
+  const reason = String(v.reason || "");
+  const comment = String(v.comment ?? "").trim().slice(0, 500);
+  if (!STAFF_SAME_DAY_REASONS[reason] || comment.length < 3) return null;
+  return { reason, comment };
+}
+// side "SHIFT": the person is being put on a Frontline shift -> look for events that day. "EVENT": the other way.
+async function staffSameDay(keys: (string | null)[], start: Date, side: "SHIFT" | "EVENT"): Promise<Map<string, string>> {
+  const out = new Map<string, string>();
+  const ks = [...new Set(keys.filter(Boolean) as string[])];
+  if (!ks.length) return out;
+  const crewIds = ks.map((k) => parsePersonKey(k).crewId).filter(Boolean) as number[];
+  const userIds = ks.map((k) => parsePersonKey(k).userId).filter(Boolean) as number[];
+  const rows = side === "SHIFT"
+    ? await sql`
+        SELECT p.crew_id, p.user_id, e.ref, e.name AS what, r.start_at, r.end_at FROM rota_event_places p
+        JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
+        WHERE e.status <> 'CANCELLED' AND (p.crew_id = ANY(${crewIds.concat([-1])}) OR p.user_id = ANY(${userIds.concat([-1])}))
+          AND (r.start_at AT TIME ZONE 'Europe/London')::date = (${start}::timestamptz AT TIME ZONE 'Europe/London')::date`
+    : await sql`
+        SELECT c.crew_id, c.user_id, s.ref, 'Frontline shift' AS what, s.start_at, s.end_at FROM rota_shift_crew c
+        JOIN rota_shifts s ON s.id = c.shift_id
+        WHERE s.status <> 'CANCELLED' AND (c.crew_id = ANY(${crewIds.concat([-1])}) OR c.user_id = ANY(${userIds.concat([-1])}))
+          AND (s.start_at AT TIME ZONE 'Europe/London')::date = (${start}::timestamptz AT TIME ZONE 'Europe/London')::date`;
+  for (const r of rows as any[]) {
+    const k = personKey(r.crew_id, r.user_id);
+    if (k && !out.has(k)) out.set(k, `${r.ref} ${r.what} (${ukDay(r.start_at)} ${ukTime(r.start_at)}–${ukTime(r.end_at)})`);
+  }
+  return out;
+}
+// Checks people for one or more start times. Returns a 409 reply when someone clashes and no valid override was
+// given; otherwise the list of overrides to record (empty if nobody clashes).
+async function sameDayGate(people: (string | null)[], starts: { start: Date; tag: number }[], side: "SHIFT" | "EVENT", given: any) {
+  const hits: { key: string; tag: number; on: string }[] = [];
+  for (const st of starts) {
+    const m = await staffSameDay(people, st.start, side);
+    for (const [key, on] of m) hits.push({ key, tag: st.tag, on });
+  }
+  if (!hits.length) return { reply: null as Response | null, hits };
+  const ov = cleanSameDayOverride(given);
+  if (ov) return { reply: null as Response | null, hits, ov };
+  const names = await personNames([...new Set(hits.map((h) => h.key))]);
+  const list = hits.map((h) => ({ person: names.get(h.key) || "Someone", on: h.on, date: ukDay(starts.find((s) => s.tag === h.tag)!.start) }));
+  const first = list[0];
+  const other = side === "SHIFT" ? "Events Rota" : "Frontline Rota";
+  return {
+    reply: json({
+      error: `${first.person} is on the ${other} that day (${first.on})${list.length > 1 ? ` and ${list.length - 1} more` : ""}. To book them anyway, choose a reason and add a comment.`,
+      staffSameDay: true, conflicts: list,
+    }, 409) as Response, hits,
+  };
+}
+async function recordSameDay(hits: { key: string; tag: number; on: string }[], ov: { reason: string; comment: string }, target: (tag: number) => { shiftId?: number | null; resourceId?: number | null }, by: number) {
+  for (const h of hits) {
+    const p = parsePersonKey(h.key); const t = target(h.tag);
+    await sql`
+      INSERT INTO rota_same_day_overrides (shift_id, resource_id, crew_id, user_id, other_ref, reason, comment, by_user)
+      VALUES (${t.shiftId ?? null}, ${t.resourceId ?? null}, ${p.crewId}, ${p.userId}, ${h.on.slice(0, 200)}, ${ov.reason}, ${ov.comment}, ${by})
+    `;
+  }
+}
+
 function rotaTimes(b: any): { start: Date | null; end: Date | null; error?: string } {
   const start = cleanDateTime(b.startAt);
   let end = cleanDateTime(b.endAt);
@@ -7069,6 +7166,12 @@ async function loadShifts(where: { from?: string | null; to?: string | null; id?
     FROM rota_shift_crew c LEFT JOIN crew_members cm ON cm.id = c.crew_id LEFT JOIN users u ON u.id = c.user_id
     WHERE c.shift_id IN ${sql(ids)} ORDER BY c.position
   ` : [];
+  const sdRows = ids.length ? await sql`
+    SELECT o.shift_id, o.reason, o.comment, o.other_ref, o.at, COALESCE(cm.name, pu.name) AS person, bu.name AS by_name
+    FROM rota_same_day_overrides o LEFT JOIN crew_members cm ON cm.id = o.crew_id LEFT JOIN users pu ON pu.id = o.user_id
+      LEFT JOIN users bu ON bu.id = o.by_user
+    WHERE o.shift_id IN ${sql(ids)} ORDER BY o.at
+  ` : [];
   const byShift = new Map<number, any[]>();
   for (const c of crew as any[]) {
     const list = byShift.get(c.shift_id) || [];
@@ -7091,6 +7194,9 @@ async function loadShifts(where: { from?: string | null; to?: string | null; id?
         comment: s.vehicle_override_comment, by: s.vehicle_override_by_name || null, at: s.vehicle_override_at,
       } : null,
       hours: Math.round(((new Date(s.end_at).getTime() - new Date(s.start_at).getTime()) / 3600000) * 100) / 100,
+      sameDayOverrides: (sdRows as any[]).filter((o) => o.shift_id === s.id).map((o) => ({
+        person: o.person, reasonLabel: STAFF_SAME_DAY_REASONS[o.reason] || o.reason, comment: o.comment, other: o.other_ref, by: o.by_name, at: o.at,
+      })),
     };
   });
 }
@@ -7394,6 +7500,10 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
         || (GOLDEN_RUN_TYPES.includes(type) ? await checkDaysOnRule(crew, offsets.map((d) => new Date(new Date(`${date}T12:00:00Z`).getTime() + d * 86400000).toISOString().slice(0, 10)), null) : null);
       if (gErr) return json({ error: gErr, goldenRule: true }, 400);
     }
+    // Same day rule for staff (17 Dec 2026): anyone on an event that day needs a reason and comment.
+    const sd = status === "CANCELLED" ? { reply: null, hits: [] as any[] } as any
+      : await sameDayGate(crew, offsets.map((d) => ({ start: new Date(t.start!.getTime() + d * 86400000), tag: d })), "SHIFT", b.sameDayOverride);
+    if (sd.reply) return sd.reply;
     // Locked vehicle: needs a reason and comment (applies to every copy when repeating).
     const override = cleanVehicleOverride(b.vehicleOverride);
     const lockedOn = new Set<number>();
@@ -7421,6 +7531,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       await saveShiftCrew(row.id, crew);
       created.push(row.id);
     }
+    if (sd.ov) await recordSameDay(sd.hits, sd.ov, (tag) => ({ shiftId: created[offsets.indexOf(tag)] }), auth.sub);
     return json({ created: created.length, shift: (await loadShifts({ id: created[0] }))[0] }, 201);
   }
   // ---- Allocate a crew member to existing shifts on a 4 on / 4 off pattern (Darren, 14 Dec 2026) ----
@@ -7474,7 +7585,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const err = await checkCrewCompliance([key], [])
         || await checkRotaPeople([key], start, end, { excludeShiftId: s.id }, s.status)
         || await checkGoldenRules([key], [...pending, { start, end }], { excludeShiftId: s.id })
-        || (GOLDEN_RUN_TYPES.includes(s.type) ? await checkDaysOnRule([key], [...pending.filter((p) => GOLDEN_RUN_TYPES.includes(p.type)).map((p) => p.date), day], s.id) : null);
+        || (GOLDEN_RUN_TYPES.includes(s.type) ? await checkDaysOnRule([key], [...pending.filter((p) => GOLDEN_RUN_TYPES.includes(p.type)).map((p) => p.date), day], s.id) : null)
+        || ((await staffSameDay([key], start, "SHIFT")).has(key) ? `On the Events Rota that day (${(await staffSameDay([key], start, "SHIFT")).get(key)})` : null);
       if (err) { results.push({ ...label, ok: false, reason: String(err) }); continue; }
       const next = [...crew]; next[pos] = key;
       toSave.push({ id: s.id, crew: next });
@@ -7499,7 +7611,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     if (shiftDays === 0) return json({ error: "Those are the same week." }, 400);
     const endFrom = new Date(new Date(`${from}T12:00:00Z`).getTime() + 6 * dayMs).toISOString().slice(0, 10);
     const src = (await loadShifts({ from, to: endFrom })).filter((s) => s.status !== "CANCELLED");
-    let copied = 0, cleared = 0, vehiclesCleared = 0, complianceCleared = 0, goldenCleared = 0;
+    let copied = 0, cleared = 0, vehiclesCleared = 0, complianceCleared = 0, goldenCleared = 0, sameDayCleared = 0;
     const srcCrewIds = src.flatMap((s) => s.crew.map((c: any) => c.person)).filter((k: any) => k && k.startsWith("c:")).map((k: string) => Number(k.slice(2)));
     const copyGaps = await crewComplianceGaps(srcCrewIds);
     for (const s of src) {
@@ -7516,6 +7628,9 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       // Golden rules: anyone who'd go over is left off the copy (their place shows unfilled).
       const crew: (string | null)[] = [];
       for (const k of crew0) crew.push(k && ((await checkGoldenRules([k], [{ start, end }])) || (GOLDEN_RUN_TYPES.includes(s.type) && (await checkDaysOnRule([k], [day], null)))) ? (goldenCleared++, null) : k);
+      // Same day rule for staff: anyone on an event that day is left off the copy too (place shows unfilled).
+      const evDay = await staffSameDay(crew, start, "SHIFT");
+      for (let i = 0; i < crew.length; i++) if (crew[i] && evDay.has(crew[i]!)) { crew[i] = null; sameDayCleared++; }
       cleared += s.crew.filter((c, i) => c.person && !crew0[i] && !notCompliant(c.person)).length;
       // A vehicle that is locked in the new week is left off the copy (the manager picks one, or overrides).
       const vClash = s.vehicleId ? await rotaVehicleClash(s.vehicleId, start, end) : null;
@@ -7529,7 +7644,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       await saveShiftCrew(row.id, crew);
       copied++;
     }
-    return json({ copied, cleared, vehiclesCleared, complianceCleared, goldenCleared });
+    return json({ copied, cleared, vehiclesCleared, complianceCleared, goldenCleared, sameDayCleared });
   }
   const shiftMatch = path.match(/^\/api\/rota\/shifts\/(\d+)$/);
   if (shiftMatch && method === "PUT") {
@@ -7554,6 +7669,14 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const gErr = await checkGoldenRules(who, [{ start: t.start!, end: t.end! }], { excludeShiftId: id })
         || (GOLDEN_RUN_TYPES.includes(newType) ? await checkDaysOnRule(runChanged ? crew : who, [newDate], id) : null);
       if (gErr) return json({ error: gErr, goldenRule: true }, 400);
+    }
+    // Same day rule for staff: newly added people, or everyone if the date/times change or it's un-cancelled.
+    let sd: any = { reply: null, hits: [] };
+    if (status !== "CANCELLED") {
+      const moved = t.start!.getTime() !== new Date(cur.startAt).getTime() || cur.status === "CANCELLED";
+      const before = new Set(cur.crew.map((c: any) => c.person).filter(Boolean));
+      sd = await sameDayGate(moved ? crew : crew.filter((k) => k && !before.has(k)), [{ start: t.start!, tag: 0 }], "SHIFT", b.sameDayOverride);
+      if (sd.reply) return sd.reply;
     }
     const vehicleId = b.vehicleId === undefined ? cur.vehicleId : Number(b.vehicleId) || null;
     // Locked vehicle check. An override already on this shift for the same vehicle is kept unless a new one is given.
@@ -7590,6 +7713,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       WHERE id = ${id}
     `;
     await saveShiftCrew(id, crew);
+    if (sd.ov) await recordSameDay(sd.hits, sd.ov, () => ({ shiftId: id }), auth.sub);
     return json((await loadShifts({ id }))[0]);
   }
   if (shiftMatch && method === "DELETE") {
@@ -7692,6 +7816,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     }));
     if (!places.length) return json({ error: "Add at least one crew place." }, 400);
     const existingPeople = rid ? ((await sql`SELECT crew_id, user_id FROM rota_event_places WHERE resource_id = ${rid}`) as any[]).map((p) => personKey(p.crew_id, p.user_id)) : [];
+    let sdEv: any = { reply: null, hits: [] };
     const err = checkCrewOnly(places.map((p: any) => p.person), existingPeople) || await checkCrewCompliance(places.map((p: any) => p.person), existingPeople) || await checkRotaPeople(places.map((p: any) => p.person), t.start!, t.end!, { excludeResourceId: rid }, ev.status);
     if (err) return json({ error: err }, 400);
     // Golden rules: newly added people always; everyone if the times change.
@@ -7705,6 +7830,9 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const ppl = places.map((p: any) => p.person);
       const gErr = await checkGoldenRules(timesChanged ? ppl : ppl.filter((k: any) => k && !before.has(k)), [{ start: t.start!, end: t.end! }], { excludeResourceId: rid });
       if (gErr) return json({ error: gErr, goldenRule: true }, 400);
+      // Same day rule for staff (17 Dec 2026): anyone on a Frontline shift that day needs a reason and comment.
+      sdEv = await sameDayGate(timesChanged ? ppl : ppl.filter((k: any) => k && !before.has(k)), [{ start: t.start!, tag: 0 }], "EVENT", b.sameDayOverride);
+      if (sdEv.reply) return sdEv.reply;
     }
     if (vehicleId && ev.status !== "CANCELLED") {
       const [clash] = await sql`
@@ -7736,6 +7864,7 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
       const k = parsePersonKey(p.person);
       await sql`INSERT INTO rota_event_places (resource_id, position, grade_needed, crew_id, user_id) VALUES (${id}, ${i + 1}, ${p.gradeNeeded}, ${k.crewId}, ${k.userId})`;
     }
+    if (sdEv.ov) await recordSameDay(sdEv.hits, sdEv.ov, () => ({ resourceId: id }), auth.sub);
     return json((await loadEvents({ id: eventId }))[0], rid ? 200 : 201);
   }
 

@@ -11928,7 +11928,7 @@ function FrontlineRota() {
     if (!confirm(`Copy every shift from the week of ${weekLabel(addDays(mon, -7))} into this week? The copies are saved as Draft. Anyone already busy this week is left off (their place shows unfilled).`)) return;
     try {
       const r = await api.copyRotaWeek({ fromWeek: localDateStr(addDays(mon, -7)), toWeek: from });
-      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}${r.vehiclesCleared ? `; ${r.vehiclesCleared} shift${r.vehiclesCleared === 1 ? '' : 's'} left without a vehicle because it's already in use then` : ''}${r.complianceCleared ? `; ${r.complianceCleared} crew place${r.complianceCleared === 1 ? '' : 's'} left unfilled because the person's Compliance Centre record isn't complete` : ''}${r.goldenCleared ? `; ${r.goldenCleared} crew place${r.goldenCleared === 1 ? '' : 's'} left unfilled because the person would go over the golden rule maximum hours` : ''}.`);
+      setMsg(`${r.copied} shift${r.copied === 1 ? '' : 's'} copied as Draft${r.cleared ? `; ${r.cleared} crew place${r.cleared === 1 ? '' : 's'} left unfilled because the person is already busy` : ''}${r.vehiclesCleared ? `; ${r.vehiclesCleared} shift${r.vehiclesCleared === 1 ? '' : 's'} left without a vehicle because it's already in use then` : ''}${r.complianceCleared ? `; ${r.complianceCleared} crew place${r.complianceCleared === 1 ? '' : 's'} left unfilled because the person's Compliance Centre record isn't complete` : ''}${r.goldenCleared ? `; ${r.goldenCleared} crew place${r.goldenCleared === 1 ? '' : 's'} left unfilled because the person would go over the golden rule maximum hours` : ''}${r.sameDayCleared ? `; ${r.sameDayCleared} crew place${r.sameDayCleared === 1 ? '' : 's'} left unfilled because the person is on the Events Rota that day` : ''}.`);
       load();
     } catch (err) { alert(err.message); }
   }
@@ -12175,6 +12175,32 @@ function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }
   );
 }
 
+// Same day rule for staff (17 Dec 2026): someone on the other rota that day needs a reason and comment.
+const STAFF_SAME_DAY_REASONS = { SHORT_STAFFED: 'Short of staff', CREW_AGREED: 'Agreed with the crew member', ROTA_CORRECTION: 'Rota correction', OTHER: 'Other' };
+function SameDayBox({ conflicts, other, reason, comment, onReason, onComment }) {
+  return (
+    <div className="rota-lockbox" style={{ gridColumn: '1 / -1', marginTop: 8 }}>
+      <strong>Same day on the {other}.</strong>
+      <ul style={{ margin: '4px 0 6px 18px', padding: 0 }}>{conflicts.map((c, i) => <li key={i}>{c.person}: {c.on}</li>)}</ul>
+      Staff on the {other} can't normally be booked on the same day. To book them anyway, choose a reason and add a comment. This is recorded.
+      <div className="form-grid" style={{ marginTop: 8 }}>
+        <div className="form-field"><label>Reason</label><select value={reason} onChange={onReason} required>
+          <option value="">Choose a reason…</option>{Object.entries(STAFF_SAME_DAY_REASONS).map(([k, l]) => <option key={k} value={k}>{l}</option>)}</select></div>
+        <div className="form-field"><label>Comment</label><textarea rows={2} value={comment} onChange={onComment} required placeholder="e.g. Short notice cover agreed with the crew member" /></div>
+      </div>
+    </div>
+  );
+}
+function SameDayRecorded({ list }) {
+  if (!list || !list.length) return null;
+  return (
+    <div className="rota-lockbox done" style={{ marginTop: 8, fontSize: 13 }}>
+      <strong>Booked on the same day as the other rota:</strong>
+      <ul style={{ margin: '4px 0 0 18px', padding: 0 }}>{list.map((o, i) => <li key={i}>{o.person}{o.other ? ` (also on ${o.other})` : ''}: {o.reasonLabel}{o.comment ? ` — ${o.comment}` : ''}{o.by ? `, by ${o.by}` : ''}{o.at ? `, ${new Date(o.at).toLocaleDateString('en-GB')}` : ''}</li>)}</ul>
+    </div>
+  );
+}
+
 function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
   const [f, setF] = useState({
     date: shift?.date || defaults?.date || localDateStr(new Date()),
@@ -12188,6 +12214,8 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
     ovReason: shift?.vehicleOverride?.reason || '', ovComment: shift?.vehicleOverride?.comment || '',
   });
   const [serverLock, setServerLock] = useState(null);
+  const [sameDay, setSameDay] = useState(null);
+  const [sd, setSd] = useState({ reason: '', comment: '' });
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
@@ -12208,13 +12236,16 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
     setBusy(true); setError('');
     const data = { date: f.date, startAt: startIso, endAt: endIso, vehicleId: f.vehicleId ? Number(f.vehicleId) : null, type: f.type, area: f.area,
       status: f.status, notes: f.notes, crew: [f.crew1, f.crew2], placeGrades: [f.grades1, f.grades2],
-      vehicleOverride: lock ? { reason: f.ovReason, comment: f.ovComment } : null };
+      vehicleOverride: lock ? { reason: f.ovReason, comment: f.ovComment } : null,
+      sameDayOverride: sameDay ? { reason: sd.reason, comment: sd.comment } : null };
     if (lock && (!f.ovReason || f.ovComment.trim().length < 3)) { setBusy(false); setError('This vehicle is locked. Choose a reason and add a comment to use it anyway.'); return; }
+    if (sameDay && (!sd.reason || sd.comment.trim().length < 3)) { setBusy(false); setError('Choose a reason and add a comment to book staff on the same day as the Events Rota.'); return; }
     try {
       if (shift) { await api.updateRotaShift(shift.id, data); onSaved(1); }
       else { const r = await api.createRotaShift({ ...data, repeat: f.repeat, repeatWeeks: f.repeatWeeks }); onSaved(r.created); }
     } catch (err) {
       if (err.data?.vehicleLocked) setServerLock({ ...err.data.clash, vehicleId: f.vehicleId });
+      if (err.data?.staffSameDay) setSameDay(err.data.conflicts || []);
       setError(err.message);
     } finally { setBusy(false); }
   }
@@ -12288,6 +12319,8 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
           ) : <div className="form-field" />}
           <div className="form-field form-field-wide"><label>Notes</label><textarea rows={2} value={f.notes} onChange={set('notes')} /></div>
         </div>
+        {sameDay && <SameDayBox conflicts={sameDay} other="Events Rota" reason={sd.reason} comment={sd.comment} onReason={(e) => setSd({ ...sd, reason: e.target.value })} onComment={(e) => setSd({ ...sd, comment: e.target.value })} />}
+        {shift && <SameDayRecorded list={shift.sameDayOverrides} />}
         <div className="muted" style={{ fontSize: 12 }}>People already working at this time are greyed out in the lists.</div>
         <div className="modal-footer">
           <div>{shift && <button type="button" className="btn btn-danger" onClick={remove}>Delete</button>}</div>
@@ -12443,6 +12476,8 @@ function ResourceModal({ event, resource, vehicles, people, onClose, onSaved }) 
   const [places, setPlaces] = useState(resource ? resource.places.map((p) => ({ gradeNeeded: p.gradeNeeded || '', person: p.person })) : [{ gradeNeeded: '', person: null }, { gradeNeeded: '', person: null }]);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [sameDay, setSameDay] = useState(null);
+  const [sd, setSd] = useState({ reason: '', comment: '' });
   const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
   const startIso = f.start ? isoAt(event.date, f.start) : null;
   let endIso = f.end ? isoAt(event.date, f.end) : null;
@@ -12456,9 +12491,11 @@ function ResourceModal({ event, resource, vehicles, people, onClose, onSaved }) 
   const setPlace = (i, k, v) => setPlaces(places.map((p, j) => (j === i ? { ...p, [k]: v } : p)));
   async function save(e) {
     e.preventDefault(); setBusy(true); setError('');
-    const data = { vehicleId: f.vehicleId ? Number(f.vehicleId) : null, label: f.label, startAt: startIso, endAt: endIso, notes: f.notes, places };
+    const data = { vehicleId: f.vehicleId ? Number(f.vehicleId) : null, label: f.label, startAt: startIso, endAt: endIso, notes: f.notes, places,
+      sameDayOverride: sameDay ? { reason: sd.reason, comment: sd.comment } : null };
+    if (sameDay && (!sd.reason || sd.comment.trim().length < 3)) { setBusy(false); setError('Choose a reason and add a comment to book staff on the same day as the Frontline Rota.'); return; }
     try { if (resource) await api.updateRotaResource(resource.id, data); else await api.addRotaResource(event.id, data); onSaved(); }
-    catch (err) { setError(err.message); } finally { setBusy(false); }
+    catch (err) { if (err.data?.staffSameDay) setSameDay(err.data.conflicts || []); setError(err.message); } finally { setBusy(false); }
   }
   async function remove() {
     if (!confirm('Remove this vehicle or team, and its crew places, from the event?')) return;
@@ -12496,6 +12533,7 @@ function ResourceModal({ event, resource, vehicles, people, onClose, onSaved }) 
         ))}
         <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPlaces([...places, { gradeNeeded: '', person: null }])} disabled={places.length >= 20}>+ Add crew place</button>
         <div className="form-field" style={{ marginTop: 10 }}><label>Notes</label><textarea rows={2} value={f.notes} onChange={set('notes')} /></div>
+        {sameDay && <SameDayBox conflicts={sameDay} other="Frontline Rota" reason={sd.reason} comment={sd.comment} onReason={(e) => setSd({ ...sd, reason: e.target.value })} onComment={(e) => setSd({ ...sd, comment: e.target.value })} />}
         <div className="muted" style={{ fontSize: 12 }}>People already working at this time are greyed out. A vehicle can't be booked on two jobs at once.</div>
         <div className="modal-footer">
           <div>{resource && <button type="button" className="btn btn-danger" onClick={remove}>Remove</button>}</div>
