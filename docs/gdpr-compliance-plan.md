@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 17 December 2026 (same day rule for staff)
+
+- A crew member on a Frontline shift can't normally be booked on an event starting the same day (and the other way round). A manager can still do it with a reason and comment. New personal data in `rota_same_day_overrides`: which crew member, the other booking, the reason, the manager's comment and which manager. Covered by the subject access export (`rotaSameDayOverrides`), anonymise and leavers retention (comment wiped), deleted with the booking, included in backups; privacy notice rota line updated. Managers should keep comments factual and avoid health details. No new outside service.
+
 ## Update — 12 December 2026 (rota golden rules)
 
 - Two **golden rules** now limit how crew can be booked: maximum hours in any N days, and for crew marked **4 on / 4 off** a maximum number of Core/Short shifts in a row. New personal data: one yes/no field on each crew record (`crew_members.four_on_four_off`, the person's work pattern), visible to managers with Staff or Rota access; included in the subject access export with the rest of the crew record and removed with it. The rules use existing rota bookings only; nothing else is stored. Admin changes to the limits are logged in `gdpr_log` (GOLDEN_RULE_CHANGED). Supports working-time safeguards (Working Time Regulations: rest and maximum hours).
