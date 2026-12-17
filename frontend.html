@@ -11591,6 +11591,17 @@ const rotaCss = `
 .rota-shift.cancelled{opacity:.5;text-decoration:line-through}
 .rota-shift .t{font-weight:700;font-size:12px;display:flex;justify-content:space-between;gap:4px}
 .rota-shift .c{display:flex;justify-content:space-between;gap:4px;line-height:1.35}
+/* Keep every line of a shift card on one line (long vehicle types, names) so cards are the same height and line up across days (Darren, 17 Dec 2026). */
+.rota-shift .cs,.rota-shift .t,.rota-shift .c,.rota-shift .ar{white-space:nowrap;overflow:hidden}
+.rota-shift .cs > span{display:flex;align-items:baseline;min-width:0;overflow:hidden}
+.rota-shift .cs .vt{overflow:hidden;text-overflow:ellipsis;min-width:0;flex:0 1 auto}
+.rota-shift .cs .lock,.rota-shift .cs .csn{flex:none}
+.rota-shift .cs > span{flex:0 1 auto}.rota-shift .cs small{flex:0 1000 auto;min-width:0}
+.rota-shift .t > span:first-child,.rota-shift .c > span:first-child,.rota-shift .ar{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rota-shift .t > span,.rota-shift .c > span{flex:0 1 auto}
+.rota-shift .t > span:first-child{flex:none;overflow:visible}.rota-shift .t > span:last-child{overflow:hidden;text-overflow:ellipsis;min-width:0}
+.rota-shift .rota-g{flex:none}
+.rota-shift .cs{height:19px}.rota-shift .t{height:16px;line-height:16px}.rota-shift .c{height:17px;line-height:17px;align-items:center}.rota-shift .ar{height:15px;line-height:15px}
 .rota-g{font-size:10px;font-weight:700;color:#475569;background:#f1f5f9;border-radius:3px;padding:0 3px}
 .rota-gap{color:#b91c1c;font-weight:600}
 .rota-gap .rota-g{background:#fee2e2;color:#991b1b}
@@ -12010,15 +12021,15 @@ function ShiftCard({ s, onClick }) {
   const cls = 'rota-shift' + (full ? ' full' : '') + (s.status === 'DRAFT' ? ' draft' : '') + (s.status === 'CANCELLED' ? ' cancelled' : '');
   return (
     <div className={cls} style={{ borderLeftColor: full ? ROTA_FULL_COLOUR : ROTA_OPEN_COLOUR }} onClick={onClick} title={full ? `${s.ref} · full` : s.ref}>
-      <div className="cs"><span>{s.vehicleOverride && <span className="lock" title={`Locked vehicle allocated: ${s.vehicleOverride.reasonLabel} — ${s.vehicleOverride.comment}`}>🔒</span>}{s.callSign || s.vehicleReg || 'No call sign'}{s.vehicleType && <em className="vt">{s.vehicleType}</em>}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
+      <div className="cs"><span>{s.vehicleOverride && <span className="lock" title={`Locked vehicle allocated: ${s.vehicleOverride.reasonLabel} — ${s.vehicleOverride.comment}`}>🔒</span>}<span className="csn">{s.callSign || s.vehicleReg || 'No call sign'}</span>{s.vehicleType && <em className="vt" title={s.vehicleType}>{s.vehicleType}</em>}</span>{s.callSign && s.vehicleReg && <small>{s.vehicleReg}</small>}</div>
       <div className="t"><span>{hhmm(s.startAt)}–{hhmm(s.endAt)}</span><span style={{ fontWeight: 600, color: ROTA_TYPE_TEXT[s.type] || ROTA_TYPE_TEXT.CORE }}>{ROTA_TYPES[s.type] || 'Core'}{s.status === 'DRAFT' ? ' · draft' : ''}</span></div>
       {s.crew.map((c) => c.person ? (
-        <div className="c" key={c.position}><span>{shortName(c.name)}</span>{c.grade && <span className="rota-g">{c.grade}</span>}</div>
+        <div className="c" key={c.position}><span title={c.name}>{shortName(c.name)}</span>{c.grade && <span className="rota-g">{c.grade}</span>}</div>
       ) : (
         <div className="c rota-gap" key={c.position} title="Crew place not filled">
           {(c.gradesNeeded || []).length ? <span className="need">{c.gradesNeeded.map((g) => ROTA_GRADE_LABELS[g] || g).join(' / ')}</span> : <span>Unfilled</span>}<span className="rota-g">?</span></div>
       ))}
-      {s.area && <div className="muted" style={{ fontSize: 11 }}>{s.area}</div>}
+      {s.area && <div className="muted ar" style={{ fontSize: 11 }}>{s.area}</div>}
       {(s.vehicleStatus === 'OFF_ROAD' || s.vehicleStatus === 'MAINTENANCE') && s.status !== 'CANCELLED' && (
         <div className="offroad" title="This vehicle is now marked off road / in maintenance in Fleet Management">{s.vehicleStatus === 'OFF_ROAD' ? 'Vehicle off road' : 'Vehicle in maintenance'}</div>
       )}
