@@ -12051,6 +12051,27 @@ function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setResult(null); };
+  // Shift patterns already on the rota for this call sign / area over the chosen period.
+  const [patterns, setPatterns] = useState(null);
+  useEffect(() => {
+    if (!f.from) { setPatterns(null); return; }
+    let gone = false;
+    const to = new Date(new Date(`${f.from}T12:00:00Z`).getTime() + (Number(f.weeks) * 7 - 1) * 86400000).toISOString().slice(0, 10);
+    api.listRotaShifts({ from: f.from, to }).then((rows) => {
+      if (gone) return;
+      const byStart = new Map();
+      for (const x of rows || []) {
+        if (x.status === 'CANCELLED') continue;
+        if (f.vehicleId ? x.vehicleId !== Number(f.vehicleId) : String(x.area || '').toLowerCase() !== String(f.area || '').toLowerCase()) continue;
+        const st = hhmm(x.startAt), en = hhmm(x.endAt);
+        const p = byStart.get(st) || { start: st, ends: new Set(), count: 0, free: 0 };
+        p.ends.add(en); p.count++; p.free += (x.crew || []).filter((c) => !c.person).length;
+        byStart.set(st, p);
+      }
+      setPatterns([...byStart.values()].sort((a, b) => a.start.localeCompare(b.start)));
+    }).catch(() => { if (!gone) setPatterns(null); });
+    return () => { gone = true; };
+  }, [f.from, f.weeks, f.vehicleId, f.area]);
   const body = () => ({ person: f.person, startTime: f.startTime, from: f.from, weeks: Number(f.weeks), vehicleId: f.vehicleId ? Number(f.vehicleId) : null, area: f.vehicleId ? null : f.area });
   async function check(e) {
     e && e.preventDefault(); setErr('');
@@ -12087,8 +12108,21 @@ function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }
           <div className="form-field"><label>Shift starts at</label>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <input type="time" value={f.startTime} onChange={set('startTime')} required style={{ width: 120 }} />
-              {['07:00', '10:00', '10:30', '19:00', '19:30'].map((t) => <button type="button" key={t} className={'btn btn-sm ' + (f.startTime === t ? 'btn-primary' : 'btn-ghost')} onClick={() => { setF({ ...f, startTime: t }); setResult(null); }}>{t}</button>)}
+              {!(patterns && patterns.length) && ['07:00', '10:00', '10:30', '19:00', '19:30'].map((t) => <button type="button" key={t} className={'btn btn-sm ' + (f.startTime === t ? 'btn-primary' : 'btn-ghost')} onClick={() => { setF({ ...f, startTime: t }); setResult(null); }}>{t}</button>)}
             </div></div>
+          <div className="form-field" style={{ gridColumn: '1 / -1' }}><label>Shift patterns already on the rota{f.vehicleId ? ' for this call sign' : ` in ${f.area}`}</label>
+            {patterns === null ? <div className="muted" style={{ fontSize: 13 }}>Loading…</div>
+              : !patterns.length ? <div className="muted" style={{ fontSize: 13 }}>No shifts on the rota for this {f.vehicleId ? 'call sign' : 'area'} in this period yet.</div>
+              : <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {patterns.map((p) => (
+                    <button type="button" key={p.start} className={'btn btn-sm ' + (f.startTime === p.start ? 'btn-primary' : 'btn-ghost')}
+                      onClick={() => { setF({ ...f, startTime: p.start }); setResult(null); }}
+                      title={`${p.count} shift${p.count === 1 ? '' : 's'}, ${p.free} empty place${p.free === 1 ? '' : 's'}`}>
+                      {p.start}–{[...p.ends].join(' / ')} <span style={{ opacity: 0.75 }}>· {p.count} shift{p.count === 1 ? '' : 's'}, {p.free} free</span>
+                    </button>
+                  ))}
+                </div>}
+          </div>
           <div className="form-field"><label>Day 1 (first day on)</label><input type="date" value={f.from} onChange={set('from')} required /></div>
           <div className="form-field"><label>For</label>
             <select value={f.weeks} onChange={set('weeks')}>{[[1, '1 week'], [2, '2 weeks'], [4, '4 weeks'], [8, '8 weeks'], [13, '13 weeks (3 months)'], [26, '26 weeks (6 months)']].map(([n, l]) => <option key={n} value={n}>{l}</option>)}</select></div>
