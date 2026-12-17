@@ -11584,7 +11584,7 @@ const rotaCss = `
 .rota-lockbox.done{background:#f8fafc;border-color:#cbd5e1;color:#334155}
 .rota-add{color:#94a3b8;font-size:11px;visibility:hidden}
 .rota-grid td.cell:hover .rota-add{visibility:visible}
-.rota-shift{border:1px solid #cbd5e1;border-left:4px solid #2563eb;border-radius:6px;padding:4px 6px;background:#fff;margin-bottom:4px;cursor:pointer}
+.rota-shift{border:1px solid #cbd5e1;border-left:4px solid #2563eb;border-radius:6px;padding:4px 6px;background:#fff;margin-bottom:10px;cursor:pointer}
 .rota-shift:hover{box-shadow:0 1px 4px rgba(0,0,0,.12)}
 .rota-shift.full{border-color:#16a34a;background:#f0fdf4}
 .rota-shift.draft{background:repeating-linear-gradient(45deg,#fff,#fff 6px,#f8fafc 6px,#f8fafc 12px);border-style:dashed}
@@ -11604,7 +11604,7 @@ const rotaCss = `
 .ev-pill{display:inline-flex;gap:4px;align-items:center;border:1px solid #e2e8f0;border-radius:99px;padding:1px 8px;margin:0 4px 4px 0;background:#f8fafc;font-size:12px}
 .ev-pill.gap{border-color:#fecaca;background:#fef2f2;color:#991b1b;font-weight:600}
 @media (max-width: 900px){.ev-res{grid-template-columns:1fr 1fr}}
-@media print{.rota-grid{font-size:10px}.rota-add{display:none}.ev-card{break-inside:avoid}}
+@media print{.rota-grid{font-size:10px}.rota-shift{margin-bottom:4px}.rota-add{display:none}.ev-card{break-inside:avoid}}
 `;
 function RotaStyles() { return <style>{rotaCss}</style>; }
 
