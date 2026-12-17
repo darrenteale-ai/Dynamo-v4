@@ -6751,7 +6751,27 @@ async function rotaVehicleClash(vehicleId: number | null, start: Date, end: Date
       AND r.id <> ${ex.excludeResourceId ?? -1} ORDER BY r.start_at LIMIT 1
   `;
   if (r) return { ref: r.ref as string, label: `${r.ref} ${r.name}`, startAt: r.start_at, endAt: r.end_at };
+  // Same day rule (Darren, 17 Dec 2026): a vehicle on an event can't also do a Frontline shift that day.
+  // "That day" = the day the shift starts and the day the event starts (UK time); a night shift that ends
+  // before an event starts the next morning is fine (that case is only caught if the times overlap, above).
+  const [d] = await sql`
+    SELECT e.ref, e.name, r.start_at, r.end_at FROM rota_event_resources r JOIN rota_events e ON e.id = r.event_id
+    WHERE r.vehicle_id = ${vehicleId} AND e.status <> 'CANCELLED' AND r.id <> ${ex.excludeResourceId ?? -1}
+      AND (r.start_at AT TIME ZONE 'Europe/London')::date = (${start}::timestamptz AT TIME ZONE 'Europe/London')::date
+    ORDER BY r.start_at LIMIT 1
+  `;
+  if (d) return { ref: d.ref as string, label: `${d.ref} ${d.name} (Events Rota, same day)`, startAt: d.start_at, endAt: d.end_at };
   return null;
+}
+// Events side of the same day rule: the Frontline shift (not cancelled) this vehicle has on the day the event starts.
+async function frontlineSameDay(vehicleId: number, start: Date) {
+  const [s] = await sql`
+    SELECT ref, start_at, end_at FROM rota_shifts
+    WHERE vehicle_id = ${vehicleId} AND status <> 'CANCELLED'
+      AND (start_at AT TIME ZONE 'Europe/London')::date = (${start}::timestamptz AT TIME ZONE 'Europe/London')::date
+    ORDER BY start_at LIMIT 1
+  `;
+  return s || null;
 }
 function ukTime(d: any) {
   return new Date(d).toLocaleTimeString("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit" });
@@ -7305,6 +7325,16 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     `;
     for (const o of oos as any[]) if (!out[o.vehicle_id]) out[o.vehicle_id] = { kind: "OOS", label: `out of service (${o.reason})${o.ended_at ? "" : ", not back in service yet"}`, startAt: o.started_at, endAt: o.ended_at };
     for (const r of rows as any[]) if (!out[r.vehicle_id]) out[r.vehicle_id] = { kind: "SHIFT", ref: r.ref, label: r.label, startAt: r.start_at, endAt: r.end_at };
+    // Same day rule (17 Dec 2026): for an event, vehicles on a Frontline shift that day; for a shift, vehicles on an event that day.
+    const forEvent = url.searchParams.get("for") === "event";
+    const same = forEvent
+      ? await sql`SELECT vehicle_id, ref, ref AS label, start_at, end_at FROM rota_shifts
+          WHERE vehicle_id IS NOT NULL AND status <> 'CANCELLED'
+            AND (start_at AT TIME ZONE 'Europe/London')::date = (${start}::timestamptz AT TIME ZONE 'Europe/London')::date`
+      : await sql`SELECT r.vehicle_id, e.ref, e.ref || ' ' || e.name AS label, r.start_at, r.end_at FROM rota_event_resources r JOIN rota_events e ON e.id = r.event_id
+          WHERE r.vehicle_id IS NOT NULL AND e.status <> 'CANCELLED' AND r.id <> ${exRes}
+            AND (r.start_at AT TIME ZONE 'Europe/London')::date = (${start}::timestamptz AT TIME ZONE 'Europe/London')::date`;
+    for (const r of same as any[]) if (!out[r.vehicle_id]) out[r.vehicle_id] = { kind: "SAME_DAY", ref: r.ref, label: `${r.label} (${forEvent ? "Frontline" : "Events"} Rota, same day)`, startAt: r.start_at, endAt: r.end_at };
     return json(out);
   }
 
@@ -7687,6 +7717,8 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
         LIMIT 1
       `;
       if (clash) return json({ error: `That vehicle is already booked then (${clash.name}).` }, 400);
+      const fl = await frontlineSameDay(vehicleId, t.start!);
+      if (fl) return json({ error: `That vehicle is on the Frontline Rota that day (${fl.ref}, ${ukDay(fl.start_at)} ${ukTime(fl.start_at)}–${ukTime(fl.end_at)}). A vehicle on a Frontline shift can't be used on an event the same day.`, sameDay: true }, 400);
     }
     let id = rid;
     if (id) {

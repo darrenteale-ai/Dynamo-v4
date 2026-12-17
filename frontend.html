@@ -12201,7 +12201,7 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
   const unchangedVehicle = shift && String(shift.vehicleId || '') === String(f.vehicleId || '') && shift.status !== 'CANCELLED'
     && startIso && endIso && new Date(startIso).getTime() === new Date(shift.startAt).getTime() && new Date(endIso).getTime() === new Date(shift.endAt).getTime();
   const lock = f.vehicleId && f.status !== 'CANCELLED' && !unchangedVehicle ? (locks[f.vehicleId] || (serverLock && String(serverLock.vehicleId) === String(f.vehicleId) ? serverLock : null)) : null;
-  const lockText = (l) => l.kind && l.kind !== 'SHIFT' ? `It's ${l.label}.` : `It's already on ${l.label} (${new Date(l.startAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${hhmm(l.startAt)}–${hhmm(l.endAt)}).`;
+  const lockText = (l) => l.kind && l.kind !== 'SHIFT' && l.kind !== 'SAME_DAY' ? `It's ${l.label}.` : `It's already on ${l.label} (${new Date(l.startAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })} ${hhmm(l.startAt)}–${hhmm(l.endAt)}).`;
   const lockShort = (l) => l.kind === 'OFF_ROAD' ? 'off road' : l.kind === 'MAINTENANCE' ? 'in maintenance' : l.kind === 'OOS' ? 'out of service' : `in use: ${l.label} ${hhmm(l.startAt)}–${hhmm(l.endAt)}`;
   async function save(e) {
     e.preventDefault();
@@ -12237,7 +12237,7 @@ function ShiftModal({ shift, defaults, vehicles, people, onClose, onSaved }) {
                 const l = locks[v.id] && !(unchangedVehicle && String(v.id) === String(shift?.vehicleId)) ? locks[v.id] : null;
                 return <option key={v.id} value={v.id}>{l ? `🔒 ${vehicleLabel(v)} — ${lockShort(l)}` : vehicleLabel(v)}</option>;
               })}
-            </select><small className="muted">From the Fleet vehicle list. 🔒 = off road, out of service, or already on another shift at this time</small></div>
+            </select><small className="muted">From the Fleet vehicle list. 🔒 = off road, out of service, already on another shift at this time, or on the Events Rota that day</small></div>
           {lock && (
             <div className="rota-lockbox" style={{ gridColumn: '1 / -1' }}>
               <strong>🔒 This vehicle is locked.</strong> {lockText(lock)} To allocate it anyway, choose a reason and add a comment. This is recorded on the shift.
@@ -12449,6 +12449,10 @@ function ResourceModal({ event, resource, vehicles, people, onClose, onSaved }) 
   const overnight = startIso && endIso && new Date(endIso) <= new Date(startIso);
   if (overnight) endIso = new Date(new Date(endIso).getTime() + 86400000).toISOString();
   const busyMap = useBusy(startIso, endIso, { excludeResource: resource?.id });
+  // Vehicles already booked at these times, or on a Frontline shift that day (same day rule, 17 Dec 2026).
+  const vLocks = useVehicleLocks(startIso, endIso, { excludeResource: resource?.id, for: 'event' });
+  const vBlocked = (id) => { const l = vLocks[id]; return l && (l.kind === 'SHIFT' || l.kind === 'SAME_DAY') ? l : null; };
+  const chosenBlock = f.vehicleId ? vBlocked(f.vehicleId) : null;
   const setPlace = (i, k, v) => setPlaces(places.map((p, j) => (j === i ? { ...p, [k]: v } : p)));
   async function save(e) {
     e.preventDefault(); setBusy(true); setError('');
@@ -12470,8 +12474,9 @@ function ResourceModal({ event, resource, vehicles, people, onClose, onSaved }) 
           <div className="form-field"><label>Vehicle</label>
             <select value={f.vehicleId} onChange={set('vehicleId')}>
               <option value="">No vehicle (foot team / first aid post)</option>
-              {vehicles.filter((v) => v.active || String(v.id) === String(f.vehicleId)).map((v) => <option key={v.id} value={v.id}>{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}</option>)}
-            </select></div>
+              {vehicles.filter((v) => v.active || String(v.id) === String(f.vehicleId)).map((v) => { const bl = vBlocked(v.id); return <option key={v.id} value={v.id} disabled={!!bl && String(v.id) !== String(f.vehicleId)}>{bl ? '🔒 ' : ''}{v.callSign ? `${v.callSign} — ${v.reg}` : v.reg}{bl ? ` — on ${bl.label}` : ''}</option>; })}
+            </select>
+            {chosenBlock && <div className="error-banner" style={{ marginTop: 6, fontSize: 12.5 }}>This vehicle is on {chosenBlock.label}. Choose another vehicle: a vehicle on a Frontline shift can't be used on an event the same day.</div>}</div>
           <div className="form-field"><label>Name {f.vehicleId ? <span className="muted">(optional)</span> : ''}</label>
             <input value={f.label} onChange={set('label')} placeholder={f.vehicleId ? 'e.g. Ambulance' : 'e.g. Foot team 1, First aid post'} required={!f.vehicleId} /></div>
           <div className="form-field"><label>Start</label><input type="time" value={f.start} onChange={set('start')} required /></div>
