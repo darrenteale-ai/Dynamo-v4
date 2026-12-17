@@ -7402,8 +7402,10 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const b = await req.json().catch(() => ({}));
     const key = typeof b.person === "string" && b.person.startsWith("c:") ? b.person : null;
     if (!key || !parsePersonKey(key).crewId) return json({ error: "Choose a crew member." }, 400);
+    // Call sign is optional (Darren, 17 Dec): without one, any shift in the chosen area at that time.
     const vehicleId = Number(b.vehicleId) || null;
-    if (!vehicleId) return json({ error: "Choose a call sign." }, 400);
+    const area = typeof b.area === "string" && b.area.trim() ? b.area.trim().slice(0, 60) : null;
+    if (!vehicleId && !area) return json({ error: "Choose a call sign or an area." }, 400);
     const startTime = /^\d{2}:\d{2}$/.test(String(b.startTime || "")) ? String(b.startTime) : null;
     if (!startTime) return json({ error: "Choose the shift's start time." }, 400);
     const from = cleanDate(b.from);
@@ -7420,15 +7422,24 @@ async function handleRotaRequest(req: Request, url: URL, path: string, method: s
     const pending: { start: Date; end: Date; date: string; type: string }[] = [];
     const toSave: { id: number; crew: (string | null)[] }[] = [];
     for (const day of onDays) {
-      const s = (shifts as any[]).find((x) => x.date === day && x.vehicleId === vehicleId && x.status !== "CANCELLED" && ukTime(x.startAt) === startTime);
-      const label = { date: day, shiftRef: s?.ref || null, shiftId: s?.id || null };
-      if (!s) { results.push({ ...label, ok: false, reason: "No shift on this call sign at this time" }); continue; }
+      const cands = (shifts as any[])
+        .filter((x) => x.date === day && x.status !== "CANCELLED" && ukTime(x.startAt) === startTime
+          && (!vehicleId || x.vehicleId === vehicleId)
+          && (!area || String(x.area || "").toLowerCase() === area.toLowerCase())
+          && !toSave.some((t) => t.id === x.id))
+        .sort((a, b2) => String(a.callSign || "~").localeCompare(String(b2.callSign || "~")) || a.id - b2.id);
+      const where = vehicleId ? "on this call sign" : `in ${area}`;
+      if (!cands.length) { results.push({ date: day, shiftRef: null, shiftId: null, ok: false, reason: `No shift ${where} at this time` }); continue; }
+      const onIt = cands.find((x) => x.crew.some((c: any) => c.person === key));
+      if (onIt) { results.push({ date: day, shiftRef: onIt.ref, shiftId: onIt.id, callSign: onIt.callSign || null, ok: false, reason: "Already on this shift" }); continue; }
+      // Prefer a shift with an empty place needing their grade, otherwise any empty place.
+      const emptyFor = (x: any, gradeMatch: boolean) => x.crew.findIndex((c: any) => !c.person && (!gradeMatch || (c.gradesNeeded || []).includes(cm.grade)));
+      const s = cands.find((x) => emptyFor(x, true) >= 0) || cands.find((x) => emptyFor(x, false) >= 0);
+      if (!s) { results.push({ date: day, shiftRef: cands[0].ref, shiftId: cands[0].id, callSign: cands.length === 1 ? cands[0].callSign || null : null, ok: false, reason: cands.length === 1 ? "Both places already filled" : `All ${cands.length} shifts ${where} at this time are full` }); continue; }
+      const label = { date: day, shiftRef: s.ref || null, shiftId: s.id, callSign: s.callSign || null };
       const crew: (string | null)[] = s.crew.map((c: any) => c.person || null);
-      if (crew.includes(key)) { results.push({ ...label, ok: false, reason: "Already on this shift" }); continue; }
-      // Prefer an empty place whose grades include theirs, otherwise any empty place.
-      let pos = s.crew.findIndex((c: any, i: number) => !crew[i] && (c.gradesNeeded || []).includes(cm.grade));
-      if (pos < 0) pos = crew.findIndex((k) => !k);
-      if (pos < 0) { results.push({ ...label, ok: false, reason: "Both places already filled" }); continue; }
+      let pos = emptyFor(s, true);
+      if (pos < 0) pos = emptyFor(s, false);
       const start = new Date(s.startAt), end = new Date(s.endAt);
       const err = await checkCrewCompliance([key], [])
         || await checkRotaPeople([key], start, end, { excludeShiftId: s.id }, s.status)

@@ -12046,12 +12046,12 @@ function GradeChips({ value, onChange }) {
 function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }) {
   const crew = (people || []).filter((p) => p.key && p.key.startsWith('c:')).sort((a, b) => a.name.localeCompare(b.name));
   const live = (vehicles || []).filter((v) => v.active);
-  const [f, setF] = useState({ person: '', vehicleId: live[0]?.id || '', startTime: '07:00', from: defaultFrom, weeks: 8 });
+  const [f, setF] = useState({ person: '', vehicleId: '', area: ROTA_AREAS[0], startTime: '07:00', from: defaultFrom, weeks: 8 });
   const [result, setResult] = useState(null);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState('');
   const set = (k) => (e) => { setF({ ...f, [k]: e.target.value }); setResult(null); };
-  const body = () => ({ ...f, vehicleId: Number(f.vehicleId), weeks: Number(f.weeks) });
+  const body = () => ({ person: f.person, startTime: f.startTime, from: f.from, weeks: Number(f.weeks), vehicleId: f.vehicleId ? Number(f.vehicleId) : null, area: f.vehicleId ? null : f.area });
   async function check(e) {
     e && e.preventDefault(); setErr('');
     if (!f.person) { setErr('Choose a crew member.'); return; }
@@ -12067,7 +12067,7 @@ function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }
     <div className="modal-backdrop" onMouseDown={onClose}>
       <form className="modal" style={{ maxWidth: 640 }} onMouseDown={(e) => e.stopPropagation()} onSubmit={check}>
         <div className="modal-header"><h2>Allocate 4 on / 4 off</h2><button type="button" className="modal-close" onClick={onClose}>×</button></div>
-        <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>Puts one crew member onto shifts that are already on the rota: 4 days on from day 1, then 4 days off, and so on. On each "on" day they go into an empty place on the shift for that call sign and start time.</p>
+        <p className="muted" style={{ fontSize: 13, marginTop: 0 }}>Puts one crew member onto shifts that are already on the rota: 4 days on from day 1, then 4 days off, and so on. On each "on" day they go into an empty place on a shift starting at that time: on the call sign you pick, or, with <strong>Any call sign</strong>, on any shift in the area you pick.</p>
         {err && <div className="error-banner">{err}</div>}
         <div className="form-grid">
           <div className="form-field"><label>Crew member</label>
@@ -12076,9 +12076,14 @@ function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }
               {crew.map((p) => <option key={p.key} value={p.key}>{p.name}{p.grade ? ` (${ROTA_GRADE_LABELS[p.grade] || p.grade})` : ''}</option>)}
             </select></div>
           <div className="form-field"><label>Call sign</label>
-            <select value={f.vehicleId} onChange={set('vehicleId')} required>
+            <select value={f.vehicleId} onChange={set('vehicleId')}>
+              <option value="">Any call sign</option>
               {live.map((v) => <option key={v.id} value={v.id}>{v.callSign || v.reg}{v.callSign ? ` (${v.reg})` : ''}</option>)}
             </select></div>
+          {!f.vehicleId && <div className="form-field"><label>Area</label>
+            <select value={f.area} onChange={set('area')} required>
+              {ROTA_AREAS.map((a) => <option key={a} value={a}>{a}</option>)}
+            </select></div>}
           <div className="form-field"><label>Shift starts at</label>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <input type="time" value={f.startTime} onChange={set('startTime')} required style={{ width: 120 }} />
@@ -12096,7 +12101,7 @@ function AllocatePatternModal({ vehicles, people, defaultFrom, onClose, onDone }
                 {result.days.map((d) => (
                   <tr key={d.date}>
                     <td style={{ whiteSpace: 'nowrap' }}>{fmt(d.date)}</td>
-                    <td>{d.shiftRef || '—'}</td>
+                    <td>{d.shiftRef || '—'}{d.callSign ? <span className="muted"> · {d.callSign}</span> : ''}</td>
                     <td>{d.ok ? <span className="badge badge-green">Will add (place {d.place})</span> : <span style={{ color: '#b45309' }}>Skip: {d.reason}</span>}</td>
                   </tr>
                 ))}
