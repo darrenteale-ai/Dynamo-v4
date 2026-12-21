@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 21 December 2026 (risk register)
+
+- **Risk Register** under Incident Reporting (managers with the section). Mostly organisational data; personal data is limited to the risk owner (usually a role, sometimes a name), free-text notes, and which manager added or changed each risk (`risk_register.created_by`/`updated_by`, `risk_register_events` actor name and change text). Covered by: subject access export (`riskRecords`, `riskHistory`), anonymise (name replaced in owner, notes and history), backups. Risks are governance records, archived not deleted; no automatic retention. Spreadsheet import is read in memory and not stored (`RISK_IMPORT` in `audit_log`). Privacy notice line added. Notes should not hold patient or health details. No new outside service.
+
 ## Update — 21 December 2026 (incident editing and audit trail)
 
 - **Only the investigator can edit an incident** (renamed the same day from "responsible manager"; one Investigator per incident, the sign-off investigator name is filled in from it, so no new data): the form, photos and statements, corrective actions and policy links. Everyone else, admins included, has read-only access. Any manager can allocate an unallocated incident; admins can reallocate. Enforced on the server. Tightens access to health data (Art. 5(1)(f), Art. 32).
@@ -205,6 +209,7 @@ Remaining clean-up:
 | `vehicles` | none (registrations, due dates) | — |
 | `crew_members`, `rota_shifts`, `rota_shift_crew`, `rota_events`, `rota_event_resources`, `rota_event_places` | crew names, grades, phone/email, base, notes; who works which shift/event | Added 2 Dec; in exports; anonymised on request and after the leavers period once removed |
 | `rota_same_day_overrides` | which crew member was booked on the Frontline and Events Rota on the same day, the reason and comment the manager gave, and which manager | Added 17 Dec 2026 (same day rule for staff); in subject access exports (`rotaSameDayOverrides`, both about the person and made by them); comment wiped when the crew member is anonymised (request or leavers retention); deleted with the shift or event booking; in backups. Privacy notice rota line updated. |
+| `risk_register`, `risk_register_events` | risk owner (role or name), notes, who added/changed each risk and what changed | Added 21 Dec 2026; in exports; anonymise; archived not deleted; in backups |
 | `vdi_checks`, `vehicle_defects`, `vehicle_oos` | crew member names, defect notes and photos, out of service reasons and times | Low risk; retention setting available (names removed) |
 | `equipment_defects` (+ photos under `equipment-defects/`) | crew member's name, where the equipment is, fault description, photos, manager notes | Added 8 Dec; in exports; anonymise; names removed from resolved reports after the "Vehicle checks" period |
 | `ipc_audit_types`, `ipc_audits`, `ipc_actions` | auditor's name and account, action owners, free-text notes | Added 3 Dec; in exports; auditor name anonymised on request; kept as infection control records |
