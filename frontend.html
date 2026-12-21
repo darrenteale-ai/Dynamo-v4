@@ -1698,9 +1698,9 @@ function IncidentModal({ onClose, onSaved }) {
           </div>
 
           <div className="form-field">
-            <label>Responsible manager (allocate now)</label>
+            <label>Investigator</label>
             <select value={responsibleManagerId} onChange={(e) => setResponsibleManagerId(e.target.value)}>
-              <option value="">Allocate later</option>
+              <option value="">Choose later</option>
               {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
             </select>
           </div>
@@ -1780,7 +1780,7 @@ function toIncidentDateInput(value) {
 const OPEN_REASON_SHORTCUTS = [
   'Investigating this incident',
   'Reviewing for sign-off',
-  'Allocating a responsible manager',
+  'Choosing the investigator',
   'Regulatory reporting (RIDDOR / CQC / duty of candour)',
   'Responding to a query or complaint',
   'Audit or governance review',
@@ -1998,7 +1998,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
       await api.allocateIncident(full.id || incident.id, Number(allocTo));
       setAllocTo('');
       await reload(); await reloadAudit(); onSaved();
-    } catch (err) { setError(err.message || 'Could not allocate the manager'); } finally { setAllocBusy(false); }
+    } catch (err) { setError(err.message || 'Could not set the investigator'); } finally { setAllocBusy(false); }
   }
 
   function applyFull(data) {
@@ -2068,7 +2068,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
       if (!cqcSubmittedAt) out.push('CQC: record the date the notification was sent.');
     }
     if (!signatureName.trim()) out.push('Sign-off: enter the signature (typed name).');
-    if (!investigatorName.trim()) out.push('Sign-off: enter the investigator name.');
+    if (!responsibleManagerId) out.push('Investigator: choose the investigator at the top of the form.');
     if (!designation.trim()) out.push('Sign-off: enter the designation.');
     if (!signOffDate) out.push('Sign-off: enter the sign-off date.');
     return out;
@@ -2368,13 +2368,13 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
 
         {full.allocationStatus === 'RED' && (
           <div className="error-banner" style={{ marginBottom: 10 }}>
-            No responsible manager has been allocated and the allocation deadline has passed. Please assign a
-            responsible manager below.
+            Investigator needed: nobody has been chosen and the deadline has passed. Please choose the
+            investigator below.
           </div>
         )}
         {full.allocationStatus === 'AMBER' && (
           <div className="warning-banner" style={{ marginBottom: 10 }}>
-            This incident still needs a responsible manager allocated — the allocation deadline is due soon.
+            Investigator needed: please choose one soon, the deadline is near.
           </div>
         )}
 
@@ -2382,17 +2382,17 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
           <div className="warning-banner incident-lock" style={{ marginBottom: 10 }}>
             <div>
               🔒 {full.responsibleManagerName
-                ? <>Only <strong>{full.responsibleManagerName}</strong>, the investigating manager, can edit this incident. You can read it, and everything you open is recorded.</>
-                : <>No investigating manager is allocated yet. Allocate one below; only they can then edit this incident.</>}
+                ? <>Only <strong>{full.responsibleManagerName}</strong>, the investigator, can edit this incident. You can read it, and everything you open is recorded.</>
+                : <>No investigator has been chosen yet. Choose one below; only they can then edit this incident.</>}
             </div>
             {canAllocate && (
               <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-                <select value={allocTo} onChange={(e) => setAllocTo(e.target.value)} aria-label="Investigating manager">
-                  <option value="">{full.responsibleManagerName ? 'Reallocate to…' : 'Choose the investigating manager…'}</option>
+                <select value={allocTo} onChange={(e) => setAllocTo(e.target.value)} aria-label="Investigator">
+                  <option value="">{full.responsibleManagerName ? 'Change investigator to…' : 'Choose the investigator…'}</option>
                   {managers.filter((m) => m.id !== full.responsibleManagerId).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                 </select>
                 <button type="button" className="btn btn-primary btn-sm" disabled={!allocTo || allocBusy} onClick={handleAllocate}>
-                  {allocBusy ? 'Saving…' : full.responsibleManagerName ? 'Reallocate' : 'Allocate'}
+                  {allocBusy ? 'Saving…' : full.responsibleManagerName ? 'Change investigator' : 'Set investigator'}
                 </button>
               </div>
             )}
@@ -2438,9 +2438,9 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
             <div>{full.reporterName || full.notifiedBy || '—'}</div>
           </div>
           <div className="form-field">
-            <label>Responsible manager</label>
+            <label>Investigator</label>
             <div>
-              {full.responsibleManagerName || 'Unassigned'}
+              {full.responsibleManagerName || 'Not chosen yet'}
               {full.allocationStatus && <> {allocationStatusBadge(full.allocationStatus)}</>}
             </div>
           </div>
@@ -2791,9 +2791,8 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
               <div className="settings-section-title settings-section-spaced">Investigation — reference details</div>
               <div className="form-grid">
                 <div className="form-field">
-                  <label>Responsible manager</label>
-                  <select value={responsibleManagerId} onChange={(e) => setResponsibleManagerId(e.target.value)}>
-                    <option value="">Unassigned</option>
+                  <label>Investigator <span className="muted" style={{ fontWeight: 400 }}>(change to hand it over)</span></label>
+                  <select value={responsibleManagerId} onChange={(e) => setResponsibleManagerId(e.target.value)} required>
                     {managers.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
                   </select>
                 </div>
@@ -3027,9 +3026,8 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
                     required={status === 'CLOSED'} style={status === 'CLOSED' && !signatureName.trim() ? { borderColor: 'var(--red)' } : undefined} />
                 </div>
                 <div className="form-field">
-                  <label>Investigator name <span style={{ color: 'var(--red)' }}>*</span></label>
-                  <input value={investigatorName} onChange={(e) => setInvestigatorName(e.target.value)}
-                    required={status === 'CLOSED'} style={status === 'CLOSED' && !investigatorName.trim() ? { borderColor: 'var(--red)' } : undefined} />
+                  <label>Investigator name</label>
+                  <div style={{ padding: '8px 0' }}>{(managers.find((m) => String(m.id) === String(responsibleManagerId)) || {}).name || full.responsibleManagerName || '—'} <span className="muted">(the investigator, filled in automatically)</span></div>
                 </div>
                 <div className="form-field">
                   <label>Designation <span style={{ color: 'var(--red)' }}>*</span></label>
@@ -6598,7 +6596,7 @@ function Settings() {
                 </select>
               </div>
               <div className="form-field">
-                <label>Hours to allocate a manager</label>
+                <label>Hours to choose an investigator</label>
                 <select value={hoursToAllocate} onChange={(e) => setHoursToAllocate(Number(e.target.value))}>
                   {[4, 8, 12, 24, 48, 72].map((h) => <option key={h} value={h}>{h} hour{h === 1 ? '' : 's'}</option>)}
                 </select>
@@ -6612,9 +6610,9 @@ function Settings() {
             </div>
             <p className="muted" style={{ marginTop: 4 }}>
               Incidents are flagged amber within 24 hours of this deadline, and red once overdue. Maximum 5 days.
-              Every open incident must have a responsible manager allocated within the hours above — unallocated
-              incidents are flagged amber as the deadline nears and red once overdue. Once a manager is allocated,
-              only the response SLA above applies.
+              Every open incident must have an investigator chosen within the hours above. Incidents without one show
+              <strong> Investigator needed</strong>, amber as the deadline nears and red once overdue. Once an investigator
+              is chosen, only the response deadline above applies.
             </p>
             <p className="muted" style={{ marginTop: 4 }}>
               Duty of candour target: once an incident is recorded as a notifiable safety incident, the person must be told
@@ -6914,7 +6912,7 @@ function responseStatusBadge(responseStatus) {
 function allocationStatusBadge(allocationStatus) {
   if (!allocationStatus) return <span className="muted">—</span>;
   const cls = allocationStatus === 'RED' ? 'status-dot-red' : allocationStatus === 'AMBER' ? 'status-dot-amber' : 'status-dot-green';
-  const label = allocationStatus === 'RED' ? 'Unallocated — overdue' : allocationStatus === 'AMBER' ? 'Allocate soon' : 'On track';
+  const label = allocationStatus === 'RED' ? 'Investigator needed — overdue' : allocationStatus === 'AMBER' ? 'Investigator needed soon' : 'Investigator needed';
   return (
     <span className="status-dot-wrap">
       <span className={'status-dot ' + cls}></span> {label}
@@ -7091,7 +7089,7 @@ function Incidents() {
         </div>
         {isAdmin && (
           <div className="form-field">
-            <label>Responsible manager</label>
+            <label>Investigator</label>
             <select value={filters.managerId} onChange={(e) => setFilters({ ...filters, managerId: e.target.value })}>
               <option value="">All</option>
               {managers.map((m) => <option key={m.id} value={String(m.id)}>{m.name}</option>)}
@@ -7119,7 +7117,7 @@ function Incidents() {
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 400 }}>
               <input type="checkbox" checked={filters.unallocated} onChange={(e) => setFilters({ ...filters, unallocated: e.target.checked })} />
-              Unallocated overdue
+              Investigator needed (overdue)
             </label>
             <label style={{ display: 'flex', alignItems: 'center', gap: 4, fontWeight: 400 }}>
               <input type="checkbox" checked={filters.regAction} onChange={(e) => setFilters({ ...filters, regAction: e.target.checked })} />
@@ -7157,7 +7155,6 @@ function Incidents() {
                 <th>Severity</th>
                 <th>Status</th>
                 <th>Response</th>
-                {isAdmin && <th>Allocation</th>}
                 {isAdmin && <th>Investigator</th>}
                 {isAdmin && <th>Reported by</th>}
               </tr>
@@ -7182,11 +7179,10 @@ function Incidents() {
                   {isAdmin && (
                     <td>
                       {i.responsibleManagerName
-                        ? <span title="Responsible manager">{i.responsibleManagerName}</span>
-                        : allocationStatusBadge(i.allocationStatus)}
+                        ? <span title="Investigator">{i.responsibleManagerName}</span>
+                        : allocationStatusBadge(i.allocationStatus) }
                     </td>
                   )}
-                  {isAdmin && <td>{i.investigatorName || <span className="muted">—</span>}</td>}
                   {isAdmin && <td>{i.isAnonymous ? 'Anonymous' : (i.reporterName || i.notifiedBy || '—')}</td>}
                 </tr>
               ))}</Paged>
@@ -11118,7 +11114,7 @@ function MeetingFigures({ k, snap }) {
     const s = snap.incidents;
     body = (
       <>
-        <div><strong>{s.newCount}</strong> new in the {period} · <strong>{s.open}</strong> open · <strong>{s.overdueResponse.length}</strong> overdue response · <strong>{s.unallocated.length}</strong> unallocated (overdue)</div>
+        <div><strong>{s.newCount}</strong> new in the {period} · <strong>{s.open}</strong> open · <strong>{s.overdueResponse.length}</strong> overdue response · <strong>{s.unallocated.length}</strong> need an investigator (overdue)</div>
         {s.newCount > 0 && <div style={{ marginTop: 4 }}>New:{list(s.newList, inc)}</div>}
         {s.highOpen.length > 0 && <div style={{ marginTop: 4 }}>High / critical open:{list(s.highOpen, inc)}</div>}
         {s.overdueResponse.length > 0 && <div style={{ marginTop: 4 }}>Overdue response:{list(s.overdueResponse, inc)}</div>}

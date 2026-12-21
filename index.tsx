@@ -702,7 +702,7 @@ Location: ${o.location || "Not specified"}
       `When it happened: ${when}
 Reported: ${o.via}
 
-Open Dynamo to read the report and allocate a responsible manager:
+Open Dynamo to read the report and choose the investigator:
 ${link}`,
     `<p>A new incident has been reported.</p>` +
       `<p><strong>Reference:</strong> ${escapeHtml(o.ref)}<br/><strong>Category:</strong> ${escapeHtml(cat)}<br/>` +
@@ -752,12 +752,12 @@ async function notifyUrgentPublicReport(ref: string, category: string | null, lo
     `An incident has been reported through the QR form that needs prompt review.\n\n` +
       `Reference: ${ref}\nCategory: ${cat}\nLocation: ${location || "Not specified"}\n` +
       `Why this was flagged: ${reasons.join("; ")}\n\n` +
-      `Open the incident in Dynamo to read the full report, set the severity and harm level, and allocate a manager.`,
+      `Open the incident in Dynamo to read the full report, set the severity and harm level, and choose the investigator.`,
     `<p>An incident has been reported through the QR form that needs prompt review.</p>` +
       `<p><strong>Reference:</strong> ${escapeHtml(ref)}<br/><strong>Category:</strong> ${escapeHtml(cat)}<br/>` +
       `<strong>Location:</strong> ${escapeHtml(location || "Not specified")}<br/>` +
       `<strong>Why this was flagged:</strong> ${escapeHtml(reasons.join("; "))}</p>` +
-      `<p>Open the incident in Dynamo to read the full report, set the severity and harm level, and allocate a manager.</p>`
+      `<p>Open the incident in Dynamo to read the full report, set the severity and harm level, and choose the investigator.</p>`
   );
 }
 
@@ -2762,7 +2762,7 @@ function computeCompliance(row: any) {
   // Sign-off is mandatory before closing.
   const blank = (v: any) => !String(v ?? "").trim();
   if (blank(row.signature_name)) closureBlockers.push("Sign-off: enter the signature (typed name).");
-  if (blank(row.investigator_name)) closureBlockers.push("Sign-off: enter the investigator name.");
+  if (blank(row.investigator_name)) closureBlockers.push("Investigator: choose the investigator at the top of the form.");
   if (blank(row.designation)) closureBlockers.push("Sign-off: enter the designation.");
   if (!row.sign_off_date) closureBlockers.push("Sign-off: enter the sign-off date.");
 
@@ -3017,9 +3017,9 @@ function incidentRights(row: any, auth: any) {
 async function incidentEditRefusal(row: any, auth: any) {
   if (row.status === "CLOSED") return "This incident is closed and is now read-only.";
   if (row.merged_into_id) return "This report was merged into another incident and is read-only.";
-  if (!row.responsible_manager_id) return "No investigating manager is allocated yet. Allocate one first; only they can then edit this incident.";
+  if (!row.responsible_manager_id) return "No investigator has been chosen yet. Choose one first; only they can then edit this incident.";
   const [m] = await sql`SELECT name FROM users WHERE id = ${row.responsible_manager_id}`;
-  return `Only the investigating manager${m?.name ? ` (${m.name})` : ""} can edit this incident.`;
+  return `Only the investigator${m?.name ? ` (${m.name})` : ""} can edit this incident.`;
 }
 // Every note and field change goes into the incident's audit trail, with the
 // full text of notes, so nothing written on the form is ever lost.
@@ -3499,7 +3499,7 @@ async function buildIncidentPdf(incident: any, photos: EmbeddablePhoto[] = [], s
   table([
     ["Date of incident:", fmtDocDate(incident.occurredAt)],
     ["Incident Ref:", incident.ref || ""],
-    ["Responsible manager:", incident.responsibleManagerName || "Unassigned"],
+    ["Investigator:", incident.responsibleManagerName || "Not chosen yet"],
     ["Vehicle registration:", incident.vehicleReg || ""],
     ["Reporter email:", incident.reporterEmail || ""],
     ["CAD Ref:", incident.cadRef || ""],
@@ -3656,7 +3656,7 @@ async function buildIncidentDocx(incident: any, photos: EmbeddablePhoto[] = [], 
             rows: [
               docLabelRow("Date of incident:", fmtDocDate(incident.occurredAt)),
               docLabelRow("Incident Ref:", incident.ref || ""),
-              docLabelRow("Responsible manager:", incident.responsibleManagerName || "Unassigned"),
+              docLabelRow("Investigator:", incident.responsibleManagerName || "Not chosen yet"),
               docLabelRow("Vehicle registration:", incident.vehicleReg || ""),
               docLabelRow("Reporter email:", incident.reporterEmail || ""),
               docLabelRow("CAD Ref:", incident.cadRef || ""),
@@ -3784,7 +3784,7 @@ async function buildIncidentSummaryDocx(incidents: any[], range: { from?: string
       new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Ref", bold: true })] })] }),
       new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Category", bold: true })] })] }),
       new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Severity", bold: true })] })] }),
-      new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Responsible manager", bold: true })] })] }),
+      new TableCell({ children: [new Paragraph({ children: [new TextRun({ text: "Investigator", bold: true })] })] }),
     ],
   });
 
@@ -4556,7 +4556,7 @@ async function findSubjectIncidents(subject: { user: any; email: string | null; 
 function matchReasons(r: any): string[] {
   const out: string[] = [];
   if (r.m_reported_by) out.push("reported by this staff account");
-  if (r.m_responsible_manager) out.push("responsible manager");
+  if (r.m_responsible_manager) out.push("investigator");
   if (r.m_reporter_email) out.push("reporter email");
   if (r.m_notified_by) out.push("named as person reporting");
   if (r.m_crew_names) out.push("named in crew");
@@ -13067,7 +13067,8 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (body.responsibleManagerId) {
         const [mgr] = await sql`SELECT name FROM users WHERE id = ${body.responsibleManagerId}`;
         if (mgr) {
-          await logIncidentAudit(row.id, auth, "MANAGER_ASSIGNED", `Responsible manager set to ${mgr.name} when reported (by ${auth.name})`);
+          await sql`UPDATE incidents SET investigator_name = ${mgr.name} WHERE id = ${row.id}`;
+          await logIncidentAudit(row.id, auth, "INVESTIGATOR_SET", `Investigator set to ${mgr.name} when reported (by ${auth.name})`);
         }
       }
       if (body.severity === "HIGH" || body.severity === "CRITICAL") {
@@ -13115,7 +13116,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         const role = isAssignedInvestigator(row, auth)
           ? "assigned investigator"
           : row.responsible_manager_id && row.responsible_manager_id === auth.sub
-            ? "responsible manager"
+            ? "investigator"
             : null;
         if (!role && (!reason || reason.length < 5)) {
           return json({ error: "Please give a reason for opening this incident (at least 5 characters).", reasonRequired: true }, 400);
@@ -13177,18 +13178,18 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (!row) return json({ error: "Not found" }, 404);
       if (!incidentRights(row, auth).canAllocate) {
         return json({ error: row.status === "CLOSED" || row.merged_into_id ? await incidentEditRefusal(row, auth)
-          : `This incident is allocated to ${row.responsible_manager_name || "another manager"}. Only they or an admin can change that.` }, 403);
+          : `${row.responsible_manager_name || "Another manager"} is the investigator. Only they or an admin can change that.` }, 403);
       }
       const body = await req.json().catch(() => ({}));
       const mgrId = Number(body.responsibleManagerId);
-      if (!Number.isInteger(mgrId) || mgrId <= 0) return json({ error: "Choose the investigating manager." }, 400);
+      if (!Number.isInteger(mgrId) || mgrId <= 0) return json({ error: "Choose the investigator." }, 400);
       const [mgr] = await sql`SELECT id, name FROM users WHERE id = ${mgrId} AND role IN ('ADMIN','MANAGER') AND removed_at IS NULL AND deactivated_at IS NULL AND anonymised_at IS NULL`;
       if (!mgr) return json({ error: "That person isn't an active manager or admin." }, 400);
       if (row.responsible_manager_id === mgr.id) return json({ ok: true });
-      await sql`UPDATE incidents SET responsible_manager_id = ${mgr.id} WHERE id = ${id}`;
-      await logIncidentAudit(id, auth, "MANAGER_ASSIGNED", row.responsible_manager_name
-        ? `Investigating manager changed from ${row.responsible_manager_name} to ${mgr.name} (by ${auth.name})`
-        : `Investigating manager set to ${mgr.name} (by ${auth.name})`);
+      await sql`UPDATE incidents SET responsible_manager_id = ${mgr.id}, investigator_name = ${mgr.name} WHERE id = ${id}`;
+      await logIncidentAudit(id, auth, "INVESTIGATOR_SET", row.responsible_manager_name
+        ? `Investigator changed from ${row.responsible_manager_name} to ${mgr.name} (by ${auth.name})`
+        : `Investigator set to ${mgr.name} (by ${auth.name})`);
       return json({ ok: true });
     }
 
@@ -13363,6 +13364,17 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         reg.doc_verbal_at = null; reg.doc_apology = false; reg.doc_written_at = null; reg.doc_findings_shared_at = null;
       }
 
+      // The investigator is one person, chosen from the staff list (Darren,
+      // 21 Dec 2026). The sign-off "Investigator name" is filled in from it.
+      let investigatorName: string | null = before.investigator_name || null;
+      if (body.responsibleManagerId) {
+        const [inv] = await sql`SELECT name FROM users WHERE id = ${Number(body.responsibleManagerId)} AND role IN ('ADMIN','MANAGER') AND removed_at IS NULL AND deactivated_at IS NULL`;
+        if (!inv) return json({ error: "Choose an active manager or admin as the investigator." }, 400);
+        investigatorName = inv.name;
+      } else {
+        return json({ error: "An incident must keep an investigator. Choose who takes it over instead of leaving it blank." }, 400);
+      }
+
       // Closing an incident: every regulatory step must be recorded first.
       const newStatus = INCIDENT_STATUSES.includes(body.status) ? body.status : before.status;
       if (newStatus === "CLOSED") {
@@ -13370,7 +13382,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
           ...before,
           ...reg,
           signature_name: body.signatureName,
-          investigator_name: body.investigatorName,
+          investigator_name: investigatorName,
           designation: body.designation,
           sign_off_date: body.signOffDate,
         });
@@ -13400,7 +13412,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
           recommendations = ${body.recommendations || null},
           lessons_learnt = ${body.lessonsLearnt || null},
           signature_name = ${body.signatureName || null},
-          investigator_name = ${body.investigatorName || null},
+          investigator_name = ${investigatorName},
           designation = ${body.designation || null},
           sign_off_date = ${body.signOffDate || null},
           responsible_manager_id = ${body.responsibleManagerId || null},
@@ -13483,10 +13495,10 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         await logIncidentAudit(
           id,
           auth,
-          "MANAGER_ASSIGNED",
+          "INVESTIGATOR_SET",
           full.responsible_manager_name
-            ? `Responsible manager set to ${full.responsible_manager_name} (by ${auth.name})`
-            : `Responsible manager cleared (by ${auth.name})`
+            ? `Investigator changed to ${full.responsible_manager_name} (by ${auth.name})`
+            : `Investigator cleared (by ${auth.name})`
         );
       }
       const changedFields = await logIncidentFieldChanges(id, auth, before, full);
