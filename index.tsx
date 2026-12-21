@@ -123,7 +123,7 @@ async function snapshotDatabase() {
   const tables = [
     "users", "incidents", "incident_audit_log", "incident_attachments", "corrective_actions",
     "safety_alerts", "safety_alert_acks", "app_settings", "case_notes", "case_note_entries", "gdpr_log",
-    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "rota_same_day_overrides", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "assets", "asset_issues",
+    "vehicles", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "rota_same_day_overrides", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "risk_register", "risk_register_events", "assets", "asset_issues",
     "drug_bags", "drug_bag_movements", "drug_bag_events", "med_items", "med_batches", "med_movements",
     "meetings", "meeting_actions", "cd_drugs", "cd_entries",
     "datix_documents", "datix_events", "datix_trusts",
@@ -282,7 +282,7 @@ async function runRestoreTest(key: string | null, auth: any) {
 const RESTORE_REPLACE = [
   "app_settings", "datix_trusts", "vehicles", "incidents", "incident_attachments", "incident_audit_log",
   "incident_deadline_alerts", "corrective_actions", "safety_alerts", "safety_alert_acks", "case_notes",
-  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "rota_same_day_overrides", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "drug_bags", "drug_bag_movements", "drug_bag_events",
+  "case_note_entries", "vdi_checks", "vehicle_defects", "vehicle_oos", "crew_members", "rota_shifts", "rota_shift_crew", "rota_events", "rota_event_resources", "rota_event_places", "rota_same_day_overrides", "ipc_audit_types", "ipc_audits", "ipc_actions", "gas_cylinders", "gas_movements", "equipment_defects", "risk_register", "risk_register_events", "drug_bags", "drug_bag_movements", "drug_bag_events",
   "med_items", "med_batches", "med_movements", "meetings", "meeting_actions", "datix_documents", "datix_events",
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
@@ -1423,6 +1423,7 @@ async function ensureSchema() {
   await ensureIpcSchema();
   // ---- Equipment defects (8 Dec 2026) ----
   await ensureEquipmentSchema();
+  await ensureRiskSchema();
 
   // ---- Medication: drug bags, sign-out / sign-in, history ----
   await sql`
@@ -2121,7 +2122,7 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   if (path.startsWith("/api/equipment")) return ["equipment"];
   // Datix documents can be linked to an incident, so the Datix page reads the incident list.
   if ((path === "/api/incidents" || path === "/api/incidents/changes") && method === "GET") return ["safety", "datix"];
-  if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts")) return ["safety"];
+  if (path.startsWith("/api/incidents") || path.startsWith("/api/actions") || path.startsWith("/api/safety-alerts") || path.startsWith("/api/risks")) return ["safety"];
   if (path.startsWith("/api/meetings")) return ["meetings"];
   if (path.startsWith("/api/policies") || path.startsWith("/api/policy-versions")) return ["policies"];
   if (path.startsWith("/api/compliance")) return ["compliance"];
@@ -4120,6 +4121,7 @@ async function renderPrivacyPage() {
 <li><strong>If you submit an incident report:</strong> your name, optionally your email address (so we can send you a reference), the vehicle registration, call sign, crew names, CAD reference, the date, time and place of the incident, your description, and any photos you attach. Near-miss reports can be made anonymously.</li>
 <li><strong>People mentioned in a report</strong> (for example patients, members of the public or colleagues): names and details that the reporter or investigating manager records. Reports about clinical care, safeguarding, medication or injuries may include <strong>information about a person's health</strong>, which is special category data.</li>
 <li><strong>If you complete a vehicle daily check:</strong> your name, the vehicle, its mileage, the check results and any defects you describe.</li>
+<li><strong>Risk register (managers):</strong> the name or role of each risk's owner, any notes, and which manager added or changed each risk and when. Risks are kept as governance records and archived, not deleted.</li>
 <li><strong>If you report an equipment defect:</strong> your name, the equipment, its serial or asset number if you give it, where it is (vehicle, call sign or station), the fault you describe and any photos you attach. Please photograph the equipment only, not people or patients.</li>
 <li><strong>If you report a vehicle defect on shift:</strong> your name, the vehicle, call sign, mileage, where the vehicle is, the defect you describe and any photos you attach. Please photograph the fault only, not people or patients.</li>
 <li><strong>If you log a vehicle out of service:</strong> the names of the crew, the vehicle and call sign, where it is, the reason, and the times it went out of service and came back.</li>
@@ -4623,6 +4625,17 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
         WHERE d.reported_by ILIKE ${like} ORDER BY d.reported_at ASC
       `
     : [];
+  // Risk register: risks this person owns (by name), and changes they made.
+  const riskRecords = await sql`
+    SELECT r.id, r.ref, r.description, r.owner, r.status, r.created_at, r.updated_at,
+      (r.created_by = ${userId}) AS created_by_them, (r.updated_by = ${userId}) AS last_changed_by_them
+    FROM risk_register r
+    WHERE r.created_by = ${userId} OR r.updated_by = ${userId} OR r.owner ILIKE ${like} OR r.notes ILIKE ${like}
+    ORDER BY r.id`;
+  const riskHistory = await sql`
+    SELECT e.risk_id, r.ref, e.action, e.details, e.actor_name, e.at FROM risk_register_events e JOIN risk_register r ON r.id = e.risk_id
+    WHERE e.actor_id = ${userId} OR e.details ILIKE ${like}
+    ORDER BY e.at`;
   const equipmentDefectsReported = subject.name
     ? await sql`
         SELECT d.id, d.equipment_type, d.serial, d.description, d.vehicle_reg, d.call_sign, d.location, d.status, d.reported_by, d.reported_at, d.manager_notes
@@ -4809,6 +4822,8 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     vehicleChecks,
     vehicleDefectsReported,
     equipmentDefectsReported,
+    riskRecords,
+    riskHistory,
     vehicleOutOfService,
     crewRecords,
     rotaShifts,
@@ -4945,6 +4960,15 @@ async function anonymiseSubject(
       WHERE reported_by ~* ${rx} RETURNING id
     `;
     summary.equipmentDefectsAnonymised = ed.length;
+    const rr = await sql`
+      UPDATE risk_register SET owner = regexp_replace(owner, ${rx}, ${label}, 'gi'), notes = regexp_replace(notes, ${rx}, ${label}, 'gi')
+      WHERE owner ~* ${rx} OR notes ~* ${rx} RETURNING id
+    `;
+    const re = await sql`
+      UPDATE risk_register_events SET actor_name = regexp_replace(actor_name, ${rx}, ${label}, 'gi'), details = regexp_replace(details, ${rx}, ${label}, 'gi')
+      WHERE actor_name ~* ${rx} OR details ~* ${rx} RETURNING id
+    `;
+    summary.riskRegisterAnonymised = rr.length + re.length;
     const vo = await sql`
       UPDATE vehicle_oos SET crew_names = regexp_replace(crew_names, ${rx}, ${label}, 'gi'),
         ended_by_name = regexp_replace(ended_by_name, ${rx}, ${label}, 'gi')
@@ -9450,6 +9474,316 @@ async function equipmentSummary() {
   return { open: r.open, unsafeOpen: r.unsafe_open, inRepair: r.in_repair, resolved30: r.resolved30, reported7: r.reported7 };
 }
 
+
+// ---- Risk Register (21 Dec 2026, Darren) ----
+// Under Incident Reporting (section "safety"). Columns match MES's existing
+// register (MES_Risk_Register_2026.xlsx): score = likelihood × consequence,
+// rating High ≥15, Medium ≥8, Low <8 (blank = "Score TBC"). Any manager with
+// the section can add and edit; every change is kept in risk_register_events.
+// Risks are archived, never deleted. Spreadsheet import with a preview; the
+// file is read in memory and not kept.
+const RISK_ACTIONS = ["Treat", "Tolerate", "Transfer", "Terminate"];
+async function ensureRiskSchema() {
+  await sql`
+    CREATE TABLE IF NOT EXISTS risk_register (
+      id SERIAL PRIMARY KEY,
+      ref TEXT NOT NULL UNIQUE,
+      description TEXT NOT NULL,
+      date_raised DATE,
+      category TEXT,
+      source TEXT,
+      likelihood INTEGER,
+      consequence INTEGER,
+      residual_likelihood INTEGER,
+      residual_consequence INTEGER,
+      owner TEXT,
+      status TEXT,
+      time_frame TEXT,
+      prevention_controls TEXT,
+      mitigation_controls TEXT,
+      action TEXT,
+      notes TEXT,
+      review_date DATE,
+      archived_at TIMESTAMPTZ,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS risk_register_events (
+      id SERIAL PRIMARY KEY,
+      risk_id INTEGER NOT NULL REFERENCES risk_register(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      details TEXT,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      actor_name TEXT,
+      at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS risk_register_events_risk ON risk_register_events (risk_id, at)`;
+}
+function riskRating(score: number | null) {
+  if (score == null) return null;
+  return score >= 15 ? "High" : score >= 8 ? "Medium" : "Low";
+}
+function riskScore(l: any, c: any) {
+  return Number.isInteger(l) && Number.isInteger(c) ? l * c : null;
+}
+function serializeRisk(r: any) {
+  const score = riskScore(r.likelihood, r.consequence);
+  const residualScore = riskScore(r.residual_likelihood, r.residual_consequence);
+  return {
+    id: r.id, ref: r.ref, description: r.description, dateRaised: r.date_raised ? toDateStr(r.date_raised) : null,
+    category: r.category, source: r.source,
+    likelihood: r.likelihood, consequence: r.consequence, score, rating: riskRating(score),
+    residualLikelihood: r.residual_likelihood, residualConsequence: r.residual_consequence,
+    residualScore, residualRating: riskRating(residualScore),
+    owner: r.owner, status: r.status, timeFrame: r.time_frame,
+    preventionControls: r.prevention_controls, mitigationControls: r.mitigation_controls,
+    action: r.action, notes: r.notes, reviewDate: r.review_date ? toDateStr(r.review_date) : null,
+    archived: !!r.archived_at, archivedAt: r.archived_at,
+    createdAt: r.created_at, createdByName: r.created_by_name ?? null,
+    updatedAt: r.updated_at, updatedByName: r.updated_by_name ?? null,
+  };
+}
+const RISK_FIELDS: [string, string, string][] = [
+  // [body key, column, label]
+  ["ref", "ref", "Risk ID"], ["description", "description", "Risk description"], ["dateRaised", "date_raised", "Date raised"],
+  ["category", "category", "Category"], ["source", "source", "Source"],
+  ["likelihood", "likelihood", "Likelihood"], ["consequence", "consequence", "Consequence"],
+  ["residualLikelihood", "residual_likelihood", "Residual likelihood"], ["residualConsequence", "residual_consequence", "Residual consequence"],
+  ["owner", "owner", "Owner"], ["status", "status", "Status"], ["timeFrame", "time_frame", "Time frame"],
+  ["preventionControls", "prevention_controls", "Prevention controls"], ["mitigationControls", "mitigation_controls", "Mitigation controls"],
+  ["action", "action", "Action"], ["notes", "notes", "Notes"], ["reviewDate", "review_date", "Review date"],
+];
+const RISK_SCORE_KEYS = ["likelihood", "consequence", "residualLikelihood", "residualConsequence"];
+const RISK_DATE_KEYS = ["dateRaised", "reviewDate"];
+const RISK_LONG_KEYS = ["description", "preventionControls", "mitigationControls", "notes"];
+// Turns form/import values into column values; returns an error message or the row.
+function cleanRiskInput(b: any): { error?: string; row?: Record<string, any> } {
+  const row: Record<string, any> = {};
+  for (const [key, col, label] of RISK_FIELDS) {
+    const v = b[key];
+    if (RISK_SCORE_KEYS.includes(key)) {
+      if (v === null || v === undefined || v === "") { row[col] = null; continue; }
+      const n = Number(v);
+      if (!Number.isInteger(n) || n < 1 || n > 5) return { error: `${label} must be a whole number from 1 to 5.` };
+      row[col] = n;
+    } else if (RISK_DATE_KEYS.includes(key)) {
+      row[col] = cleanDate(v);
+      if (v && !row[col]) return { error: `${label} isn't a valid date.` };
+    } else if (key === "action") {
+      const t = cleanText(v, 40);
+      row[col] = t ? (RISK_ACTIONS.find((a) => a.toLowerCase() === t.toLowerCase()) || t) : null;
+    } else {
+      row[col] = cleanText(v, RISK_LONG_KEYS.includes(key) ? 4000 : key === "ref" ? 30 : 200);
+    }
+  }
+  if (!row.ref) return { error: "Enter a Risk ID." };
+  if (!row.description) return { error: "Describe the risk." };
+  return { row };
+}
+async function logRisk(riskId: number, auth: any, action: string, details: string) {
+  await sql`INSERT INTO risk_register_events (risk_id, action, details, actor_id, actor_name) VALUES (${riskId}, ${action}, ${details}, ${auth?.sub || null}, ${auth?.name || null})`;
+}
+function riskDisplay(col: string, v: any) {
+  if (v === null || v === undefined || v === "") return "blank";
+  if (v instanceof Date) return toDateStr(v) || "blank";
+  return String(v);
+}
+// Import: find the header row (Risk ID / Risk Description) and read each risk.
+function riskDateFrom(v: any): string | null {
+  if (v == null || v === "") return null;
+  if (typeof v === "number" && v > 20000 && v < 80000) {
+    const d = new Date(Date.UTC(1899, 11, 30) + Math.round(v) * 86400000);
+    return d.toISOString().slice(0, 10);
+  }
+  const t = String(v).trim();
+  const m = t.match(/^(\d{1,2})[\/.\-](\d{1,2})[\/.\-](\d{2,4})$/);
+  if (m) {
+    const y = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
+    const iso = `${y}-${m[2].padStart(2, "0")}-${m[1].padStart(2, "0")}`;
+    return cleanDate(iso);
+  }
+  return cleanDate(t);
+}
+function planRiskImport(bytes: Uint8Array, isCsv: boolean, existing: Set<string>) {
+  let rows: any[][] = [];
+  if (isCsv) rows = parseCsv(new TextDecoder("utf-8").decode(bytes));
+  else {
+    const sheets = readXlsx(bytes);
+    const pick = sheets.find((sh) => /risk\s*register/i.test(sh.name)) || sheets.find((sh) => sh.rows.slice(0, 15).some((r) => r.some((c) => /risk\s*id/i.test(String(c ?? ""))))) || sheets[0];
+    rows = pick ? pick.rows : [];
+  }
+  const norm = (v: any) => String(v ?? "").toLowerCase().replace(/[^a-z]/g, "");
+  const headerIdx = rows.slice(0, 15).findIndex((r) => r.some((c) => norm(c) === "riskid") && r.some((c) => /description/.test(norm(c))));
+  if (headerIdx < 0) throw new Error("Couldn't find the header row. The sheet needs a 'Risk ID' and a 'Risk Description' column.");
+  const head = rows[headerIdx].map(norm);
+  const col = (...names: string[]) => head.findIndex((h) => names.includes(h));
+  const map: Record<string, number> = {
+    ref: col("riskid", "id", "ref"), description: col("riskdescription", "description", "risk"),
+    dateRaised: col("dateraised", "dateidentified", "date"), category: col("category"), source: col("source"),
+    likelihood: col("likelihood", "likelihood15"), consequence: col("consequence", "consequence15", "impact", "impact15"),
+    residualLikelihood: col("residuallikelihood"), residualConsequence: col("residualconsequence", "residualimpact"),
+    owner: col("owner", "riskowner"), status: col("status"), timeFrame: col("timeframe"),
+    preventionControls: col("preventioncontrols", "prevention"), mitigationControls: col("mitigationcontrols", "mitigation", "controls"),
+    action: col("action", "response"), notes: col("notes", "comments"), reviewDate: col("reviewdate", "nextreview"),
+  };
+  const toAdd: any[] = []; const skipped: { row: number; ref: string | null; reason: string }[] = [];
+  const seen = new Set<string>();
+  for (let i = headerIdx + 1; i < rows.length; i++) {
+    const r = rows[i] || [];
+    const get = (k: string) => (map[k] >= 0 ? r[map[k]] : null);
+    if (!r.some((c) => c != null && String(c).trim() !== "")) continue;
+    const b: any = {};
+    for (const k of Object.keys(map)) b[k] = get(k);
+    b.ref = b.ref == null ? null : String(typeof b.ref === "number" ? Math.round(b.ref) : b.ref).trim();
+    for (const k of RISK_DATE_KEYS) b[k] = riskDateFrom(b[k]);
+    for (const k of RISK_SCORE_KEYS) { const n = Number(b[k]); b[k] = b[k] == null || b[k] === "" ? null : (Number.isInteger(n) && n >= 1 && n <= 5 ? n : "bad"); }
+    if (!b.ref && !b.description) continue;
+    if (!b.ref) { skipped.push({ row: i + 1, ref: null, reason: "No Risk ID" }); continue; }
+    if (existing.has(b.ref.toLowerCase())) { skipped.push({ row: i + 1, ref: b.ref, reason: "Already in Dynamo" }); continue; }
+    if (seen.has(b.ref.toLowerCase())) { skipped.push({ row: i + 1, ref: b.ref, reason: "Risk ID appears twice in the file" }); continue; }
+    const bad = RISK_SCORE_KEYS.filter((k) => b[k] === "bad");
+    if (bad.length) { skipped.push({ row: i + 1, ref: b.ref, reason: "A likelihood or consequence isn't 1–5" }); continue; }
+    const c = cleanRiskInput(b);
+    if (c.error) { skipped.push({ row: i + 1, ref: b.ref, reason: c.error }); continue; }
+    seen.add(b.ref.toLowerCase());
+    toAdd.push(serializeRisk({ ...c.row, id: null }));
+  }
+  const missing = Object.entries(map).filter(([, v]) => v < 0).map(([k]) => RISK_FIELDS.find((f) => f[0] === k)?.[2] || k);
+  return { toAdd, skipped, missingColumns: missing };
+}
+async function riskRow(id: number) {
+  const [r] = await sql`
+    SELECT r.*, c.name AS created_by_name, u.name AS updated_by_name FROM risk_register r
+    LEFT JOIN users c ON c.id = r.created_by LEFT JOIN users u ON u.id = r.updated_by WHERE r.id = ${id}`;
+  return r;
+}
+async function handleRiskRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/risks")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+
+  if (path === "/api/risks" && method === "GET") {
+    const rows = await sql`
+      SELECT r.*, c.name AS created_by_name, u.name AS updated_by_name FROM risk_register r
+      LEFT JOIN users c ON c.id = r.created_by LEFT JOIN users u ON u.id = r.updated_by
+      ORDER BY (r.archived_at IS NOT NULL), (CASE WHEN r.ref ~ '^[0-9]+$' THEN r.ref::numeric END) NULLS LAST, r.ref`;
+    return json((rows as any[]).map(serializeRisk));
+  }
+  if (path === "/api/risks/next-ref" && method === "GET") {
+    const [m] = await sql`SELECT COALESCE(MAX(ref::int), 0) + 1 AS n FROM risk_register WHERE ref ~ '^[0-9]{1,9}$'`;
+    return json({ ref: String(m.n) });
+  }
+  if (path === "/api/risks" && method === "POST") {
+    const c = cleanRiskInput(await req.json().catch(() => ({})));
+    if (c.error) return json({ error: c.error }, 400);
+    const r0 = c.row!;
+    const [dup] = await sql`SELECT id FROM risk_register WHERE lower(ref) = lower(${r0.ref})`;
+    if (dup) return json({ error: `Risk ID ${r0.ref} is already used.` }, 400);
+    const [row] = await sql`
+      INSERT INTO risk_register (ref, description, date_raised, category, source, likelihood, consequence, residual_likelihood, residual_consequence,
+        owner, status, time_frame, prevention_controls, mitigation_controls, action, notes, review_date, created_by, updated_by)
+      VALUES (${r0.ref}, ${r0.description}, ${r0.date_raised}, ${r0.category}, ${r0.source}, ${r0.likelihood}, ${r0.consequence}, ${r0.residual_likelihood}, ${r0.residual_consequence},
+        ${r0.owner}, ${r0.status}, ${r0.time_frame}, ${r0.prevention_controls}, ${r0.mitigation_controls}, ${r0.action}, ${r0.notes}, ${r0.review_date}, ${auth.sub}, ${auth.sub})
+      RETURNING id`;
+    await logRisk(row.id, auth, "CREATED", `Risk ${r0.ref} added by ${auth.name}`);
+    return json(serializeRisk(await riskRow(row.id)), 201);
+  }
+  if (path === "/api/risks/import" && method === "POST") {
+    const form = await req.formData().catch(() => null);
+    const file = form?.get("file");
+    if (!file || typeof file === "string") return json({ error: "Choose the spreadsheet (.xlsx or .csv) to import." }, 400);
+    if (file.size > 5 * 1024 * 1024) return json({ error: "That file is too large (5 MB maximum)." }, 400);
+    const fname = String(file.name || "");
+    if (!/\.(xlsx|csv)$/i.test(fname)) return json({ error: "Please choose an Excel .xlsx or a .csv file." }, 400);
+    const existing = new Set(((await sql`SELECT lower(ref) AS r FROM risk_register`) as any[]).map((x) => x.r));
+    let plan: any;
+    try { plan = planRiskImport(new Uint8Array(await file.arrayBuffer()), /\.csv$/i.test(fname), existing); }
+    catch (e: any) { return json({ error: e?.message?.startsWith("Couldn't") || e?.message?.includes("too large") ? e.message : "That file couldn't be read. Save it as .xlsx or .csv and try again." }, 400); }
+    if (url.searchParams.get("preview") === "1") return json({ preview: true, ...plan });
+    if (!plan.toAdd.length) return json({ error: "There are no new risks to add." }, 400);
+    await sql.begin(async (tx: any) => {
+      for (const r of plan.toAdd) {
+        const [row] = await tx`
+          INSERT INTO risk_register (ref, description, date_raised, category, source, likelihood, consequence, residual_likelihood, residual_consequence,
+            owner, status, time_frame, prevention_controls, mitigation_controls, action, notes, review_date, created_by, updated_by)
+          VALUES (${r.ref}, ${r.description}, ${r.dateRaised}, ${r.category}, ${r.source}, ${r.likelihood}, ${r.consequence}, ${r.residualLikelihood}, ${r.residualConsequence},
+            ${r.owner}, ${r.status}, ${r.timeFrame}, ${r.preventionControls}, ${r.mitigationControls}, ${r.action}, ${r.notes}, ${r.reviewDate}, ${auth.sub}, ${auth.sub})
+          RETURNING id`;
+        await tx`INSERT INTO risk_register_events (risk_id, action, details, actor_id, actor_name) VALUES (${row.id}, 'IMPORTED', ${`Imported from ${fname.slice(0, 120)} by ${auth.name}`}, ${auth.sub}, ${auth.name})`;
+      }
+    });
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "RISK_IMPORT", section: "safety", recordType: "risk_register",
+      details: `${plan.toAdd.length} risks imported from a spreadsheet; ${plan.skipped.length} rows skipped` });
+    return json({ imported: plan.toAdd.length, skipped: plan.skipped.length });
+  }
+  const m = path.match(/^\/api\/risks\/(\d+)(\/history|\/archive|\/restore)?$/);
+  if (!m) return null;
+  const id = Number(m[1]);
+  const cur = await riskRow(id);
+  if (!cur) return json({ error: "Not found" }, 404);
+  if (m[2] === "/history" && method === "GET") {
+    const rows = await sql`SELECT * FROM risk_register_events WHERE risk_id = ${id} ORDER BY at DESC, id DESC`;
+    return json((rows as any[]).map((e) => ({ id: e.id, action: e.action, details: e.details, actorName: e.actor_name, at: e.at })));
+  }
+  if (!m[2] && method === "GET") return json(serializeRisk(cur));
+  if (m[2] === "/archive" && method === "POST") {
+    if (cur.archived_at) return json(serializeRisk(cur));
+    const b = await req.json().catch(() => ({}));
+    const reason = cleanText(b.reason, 500);
+    if (!reason || reason.length < 5) return json({ error: "Give a reason for archiving this risk (at least 5 characters)." }, 400);
+    await sql`UPDATE risk_register SET archived_at = now(), updated_at = now(), updated_by = ${auth.sub} WHERE id = ${id}`;
+    await logRisk(id, auth, "ARCHIVED", `Archived by ${auth.name}. Reason: ${reason}`);
+    return json(serializeRisk(await riskRow(id)));
+  }
+  if (m[2] === "/restore" && method === "POST") {
+    await sql`UPDATE risk_register SET archived_at = NULL, updated_at = now(), updated_by = ${auth.sub} WHERE id = ${id}`;
+    await logRisk(id, auth, "RESTORED", `Restored by ${auth.name}`);
+    return json(serializeRisk(await riskRow(id)));
+  }
+  if (!m[2] && method === "PUT") {
+    if (cur.archived_at) return json({ error: "This risk is archived. Restore it first to change it." }, 400);
+    const b = await req.json().catch(() => ({}));
+    const merged: any = { ...serializeRisk(cur) };
+    for (const [key] of RISK_FIELDS) if (Object.prototype.hasOwnProperty.call(b, key)) merged[key] = b[key];
+    const c = cleanRiskInput(merged);
+    if (c.error) return json({ error: c.error }, 400);
+    const r0 = c.row!;
+    if (r0.ref.toLowerCase() !== String(cur.ref).toLowerCase()) {
+      const [dup] = await sql`SELECT id FROM risk_register WHERE lower(ref) = lower(${r0.ref}) AND id <> ${id}`;
+      if (dup) return json({ error: `Risk ID ${r0.ref} is already used.` }, 400);
+    }
+    await sql`
+      UPDATE risk_register SET ref = ${r0.ref}, description = ${r0.description}, date_raised = ${r0.date_raised}, category = ${r0.category},
+        source = ${r0.source}, likelihood = ${r0.likelihood}, consequence = ${r0.consequence}, residual_likelihood = ${r0.residual_likelihood},
+        residual_consequence = ${r0.residual_consequence}, owner = ${r0.owner}, status = ${r0.status}, time_frame = ${r0.time_frame},
+        prevention_controls = ${r0.prevention_controls}, mitigation_controls = ${r0.mitigation_controls}, action = ${r0.action},
+        notes = ${r0.notes}, review_date = ${r0.review_date}, updated_at = now(), updated_by = ${auth.sub}
+      WHERE id = ${id}`;
+    const after = await riskRow(id);
+    const changes: string[] = [];
+    for (const [, col, label] of RISK_FIELDS) {
+      const a = riskDisplay(col, cur[col]), z = riskDisplay(col, after[col]);
+      if (a === z) continue;
+      changes.push(RISK_LONG_KEYS.includes(RISK_FIELDS.find((f) => f[1] === col)![0])
+        ? `${label} changed to:\n${z.slice(0, 4000)}`
+        : `${label}: ${a.slice(0, 300)} → ${z.slice(0, 300)}`);
+    }
+    const sb = riskScore(cur.likelihood, cur.consequence), sa = riskScore(after.likelihood, after.consequence);
+    if (sb !== sa) changes.push(`Risk score: ${sb ?? "TBC"} (${riskRating(sb) || "TBC"}) → ${sa ?? "TBC"} (${riskRating(sa) || "TBC"})`);
+    const rb = riskScore(cur.residual_likelihood, cur.residual_consequence), ra = riskScore(after.residual_likelihood, after.residual_consequence);
+    if (rb !== ra) changes.push(`Residual score: ${rb ?? "TBC"} (${riskRating(rb) || "TBC"}) → ${ra ?? "TBC"} (${riskRating(ra) || "TBC"})`);
+    if (changes.length) await logRisk(id, auth, "UPDATED", `Changed by ${auth.name}:\n• ${changes.join("\n• ")}`);
+    return json(serializeRisk(after));
+  }
+  return null;
+}
+
 async function handleEquipmentRequest(req: Request, url: URL, path: string, method: string, ip: string): Promise<Response | null> {
   // ---- Public (no login): the crew form ----
   if (path === "/api/public/equipment/setup" && method === "GET") {
@@ -12270,6 +12604,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (publicIpcResponse) return publicIpcResponse;
     const equipmentResponse = await handleEquipmentRequest(req, url, path, method, ip);
     if (equipmentResponse) return equipmentResponse;
+    const riskResponse = await handleRiskRequest(req, url, path, method);
+    if (riskResponse) return riskResponse;
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.

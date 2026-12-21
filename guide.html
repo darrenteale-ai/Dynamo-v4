@@ -51,7 +51,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 8.5, 21 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 8.6, 21 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -449,6 +449,15 @@ hr { display:none; }
 <h3 id="sec-dashboard">Main Dashboard</h3>
 <p>At-a-glance figures: total, open and overdue incidents, this month's count, RIDDOR and CQC flags, overdue actions and unread safety alerts. Charts show incidents per week and by category, severity, status, response status, vehicle and location, plus a list of incidents with regulatory flags or outstanding actions.</p>
 <p>If you have the <strong>Fleet</strong> section, a <strong>Fleet</strong> panel shows the same five cards as Fleet Management (out of service now, vehicles available, open defects, daily checks today, overdue MOT / service / insurance / tax) and a <strong>Needs attention</strong> list: defects reported not safe, vehicles off road or in maintenance, and MOT, service, insurance or tax dates that are overdue or due in the next 30 days. Click any card or line, or <strong>Open Fleet Management</strong>, to go to the full Fleet page.</p>
+<h3 id="sec-risk-register">Risk register</h3>
+<p><strong>Incident Reporting → Risk Register</strong> holds the company risk register, with the same columns as the MES register spreadsheet: Risk ID, description, date raised, category, source, likelihood and consequence (1–5), residual likelihood and consequence, owner, status, time frame, prevention controls, mitigation controls, action (Treat, Tolerate, Transfer or Terminate) and notes, plus an optional next review date. Any manager with the Incident Reporting section can see it, add risks and change them.</p>
+<ul>
+<li><strong>Scores:</strong> Dynamo works out the risk score and the residual score (likelihood × consequence) and the rating: <strong>High</strong> 15 or more (red), <strong>Medium</strong> 8 to 14 (amber), <strong>Low</strong> under 8 (green). A risk without both numbers shows <em>Score TBC</em>. The boxes at the top count each rating; click one to filter the list.</li>
+<li><strong>Add risk</strong> suggests the next Risk ID. Click any risk to open it, change it and see its <strong>history</strong>: who added or imported it, and every change (old value → new value, the full text of changed controls and notes, and any change in score), with the name and time.</li>
+<li><strong>Import from spreadsheet:</strong> choose your register (.xlsx or .csv). Dynamo reads the Risk Register sheet, shows a preview with the scores and ratings it worked out, and lists any rows it will skip (for example a Risk ID that's already in Dynamo, or a row with no description). Nothing is added until you click <strong>Add … risks</strong>. The file isn't kept.</li>
+<li><strong>Archive risk</strong> (with a reason) takes a risk off the register without deleting it. Tick <strong>Show archived risks</strong> to see them, and <strong>Restore risk</strong> to bring one back. Risks can't be deleted.</li>
+<li><strong>Download CSV</strong> downloads the risks currently shown, in the same column order as the spreadsheet.</li>
+</ul>
 <h3 id="sec-case-notes">Case notes</h3>
 <p>Case Notes is under <strong>Incident Reporting</strong> in the sidebar; any manager with the Incident Reporting section can use it. It is for ongoing matters that need a running record. Click <strong>+ New note</strong> to start one, then <strong>+ Add</strong> to add dated entries. Each entry records who wrote it.</p>
 <h3 id="sec-managers-meetings">Managers' meetings</h3>

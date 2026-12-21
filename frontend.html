@@ -849,6 +849,14 @@ const api = {
   listCrew: (removed) => request('/crew', { params: { removed: removed ? 1 : undefined } }),
   createCrew: (data) => request('/crew', { method: 'POST', body: data }),
   importCrew: (formData, preview) => uploadRequest('/crew/import' + (preview ? '?preview=1' : ''), formData),
+  listRisks: () => request('/risks'),
+  nextRiskRef: () => request('/risks/next-ref'),
+  createRisk: (data) => request('/risks', { method: 'POST', body: data }),
+  updateRisk: (id, data) => request(`/risks/${id}`, { method: 'PUT', body: data }),
+  archiveRisk: (id, reason) => request(`/risks/${id}/archive`, { method: 'POST', body: { reason } }),
+  restoreRisk: (id) => request(`/risks/${id}/restore`, { method: 'POST' }),
+  riskHistory: (id) => request(`/risks/${id}/history`),
+  importRisks: (formData, preview) => uploadRequest('/risks/import' + (preview ? '?preview=1' : ''), formData),
   updateCrew: (id, data) => request(`/crew/${id}`, { method: 'PUT', body: data }),
   removeCrew: (id) => request(`/crew/${id}/remove`, { method: 'POST' }),
   restoreCrew: (id) => request(`/crew/${id}/restore`, { method: 'POST' }),
@@ -1012,6 +1020,7 @@ const HELP_TOPICS = [
   ['/rota/events', 'sec-events-rota', 'Events rota'],
   ['/staff', 'sec-staff-accounts', 'Staff accounts'],
   ['/case-notes', 'sec-case-notes', 'Case notes'],
+  ['/risks', 'sec-risk-register', 'Risk register'],
   ['/settings', 'sec-settings', 'Settings'],
   ['/system', 'sec-system-health', 'System health'],
   ['/backups', 'sec-backups', 'Backups'],
@@ -1175,6 +1184,7 @@ function buildNav(user) {
   ];
   if (isAdmin) safety.push({ to: '/actions', label: 'Corrective Actions', icon: '✅' });
   safety.push({ to: '/safety-alerts', label: 'Safety Alerts', icon: '⚠️' });
+  if (isAdmin) safety.push({ to: '/risks', label: 'Risk Register', icon: '🛡️' });
   if (isAdmin) safety.push({ to: '/case-notes', label: 'Case Notes', icon: '📝' });
   if (canUse(user, 'safety')) nav.push({ section: 'INCIDENT REPORTING', items: safety });
   if (isAdmin && canUse(user, 'meetings')) {
@@ -1284,6 +1294,7 @@ function Layout({ children }) {
     : location.pathname.startsWith('/medication') ? 'Medication'
     : location.pathname.startsWith('/staff') ? 'Staff'
     : location.pathname.startsWith('/case-notes') ? 'Case Notes'
+    : location.pathname.startsWith('/risks') ? 'Risk Register'
     : location.pathname.startsWith('/settings') ? 'Settings'
     : location.pathname.startsWith('/audit') ? 'Audit Log'
     : location.pathname.startsWith('/policies') ? 'Policy Centre'
@@ -13287,6 +13298,269 @@ function AddEquipmentDefectModal({ onClose, onSaved }) {
   );
 }
 
+
+// ---- Risk Register (21 Dec 2026) ----
+// Same columns as MES's existing register. Score = likelihood × consequence;
+// High ≥15, Medium ≥8, Low <8.
+const RISK_RATING_BADGE = { High: 'badge-red', Medium: 'badge-amber', Low: 'badge-green' };
+const RISK_ACTION_OPTIONS = ['Treat', 'Tolerate', 'Transfer', 'Terminate'];
+const RISK_SCALE = [
+  [1, 'Very unlikely to occur', 'Negligible impact'],
+  [2, 'Unlikely to occur', 'Minor impact, easily managed'],
+  [3, 'Possible', 'Moderate impact, manageable'],
+  [4, 'Likely', 'Significant impact on operations'],
+  [5, 'Almost certain', 'Catastrophic / business-threatening'],
+];
+function riskBadge(score, rating) {
+  if (score == null) return <span className="badge badge-grey">Score TBC</span>;
+  return <span className={'badge ' + (RISK_RATING_BADGE[rating] || 'badge-grey')}>{score} · {rating}</span>;
+}
+function riskScoreOf(l, c) { const a = Number(l), b = Number(c); return a >= 1 && b >= 1 ? a * b : null; }
+function riskRatingOf(n) { return n == null ? null : n >= 15 ? 'High' : n >= 8 ? 'Medium' : 'Low'; }
+
+function RiskRegister() {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  const [q, setQ] = useState('');
+  const [rating, setRating] = useState('');
+  const [category, setCategory] = useState('');
+  const [showArchived, setShowArchived] = useState(false);
+  const [editing, setEditing] = useState(null);
+  const [importing, setImporting] = useState(false);
+  const [msg, setMsg] = useState('');
+  function load() { return api.listRisks().then(setRows).catch((e) => setError(e.message)); }
+  useEffect(() => { load(); }, []);
+  if (!rows) return <div className="page-loading">{error || 'Loading…'}</div>;
+  const live = rows.filter((r) => !r.archived);
+  const count = (k) => live.filter((r) => r.rating === k).length;
+  const needle = q.trim().toLowerCase();
+  const categories = [...new Set(rows.map((r) => r.category).filter(Boolean))].sort();
+  const shown = rows.filter((r) => (showArchived ? r.archived : !r.archived)
+    && (!rating || (rating === 'TBC' ? r.score == null : r.rating === rating))
+    && (!category || r.category === category)
+    && (!needle || [r.ref, r.description, r.owner, r.category, r.source, r.status, r.notes, r.preventionControls, r.mitigationControls].some((x) => x && String(x).toLowerCase().includes(needle))));
+  function exportCsv() {
+    const head = ['Risk ID', 'Risk Description', 'Date Raised', 'Category', 'Source', 'Likelihood', 'Consequence', 'Risk Score', 'Risk Rating', 'Residual Likelihood', 'Residual Consequence', 'Residual Score', 'Residual Rating', 'Owner', 'Status', 'Time Frame', 'Prevention Controls', 'Mitigation Controls', 'Action', 'Notes', 'Review Date'];
+    const fmt = (d) => d ? d.split('-').reverse().join('/') : '';
+    const data = shown.map((r) => [r.ref, r.description, fmt(r.dateRaised), r.category, r.source, r.likelihood, r.consequence, r.score ?? 'TBC', r.rating || 'TBC', r.residualLikelihood, r.residualConsequence, r.residualScore ?? 'TBC', r.residualRating || 'TBC', r.owner, r.status, r.timeFrame, r.preventionControls, r.mitigationControls, r.action, r.notes, fmt(r.reviewDate)]);
+    const csv = [head, ...data].map((row) => row.map((v) => { const t = v == null ? '' : String(v); return /[",\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t; }).join(',')).join('\r\n');
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob(['\uFEFF' + csv], { type: 'text/csv' })); a.download = `risk-register-${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+  }
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>Risk Register</h1><div className="page-sub">Score = likelihood × consequence · High 15+ · Medium 8–14 · Low under 8</div></div>
+        <div className="page-header-actions">
+          <button className="btn btn-ghost" onClick={exportCsv}>Download CSV</button>
+          <button className="btn btn-ghost" onClick={() => setImporting(true)}>Import from spreadsheet</button>
+          <button className="btn btn-primary" onClick={() => setEditing({})}>+ Add risk</button>
+        </div>
+      </div>
+      {error && <div className="error-banner" style={{ marginBottom: 12 }}>{error}</div>}
+      {msg && <div className="success-banner" style={{ marginBottom: 12 }} onClick={() => setMsg('')}>{msg}</div>}
+      <div className="kpi-grid">
+        <div className="kpi-card"><div className="kpi-value">{live.length}</div><div className="kpi-label">Total risks</div><div className="kpi-sub">Not archived</div></div>
+        <div className={'kpi-card ' + (count('High') ? 'kpi-card-red' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={() => setRating(rating === 'High' ? '' : 'High')}><div className="kpi-value">{count('High')}</div><div className="kpi-label">High</div><div className="kpi-sub">Score 15 or more</div></div>
+        <div className={'kpi-card ' + (count('Medium') ? 'kpi-card-amber' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={() => setRating(rating === 'Medium' ? '' : 'Medium')}><div className="kpi-value">{count('Medium')}</div><div className="kpi-label">Medium</div><div className="kpi-sub">Score 8 to 14</div></div>
+        <div className="kpi-card kpi-card-green" style={{ cursor: 'pointer' }} onClick={() => setRating(rating === 'Low' ? '' : 'Low')}><div className="kpi-value">{count('Low')}</div><div className="kpi-label">Low</div><div className="kpi-sub">Score under 8</div></div>
+        <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => setRating(rating === 'TBC' ? '' : 'TBC')}><div className="kpi-value">{live.filter((r) => r.score == null).length}</div><div className="kpi-label">Score TBC</div><div className="kpi-sub">Likelihood or consequence missing</div></div>
+      </div>
+      <div className="card table-card">
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '14px 14px 0', alignItems: 'center' }}>
+          <select value={rating} onChange={(e) => setRating(e.target.value)} style={{ maxWidth: 170 }}><option value="">All ratings</option><option value="High">High</option><option value="Medium">Medium</option><option value="Low">Low</option><option value="TBC">Score TBC</option></select>
+          <select value={category} onChange={(e) => setCategory(e.target.value)} style={{ maxWidth: 240 }}><option value="">All categories</option>{categories.map((c) => <option key={c} value={c}>{c}</option>)}</select>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search ID, description, owner, controls…" style={{ maxWidth: 280 }} />
+          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 13 }}><input type="checkbox" checked={showArchived} onChange={(e) => setShowArchived(e.target.checked)} /> Show archived risks</label>
+        </div>
+        {shown.length === 0 ? <div className="empty">{rows.length ? 'No risks match.' : 'No risks yet. Use Import from spreadsheet to copy your existing register in, or + Add risk.'}</div> : (
+          <table className="table">
+            <thead><tr><th>ID</th><th>Risk</th><th>Category</th><th>Owner</th><th>Risk score</th><th>Residual</th><th>Action</th><th>Status</th></tr></thead>
+            <tbody>
+              <Paged items={shown} table>{(page) => page.map((r) => (
+                <tr key={r.id} className="row-clickable" onClick={() => setEditing(r)}>
+                  <td><span className="ref-link">{r.ref}</span>{r.dateRaised && <div className="muted" style={{ fontSize: 12 }}>{r.dateRaised.split('-').reverse().join('/')}</div>}</td>
+                  <td style={{ maxWidth: 380 }}><div style={{ fontWeight: 600 }}>{r.description}</div>{r.source && <div className="muted" style={{ fontSize: 12 }}>Source: {r.source}</div>}</td>
+                  <td>{r.category || '—'}</td>
+                  <td>{r.owner || '—'}</td>
+                  <td>{riskBadge(r.score, r.rating)}{r.score != null && <div className="muted" style={{ fontSize: 11 }}>L{r.likelihood} × C{r.consequence}</div>}</td>
+                  <td>{riskBadge(r.residualScore, r.residualRating)}{r.residualScore != null && <div className="muted" style={{ fontSize: 11 }}>L{r.residualLikelihood} × C{r.residualConsequence}</div>}</td>
+                  <td>{r.action || '—'}</td>
+                  <td>{r.archived ? <span className="badge badge-grey">Archived</span> : (r.status || '—')}{r.timeFrame && r.timeFrame !== r.status && <div className="muted" style={{ fontSize: 12 }}>{r.timeFrame}</div>}</td>
+                </tr>
+              ))}</Paged>
+            </tbody>
+          </table>
+        )}
+      </div>
+      {editing && <RiskModal risk={editing} onClose={() => setEditing(null)} onSaved={(m) => { setEditing(null); setMsg(m || ''); load(); }} />}
+      {importing && <RiskImportModal onClose={() => setImporting(false)} onDone={(r) => { setImporting(false); setMsg(`${r.imported} risk${r.imported === 1 ? '' : 's'} imported${r.skipped ? `; ${r.skipped} row${r.skipped === 1 ? '' : 's'} skipped` : ''}.`); load(); }} />}
+    </div>
+  );
+}
+
+function RiskScorePicker({ label, value, onChange, kind, disabled }) {
+  return (
+    <div className="form-field">
+      <label>{label}</label>
+      <select value={value ?? ''} onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))} disabled={disabled}>
+        <option value="">Not scored</option>
+        {RISK_SCALE.map(([n, l, c]) => <option key={n} value={n}>{n} — {kind === 'L' ? l : c}</option>)}
+      </select>
+    </div>
+  );
+}
+
+function RiskModal({ risk, onClose, onSaved }) {
+  const isNew = !risk.id;
+  const [f, setF] = useState(() => ({ ref: '', description: '', dateRaised: new Date().toISOString().slice(0, 10), category: '', source: '', likelihood: null, consequence: null, residualLikelihood: null, residualConsequence: null, owner: '', status: 'Ongoing', timeFrame: 'Ongoing', preventionControls: '', mitigationControls: '', action: 'Treat', notes: '', reviewDate: '', ...(isNew ? {} : risk) }));
+  const [history, setHistory] = useState([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const readOnly = !!risk.archived;
+  useEffect(() => {
+    if (isNew) api.nextRiskRef().then((r) => setF((x) => (x.ref ? x : { ...x, ref: r.ref }))).catch(() => {});
+    else api.riskHistory(risk.id).then(setHistory).catch(() => {});
+  }, []);
+  const set = (k) => (e) => setF({ ...f, [k]: e.target.value });
+  const score = riskScoreOf(f.likelihood, f.consequence), rscore = riskScoreOf(f.residualLikelihood, f.residualConsequence);
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    try {
+      const body = { ...f, dateRaised: f.dateRaised || null, reviewDate: f.reviewDate || null };
+      if (isNew) { await api.createRisk(body); onSaved(`Risk ${f.ref} added.`); }
+      else { await api.updateRisk(risk.id, body); onSaved(`Risk ${f.ref} saved.`); }
+    } catch (err) { setError(err.message || 'Could not save'); setBusy(false); }
+  }
+  async function archive() {
+    const reason = window.prompt(`Archive risk ${risk.ref}?\n\nIt leaves the register but is kept, with its history, under Show archived risks. You can restore it.\n\nReason for archiving:`);
+    if (reason === null) return;
+    if (reason.trim().length < 5) { setError('Give a reason for archiving (at least 5 characters).'); return; }
+    setBusy(true);
+    try { await api.archiveRisk(risk.id, reason.trim()); onSaved(`Risk ${risk.ref} archived.`); } catch (err) { setError(err.message); setBusy(false); }
+  }
+  async function restore() {
+    setBusy(true);
+    try { await api.restoreRisk(risk.id); onSaved(`Risk ${risk.ref} restored.`); } catch (err) { setError(err.message); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 900 }}>
+        <div className="modal-header"><h2>{isNew ? 'Add a risk' : `Risk ${risk.ref}`}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        {readOnly && <div className="warning-banner" style={{ marginBottom: 10 }}>This risk is archived. Restore it to make changes.</div>}
+        <form onSubmit={save}>
+          <fieldset disabled={readOnly || busy} style={{ border: 0, padding: 0, margin: 0 }}>
+            <div className="form-grid">
+              <div className="form-field"><label>Risk ID <span style={{ color: 'var(--red)' }}>*</span></label><input value={f.ref} onChange={set('ref')} required maxLength={30} /></div>
+              <div className="form-field"><label>Date raised</label><input type="date" value={f.dateRaised || ''} onChange={set('dateRaised')} /></div>
+              <div className="form-field form-field-wide"><label>Risk description <span style={{ color: 'var(--red)' }}>*</span></label><textarea value={f.description} onChange={set('description')} rows={2} required /></div>
+              <div className="form-field"><label>Category</label><input value={f.category || ''} onChange={set('category')} list="risk-categories" placeholder="e.g. Operational" /></div>
+              <div className="form-field"><label>Source</label><input value={f.source || ''} onChange={set('source')} placeholder="e.g. Staff, Premises, CQC" /></div>
+              <datalist id="risk-categories">{['Operational', 'Strategic', 'Strategic / Regulatory', 'Financial', 'Reputational', 'Quality', 'Compliance', 'Health & Safety', 'IT / Cyber', 'People'].map((c) => <option key={c} value={c} />)}</datalist>
+            </div>
+            <div className="settings-section-title settings-section-spaced">Risk score (before controls) {riskBadge(score, riskRatingOf(score))}</div>
+            <div className="form-grid">
+              <RiskScorePicker label="Likelihood (1–5)" kind="L" value={f.likelihood} onChange={(v) => setF({ ...f, likelihood: v })} />
+              <RiskScorePicker label="Consequence (1–5)" kind="C" value={f.consequence} onChange={(v) => setF({ ...f, consequence: v })} />
+            </div>
+            <div className="form-grid">
+              <div className="form-field form-field-wide"><label>Prevention controls</label><textarea value={f.preventionControls || ''} onChange={set('preventionControls')} rows={2} /></div>
+              <div className="form-field form-field-wide"><label>Mitigation controls</label><textarea value={f.mitigationControls || ''} onChange={set('mitigationControls')} rows={2} /></div>
+            </div>
+            <div className="settings-section-title settings-section-spaced">Residual score (with controls) {riskBadge(rscore, riskRatingOf(rscore))}</div>
+            <div className="form-grid">
+              <RiskScorePicker label="Residual likelihood" kind="L" value={f.residualLikelihood} onChange={(v) => setF({ ...f, residualLikelihood: v })} />
+              <RiskScorePicker label="Residual consequence" kind="C" value={f.residualConsequence} onChange={(v) => setF({ ...f, residualConsequence: v })} />
+            </div>
+            <div className="settings-section-title settings-section-spaced">Ownership and follow-up</div>
+            <div className="form-grid">
+              <div className="form-field"><label>Owner</label><input value={f.owner || ''} onChange={set('owner')} placeholder="e.g. Operations Manager" /></div>
+              <div className="form-field"><label>Action</label><select value={f.action || ''} onChange={set('action')}><option value="">—</option>{[...new Set([...RISK_ACTION_OPTIONS, f.action].filter(Boolean))].map((a) => <option key={a} value={a}>{a}</option>)}</select></div>
+              <div className="form-field"><label>Status</label><input value={f.status || ''} onChange={set('status')} placeholder="e.g. Ongoing" /></div>
+              <div className="form-field"><label>Time frame</label><input value={f.timeFrame || ''} onChange={set('timeFrame')} placeholder="e.g. Ongoing, Mar 2027" /></div>
+              <div className="form-field"><label>Next review date</label><input type="date" value={f.reviewDate || ''} onChange={set('reviewDate')} /></div>
+              <div className="form-field form-field-wide"><label>Notes</label><textarea value={f.notes || ''} onChange={set('notes')} rows={2} /></div>
+            </div>
+          </fieldset>
+          {!isNew && (
+            <>
+              <div className="settings-section-title settings-section-spaced">History</div>
+              <div className="kpi-list" style={{ marginBottom: 10, maxHeight: 240, overflow: 'auto' }}>
+                {history.length === 0 ? <div className="muted">No history yet.</div> : history.map((h) => (
+                  <div key={h.id} className="kpi-list-row">
+                    <span className="muted" style={{ minWidth: 130 }}>{shortDateStr(h.at)} {fmtTime(h.at)}</span>
+                    <span style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word', flex: 1 }}>{h.details}</span>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+          <div className="modal-footer">
+            <div>
+              {!isNew && !risk.archived && <button type="button" className="btn btn-ghost" onClick={archive} disabled={busy}>Archive risk</button>}
+              {!isNew && risk.archived && <button type="button" className="btn btn-ghost" onClick={restore} disabled={busy}>Restore risk</button>}
+            </div>
+            <div className="modal-footer-right">
+              <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Close</button>
+              {!readOnly && <button type="submit" className="btn btn-primary" disabled={busy}>{busy ? 'Saving…' : isNew ? 'Add risk' : 'Save changes'}</button>}
+            </div>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function RiskImportModal({ onClose, onDone }) {
+  const [file, setFile] = useState(null);
+  const [plan, setPlan] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  async function check(f) {
+    setFile(f); setPlan(null); setError(''); if (!f) return;
+    setBusy(true);
+    try { const fd = new FormData(); fd.append('file', f); setPlan(await api.importRisks(fd, true)); } catch (e) { setError(e.message); } finally { setBusy(false); }
+  }
+  async function go() {
+    setBusy(true); setError('');
+    try { const fd = new FormData(); fd.append('file', file); onDone(await api.importRisks(fd, false)); } catch (e) { setError(e.message); setBusy(false); }
+  }
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal" onMouseDown={(e) => e.stopPropagation()} style={{ maxWidth: 1100 }}>
+        <div className="modal-header"><h2>Import risks from a spreadsheet</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <p style={{ marginTop: 0 }}>Choose your risk register (.xlsx or .csv). Dynamo reads the <strong>Risk Register</strong> sheet, finds the heading row (<strong>Risk ID</strong>, <strong>Risk Description</strong>, Date Raised, Category, Source, Likelihood, Consequence, Residual Likelihood, Residual Consequence, Owner, Status, Time Frame, Prevention Controls, Mitigation Controls, Action, Notes) and works out the scores and ratings itself. Risk IDs already in Dynamo are skipped. You'll see a preview before anything is added; the file isn't kept.</p>
+        <input type="file" accept=".xlsx,.csv" onChange={(e) => check(e.target.files[0] || null)} disabled={busy} />
+        {busy && !plan && <div className="muted" style={{ marginTop: 8 }}>Reading the file…</div>}
+        {plan && (
+          <div style={{ marginTop: 12 }}>
+            {plan.missingColumns.length > 0 && <div className="muted" style={{ fontSize: 13 }}>Columns not found (left blank): {plan.missingColumns.join(', ')}</div>}
+            <p><strong>{plan.toAdd.length}</strong> risk{plan.toAdd.length === 1 ? '' : 's'} will be added{plan.skipped.length ? <>; <strong>{plan.skipped.length}</strong> row{plan.skipped.length === 1 ? '' : 's'} skipped</> : ''}.</p>
+            {plan.toAdd.length > 0 && (
+              <div style={{ maxHeight: 340, overflow: 'auto', border: '1px solid #e2e8f0', borderRadius: 8 }}>
+                <table className="table"><thead><tr><th>ID</th><th>Risk</th><th>Category</th><th>Owner</th><th>Score</th><th>Residual</th><th>Action</th><th>Status</th></tr></thead>
+                  <tbody>{plan.toAdd.map((r) => (
+                    <tr key={r.ref}><td>{r.ref}</td><td style={{ maxWidth: 320 }}>{r.description}</td><td>{r.category || '—'}</td><td>{r.owner || '—'}</td><td>{riskBadge(r.score, r.rating)}</td><td>{riskBadge(r.residualScore, r.residualRating)}</td><td>{r.action || '—'}</td><td>{r.status || '—'}</td></tr>
+                  ))}</tbody></table>
+              </div>
+            )}
+            {plan.skipped.length > 0 && (
+              <details style={{ marginTop: 10 }} open={!plan.toAdd.length}><summary>Skipped rows ({plan.skipped.length})</summary>
+                <ul style={{ fontSize: 13 }}>{plan.skipped.map((s) => <li key={s.row}>Row {s.row}{s.ref ? ` — Risk ${s.ref}` : ''}: {s.reason}</li>)}</ul>
+              </details>
+            )}
+          </div>
+        )}
+        <div className="modal-actions" style={{ marginTop: 16, display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="button" className="btn btn-primary" disabled={busy || !plan || !plan.toAdd.length} onClick={go}>{busy && plan ? 'Adding…' : plan ? `Add ${plan.toAdd.length} risk${plan.toAdd.length === 1 ? '' : 's'}` : 'Add risks'}</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function EquipmentDefects() {
   const [summary, setSummary] = useState(null);
   const [rows, setRows] = useState([]);
@@ -15131,6 +15405,7 @@ function AppRoutes() {
                 <Route path="/meetings/:type/:id" element={<AdminRoute section="meetings"><MeetingEditor /></AdminRoute>} />
                 <Route path="/staff" element={<AdminRoute section="resources"><Staff /></AdminRoute>} />
                 <Route path="/case-notes" element={<AdminRoute section="safety"><CaseNotes /></AdminRoute>} />
+                <Route path="/risks" element={<AdminRoute section="safety"><RiskRegister /></AdminRoute>} />
                 <Route path="/policies" element={<AdminRoute section="policies"><PolicyCentre /></AdminRoute>} />
                 <Route path="/compliance" element={<AdminRoute section="compliance"><ComplianceCentre /></AdminRoute>} />
                 <Route path="/recruitment" element={<AdminRoute section="recruitment"><RecruitmentCentre /></AdminRoute>} />
