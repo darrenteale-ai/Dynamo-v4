@@ -51,7 +51,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 8.2, 17 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 8.3, 21 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -225,10 +225,18 @@ hr { display:none; }
 </ul>
 <p>Click <strong>Save changes</strong> at the bottom to save everything in one go.</p>
 <blockquote>
+<p><strong>Only the investigating manager can edit an incident</strong> (since 21 December 2026). The investigating manager is the incident's <strong>Responsible manager</strong>. Everyone else, admins included, sees the incident read-only, with a 🔒 note at the top saying who the investigating manager is. That covers the investigation form, photos and statements, corrective actions and policy links.</p>
+<ul>
+<li>If no manager is allocated yet, any manager can <strong>Allocate</strong> one from the 🔒 note. Nothing else can be changed until then.</li>
+<li>The investigating manager can hand the incident to someone else by changing the Responsible manager on their form.</li>
+<li>An admin can <strong>Reallocate</strong> an incident at any time, for example if the manager is off, but can't edit it unless they are the investigating manager.</li>
+</ul>
+</blockquote>
+<blockquote>
 <p><strong>Every time you open an incident, your name and reason are recorded in the audit trail</strong>, even if you only read it. Only open incidents you have a reason to look at.</p>
 </blockquote>
 <h3 id="sec-allocating-a-responsible-manager">Allocating a responsible manager</h3>
-<p>In <strong>Investigation — reference details</strong>, choose the <strong>Responsible manager</strong> and save. Do this within the allocation window.</p>
+<p>When no manager is allocated, open the incident and use <strong>Allocate</strong> in the 🔒 note at the top. The investigating manager can also change the <strong>Responsible manager</strong> in <strong>Investigation — reference details</strong> to hand it over. Do this within the allocation window.</p>
 <h3 id="sec-setting-severity-with-the-risk-matrix">Setting severity with the risk matrix</h3>
 <p>In <strong>Risk assessment</strong>, pick a <strong>Likelihood</strong> (Rare to Very likely) and an <strong>Impact</strong> (Trivial to Extreme). Dynamo suggests a severity from the matrix. You can override it by choosing <strong>Severity</strong> directly. Raising severity to HIGH or CRITICAL emails all managers and admins.</p>
 <h3 id="sec-status">Status</h3>
@@ -427,7 +435,9 @@ hr { display:none; }
 <li>each harm level, candour, RIDDOR and CQC step;</li>
 <li>corrective actions and safety alerts;</li>
 <li>every PDF export, and every summary report or subject access export the incident was included in;</li>
-<li><strong>every staff member who opened the incident, with their reason for opening it</strong>, and every photo or statement opened.</li>
+<li><strong>every staff member who opened the incident, with their reason for opening it</strong>, and every photo or statement opened;</li>
+<li><strong>every note in full</strong> (admin notes, outcome, recommendations, lessons learnt and duty of candour notes), each time it's written or changed, so earlier wording is never lost;</li>
+<li>every other change on the form, shown as old value → new value (for example CAD ref, crew, dates, sign-off), and photos or statements added or renamed, and policies linked or unlinked.</li>
 </ul>
 <p>An <strong>Opened by</strong> line above the trail summarises who has viewed the incident, how many times and when they last opened it. Every open is recorded; the automatic refresh after you save or upload a file is not counted as a new visit.</p>
 <h3 id="sec-exporting">Exporting</h3>

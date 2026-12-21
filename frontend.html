@@ -729,6 +729,7 @@ const api = {
   getIncident: (id) => request(`/incidents/${id}`),
   mergeIncident: (keepId, sourceId) => request(`/incidents/${keepId}/merge`, { method: 'POST', body: { sourceId } }),
   unmergeIncident: (id) => request(`/incidents/${id}/unmerge`, { method: 'POST' }),
+  allocateIncident: (id, responsibleManagerId) => request(`/incidents/${id}/allocate`, { method: 'POST', body: JSON.stringify({ responsibleManagerId }) }),
   createIncident: (data) => request('/incidents', { method: 'POST', body: data }),
   createPublicIncident: (formData) => uploadRequest('/public/incidents', formData),
   updateIncident: (id, data) => request(`/incidents/${id}`, { method: 'PUT', body: data }),
@@ -1984,8 +1985,21 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
       await reload(); await reloadAudit();
     } catch (err) { setError(err.message || 'Could not undo the merge'); } finally { setMerging(false); }
   }
-  const canEdit = isAdmin && !isClosed;
-  const canUpload = (isAdmin || incident.reportedBy === user?.id) && !isClosed;
+  // Only the investigating (responsible) manager can edit; the server decides.
+  const canEdit = full.canEdit === true && !isClosed;
+  const canUpload = canEdit;
+  const canAllocate = full.canAllocate === true && !isClosed;
+  const [allocTo, setAllocTo] = useState('');
+  const [allocBusy, setAllocBusy] = useState(false);
+  async function handleAllocate() {
+    if (!allocTo) return;
+    setAllocBusy(true); setError('');
+    try {
+      await api.allocateIncident(full.id || incident.id, Number(allocTo));
+      setAllocTo('');
+      await reload(); await reloadAudit(); onSaved();
+    } catch (err) { setError(err.message || 'Could not allocate the manager'); } finally { setAllocBusy(false); }
+  }
 
   function applyFull(data) {
     setFull(data);
@@ -2364,6 +2378,27 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
           </div>
         )}
 
+        {!isClosed && !full.mergedIntoId && !canEdit && (
+          <div className="warning-banner incident-lock" style={{ marginBottom: 10 }}>
+            <div>
+              🔒 {full.responsibleManagerName
+                ? <>Only <strong>{full.responsibleManagerName}</strong>, the investigating manager, can edit this incident. You can read it, and everything you open is recorded.</>
+                : <>No investigating manager is allocated yet. Allocate one below; only they can then edit this incident.</>}
+            </div>
+            {canAllocate && (
+              <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', alignItems: 'center' }}>
+                <select value={allocTo} onChange={(e) => setAllocTo(e.target.value)} aria-label="Investigating manager">
+                  <option value="">{full.responsibleManagerName ? 'Reallocate to…' : 'Choose the investigating manager…'}</option>
+                  {managers.filter((m) => m.id !== full.responsibleManagerId).map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+                </select>
+                <button type="button" className="btn btn-primary btn-sm" disabled={!allocTo || allocBusy} onClick={handleAllocate}>
+                  {allocBusy ? 'Saving…' : full.responsibleManagerName ? 'Reallocate' : 'Allocate'}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
         <div style={{ marginBottom: 10 }}>
           <button type="button" className="btn btn-ghost btn-sm" onClick={handleExport} disabled={exporting}>
             {exporting ? 'Preparing…' : 'Download as PDF (Investigation form)'}
@@ -2603,7 +2638,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
           </div>
         )}
 
-        <IncidentPolicies incidentId={full.id || incident.id} canEdit={isAdmin && !isClosed} />
+        <IncidentPolicies incidentId={full.id || incident.id} canEdit={canEdit} />
 
         <div>
           <div className="settings-section-title settings-section-spaced">Corrective actions</div>
@@ -2616,7 +2651,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
                   <span className={a.overdue ? 'muted' : 'muted'} style={a.overdue ? { color: '#c0392b', fontWeight: 600 } : undefined}>
                     {a.dueDate ? fmtDate(a.dueDate) : 'No due date'}{a.overdue ? ' — overdue' : ''}
                   </span>
-                  {isAdmin && !isClosed ? (
+                  {canEdit ? (
                     <span style={{ display: 'flex', gap: 6 }}>
                       <select value={a.status} onChange={(e) => handleActionStatus(a, e.target.value)}>
                         <option value="OPEN">Open</option>
@@ -2636,7 +2671,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
           ) : (
             <div className="muted" style={{ marginBottom: 10 }}>No corrective actions logged yet.</div>
           )}
-          {isAdmin && !isClosed && (
+          {canEdit && (
             <form onSubmit={handleAddAction} className="form-grid" style={{ marginBottom: 16 }}>
               <div className="form-field form-field-wide">
                 <label>New action</label>
@@ -3153,7 +3188,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
                     <span className="muted" style={{ minWidth: 130 }}>{fmtAuditTimestamp(e.createdAt)}</span>
                     <span>{e.action.replace(/_/g, ' ')}</span>
                     <span className="muted">{e.actorName || '—'}</span>
-                    <span className="muted">{e.details || ''}</span>
+                    <span className="muted" style={{ whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>{e.details || ''}</span>
                   </div>
                 ))}
               </div>

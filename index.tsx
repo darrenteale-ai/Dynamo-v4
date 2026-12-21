@@ -3000,6 +3000,66 @@ function isAssignedInvestigator(row: any, auth: any) {
   return samePerson(row.investigator_name, auth?.name);
 }
 
+// ---- Who can change an incident (Darren, 21 Dec 2026) ----
+// Only the investigating (responsible) manager can edit an incident: the
+// investigation form, photos/statements, corrective actions and policy links.
+// While no manager is allocated, any manager with the section can allocate
+// one (nothing else). Admins can reallocate at any time but can't edit.
+// The responsible manager can hand it over from their own form.
+function incidentRights(row: any, auth: any) {
+  const live = row && row.status !== "CLOSED" && !row.merged_into_id;
+  const isResp = !!row?.responsible_manager_id && row.responsible_manager_id === auth?.sub;
+  return {
+    canEdit: !!live && isResp,
+    canAllocate: !!live && isMgrOrAdmin(auth) && (!row.responsible_manager_id || isResp || auth?.role === "ADMIN"),
+  };
+}
+async function incidentEditRefusal(row: any, auth: any) {
+  if (row.status === "CLOSED") return "This incident is closed and is now read-only.";
+  if (row.merged_into_id) return "This report was merged into another incident and is read-only.";
+  if (!row.responsible_manager_id) return "No investigating manager is allocated yet. Allocate one first; only they can then edit this incident.";
+  const [m] = await sql`SELECT name FROM users WHERE id = ${row.responsible_manager_id}`;
+  return `Only the investigating manager${m?.name ? ` (${m.name})` : ""} can edit this incident.`;
+}
+// Every note and field change goes into the incident's audit trail, with the
+// full text of notes, so nothing written on the form is ever lost.
+const INCIDENT_NOTE_FIELDS: [string, string][] = [
+  ["admin_notes", "Admin notes"], ["outcome", "Outcome"], ["recommendations", "Recommendations"],
+  ["lessons_learnt", "Lessons learnt / action plan"], ["doc_notes", "Duty of candour notes"],
+];
+const INCIDENT_PLAIN_FIELDS: [string, string][] = [
+  ["likelihood", "Likelihood"], ["impact", "Impact"], ["cad_ref", "CAD Ref"], ["call_sign", "Call sign"],
+  ["crew_names", "Crew names and grade"], ["notified_by", "Notified by"],
+  ["date_sent_to_manager", "Date sent to manager"], ["info_request_by", "Information requested by"],
+  ["completed_response_date", "Completed response date"], ["signature_name", "Signature"],
+  ["investigator_name", "Investigator name"], ["designation", "Designation"], ["sign_off_date", "Sign-off date"],
+  ["on_call_manager_informed", "On-call manager informed"], ["on_call_manager_name", "On-call manager name"],
+  ["on_call_manager_called_at", "On-call manager called at"], ["related_incident_ref", "Related incident"],
+];
+function auditVal(v: any) {
+  if (v === null || v === undefined || v === "") return "blank";
+  if (v instanceof Date) return v.toISOString().slice(0, 16).replace("T", " ");
+  if (typeof v === "boolean") return v ? "Yes" : "No";
+  return String(v);
+}
+async function logIncidentFieldChanges(id: number, auth: any, before: any, after: any) {
+  const changed: string[] = [];
+  for (const [col, label] of INCIDENT_NOTE_FIELDS) {
+    const a = before[col] || "", b = after[col] || "";
+    if (a === b) continue;
+    changed.push(label);
+    await logIncidentAudit(id, auth, b ? "NOTE_WRITTEN" : "NOTE_CLEARED",
+      b ? `${label} written by ${auth.name}:\n${String(b).slice(0, 8000)}` : `${label} cleared by ${auth.name} (was: ${String(a).slice(0, 4000)})`);
+  }
+  for (const [col, label] of INCIDENT_PLAIN_FIELDS) {
+    const a = auditVal(before[col]), b = auditVal(after[col]);
+    if (a === b) continue;
+    changed.push(label);
+    await logIncidentAudit(id, auth, "FIELD_CHANGED", `${label}: ${a.slice(0, 500)} → ${b.slice(0, 500)} (by ${auth.name})`);
+  }
+  return changed;
+}
+
 async function openedRecently(incidentId: number, auth: any) {
   const [recent] = await sql`
     SELECT id FROM incident_audit_log
@@ -6197,20 +6257,23 @@ async function handlePolicyRequest(req: Request, url: URL, path: string, method:
     const body = method === "POST" || method === "DELETE" ? await req.json().catch(() => ({})) : {};
     const incidentId = Number(body.incidentId), policyId = Number(body.policyId);
     if (!Number.isInteger(incidentId) || !Number.isInteger(policyId)) return json({ error: "Choose a policy." }, 400);
-    const [inc] = await sql`SELECT id, ref, status FROM incidents WHERE id = ${incidentId}`;
+    const [inc] = await sql`SELECT id, ref, status, merged_into_id, responsible_manager_id FROM incidents WHERE id = ${incidentId}`;
     if (!inc) return json({ error: "Incident not found" }, 404);
     if (inc.status === "CLOSED") return json({ error: "This incident is closed, so its links can't be changed." }, 400);
+    if (!incidentRights(inc, auth).canEdit) return json({ error: await incidentEditRefusal(inc, auth), editLocked: true }, 403);
     const [pol] = await sql`SELECT id, title, archived_at FROM policies WHERE id = ${policyId}`;
     if (!pol) return json({ error: "Policy not found" }, 404);
     if (method === "POST") {
       if (pol.archived_at) return json({ error: "That policy is archived." }, 400);
       await sql`INSERT INTO incident_policies (incident_id, policy_id, linked_by) VALUES (${incidentId}, ${policyId}, ${auth.sub}) ON CONFLICT (incident_id, policy_id) DO NOTHING`;
       await logPolicy(policyId, null, auth, "LINKED", `Linked to incident ${inc.ref} by ${auth.name}`);
+      await logIncidentAudit(incidentId, auth, "POLICY_LINKED", `Policy "${pol.title}" linked by ${auth.name}`);
       return json({ ok: true }, 201);
     }
     if (method === "DELETE") {
       await sql`DELETE FROM incident_policies WHERE incident_id = ${incidentId} AND policy_id = ${policyId}`;
       await logPolicy(policyId, null, auth, "UNLINKED", `Unlinked from incident ${inc.ref} by ${auth.name}`);
+      await logIncidentAudit(incidentId, auth, "POLICY_UNLINKED", `Policy "${pol.title}" unlinked by ${auth.name}`);
       return json({ ok: true });
     }
   }
@@ -13089,6 +13152,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       }
       return json({
         ...serializeIncident(row, daysToRespond, hoursToAllocate),
+        ...incidentRights(row, auth),
         attachments: attachments.map(serializeIncidentAttachment),
         mergedIncidents: mergedRows.map((m) => ({
           id: m.id, ref: m.ref, occurredAt: m.occurred_at, createdAt: m.created_at, location: m.location, category: m.category,
@@ -13097,6 +13161,35 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
           crewNames: m.crew_names, cadRef: m.cad_ref, isAnonymous: !!m.is_anonymous, mergedAt: m.merged_at, mergedByName: m.merged_by_name,
         })),
       });
+    }
+
+    // ---- Allocating the investigating manager (21 Dec 2026) ----
+    // POST /api/incidents/:id/allocate { responsibleManagerId }: any manager
+    // while unallocated; the current investigating manager (hand over);
+    // admins at any time. Only the allocated manager can then edit.
+    const incidentAllocateMatch = path.match(/^\/api\/incidents\/(\d+)\/allocate$/);
+    if (incidentAllocateMatch && method === "POST") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      const id = Number(incidentAllocateMatch[1]);
+      const [row] = await sql`SELECT i.*, m.name AS responsible_manager_name FROM incidents i LEFT JOIN users m ON m.id = i.responsible_manager_id WHERE i.id = ${id}`;
+      if (!row) return json({ error: "Not found" }, 404);
+      if (!incidentRights(row, auth).canAllocate) {
+        return json({ error: row.status === "CLOSED" || row.merged_into_id ? await incidentEditRefusal(row, auth)
+          : `This incident is allocated to ${row.responsible_manager_name || "another manager"}. Only they or an admin can change that.` }, 403);
+      }
+      const body = await req.json().catch(() => ({}));
+      const mgrId = Number(body.responsibleManagerId);
+      if (!Number.isInteger(mgrId) || mgrId <= 0) return json({ error: "Choose the investigating manager." }, 400);
+      const [mgr] = await sql`SELECT id, name FROM users WHERE id = ${mgrId} AND role IN ('ADMIN','MANAGER') AND removed_at IS NULL AND deactivated_at IS NULL AND anonymised_at IS NULL`;
+      if (!mgr) return json({ error: "That person isn't an active manager or admin." }, 400);
+      if (row.responsible_manager_id === mgr.id) return json({ ok: true });
+      await sql`UPDATE incidents SET responsible_manager_id = ${mgr.id} WHERE id = ${id}`;
+      await logIncidentAudit(id, auth, "MANAGER_ASSIGNED", row.responsible_manager_name
+        ? `Investigating manager changed from ${row.responsible_manager_name} to ${mgr.name} (by ${auth.name})`
+        : `Investigating manager set to ${mgr.name} (by ${auth.name})`);
+      return json({ ok: true });
     }
 
     // ---- Merging a duplicate incident into the one kept (3 Dec 2026) ----
@@ -13228,8 +13321,8 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         WHERE i.id = ${id}
       `;
       if (!before) return json({ error: "Not found" }, 404);
-      if (before.status === "CLOSED") {
-        return json({ error: "This incident is closed and is now read-only." }, 403);
+      if (!incidentRights(before, auth).canEdit) {
+        return json({ error: await incidentEditRefusal(before, auth), editLocked: true }, 403);
       }
       if (body.relatedIncidentId && Number(body.relatedIncidentId) === id) {
         return json({ error: "An incident cannot be related to itself" }, 400);
@@ -13396,10 +13489,13 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
             : `Responsible manager cleared (by ${auth.name})`
         );
       }
-      await logIncidentAudit(id, auth, "UPDATED", `Investigation details updated by ${auth.name}`);
+      const changedFields = await logIncidentFieldChanges(id, auth, before, full);
+      await logIncidentAudit(id, auth, "UPDATED", changedFields.length
+        ? `Investigation form saved by ${auth.name} (changed: ${changedFields.join(", ")})`
+        : `Investigation form saved by ${auth.name} (no field changes)`);
       const daysToRespond = await getDaysToRespond();
       const hoursToAllocate = await getHoursToAllocate();
-      return json(serializeIncident(full, daysToRespond, hoursToAllocate));
+      return json({ ...serializeIncident(full, daysToRespond, hoursToAllocate), ...incidentRights(full, auth) });
     }
 
     if (path === "/api/incidents/export-summary" && method === "GET") {
@@ -13527,10 +13623,8 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const id = Number(incidentAttachmentsMatch[1]);
       const [incident] = await sql`SELECT * FROM incidents WHERE id = ${id}`;
       if (!incident) return json({ error: "Not found" }, 404);
-      if (!isMgrOrAdmin(auth) && incident.reported_by !== auth.sub) return json({ error: "Forbidden" }, 403);
-      if (incident.status === "CLOSED") {
-        return json({ error: "This incident is closed and is now read-only." }, 403);
-      }
+      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      if (!incidentRights(incident, auth).canEdit) return json({ error: await incidentEditRefusal(incident, auth), editLocked: true }, 403);
       const form = await req.formData();
       const kind = form.get("kind") === "STATEMENT" ? "STATEMENT" : "PHOTO";
       const file = form.get("file");
@@ -13544,6 +13638,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         VALUES (${id}, ${kind}, ${key}, ${file.name}, ${file.type || null}, ${file.size}, ${auth.sub})
         RETURNING id
       `;
+      await logIncidentAudit(id, auth, "ATTACHMENT_ADDED", `${kind === "STATEMENT" ? "Statement" : "Photo"} "${file.name}" added by ${auth.name}`);
       const [full] = await sql`
         SELECT ia.*, u.name AS uploaded_by_name FROM incident_attachments ia
         LEFT JOIN users u ON u.id = ia.uploaded_by WHERE ia.id = ${row.id}
@@ -13575,10 +13670,8 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const attachmentId = Number(incidentAttachmentRenameMatch[2]);
       const [incident] = await sql`SELECT * FROM incidents WHERE id = ${id}`;
       if (!incident) return json({ error: "Not found" }, 404);
-      if (!isMgrOrAdmin(auth) && incident.reported_by !== auth.sub) return json({ error: "Forbidden" }, 403);
-      if (incident.status === "CLOSED") {
-        return json({ error: "This incident is closed and is now read-only." }, 403);
-      }
+      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      if (!incidentRights(incident, auth).canEdit) return json({ error: await incidentEditRefusal(incident, auth), editLocked: true }, 403);
       const [attachment] = await sql`SELECT * FROM incident_attachments WHERE id = ${attachmentId} AND incident_id = ${id}`;
       if (!attachment) return json({ error: "Not found" }, 404);
       const body = await req.json().catch(() => ({}));
@@ -13595,6 +13688,9 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         RETURNING id
       `;
       if (!updated) return json({ error: "Not found" }, 404);
+      if (finalName !== attachment.file_name) {
+        await logIncidentAudit(id, auth, "ATTACHMENT_RENAMED", `"${attachment.file_name}" renamed to "${finalName}" by ${auth.name}`);
+      }
       const [full] = await sql`
         SELECT ia.*, u.name AS uploaded_by_name FROM incident_attachments ia
         LEFT JOIN users u ON u.id = ia.uploaded_by WHERE ia.id = ${attachmentId}
@@ -13629,6 +13725,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const id = Number(incidentActionsMatch[1]);
       const [incident] = await sql`SELECT * FROM incidents WHERE id = ${id}`;
       if (!incident) return json({ error: "Not found" }, 404);
+      if (!incidentRights(incident, auth).canEdit) return json({ error: await incidentEditRefusal(incident, auth), editLocked: true }, 403);
       const body = await req.json();
       if (!body.description) return json({ error: "Description is required" }, 400);
       const [row] = await sql`
