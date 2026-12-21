@@ -4,7 +4,7 @@
 
 ## Update — 21 December 2026 (incident editing and audit trail)
 
-- **Only the investigating (responsible) manager can edit an incident**: the form, photos and statements, corrective actions and policy links. Everyone else, admins included, has read-only access. Any manager can allocate an unallocated incident; admins can reallocate. Enforced on the server. Tightens access to health data (Art. 5(1)(f), Art. 32).
+- **Only the investigator can edit an incident** (renamed the same day from "responsible manager"; one Investigator per incident, the sign-off investigator name is filled in from it, so no new data): the form, photos and statements, corrective actions and policy links. Everyone else, admins included, has read-only access. Any manager can allocate an unallocated incident; admins can reallocate. Enforced on the server. Tightens access to health data (Art. 5(1)(f), Art. 32).
 - **Audit trail now keeps every note in full** (admin notes, outcome, recommendations, lessons learnt, duty of candour notes) each time it's written or changed, plus old → new values for other form fields, and attachment adds/renames and policy links. This means `incident_audit_log` now holds copies of note text, which may include names or health details. Already covered: incident subject access exports include the audit trail; anonymise on request replaces the person's name in audit entries when "include audit trail" is ticked; incident retention wipes audit details with the incident; backups include it; it's in the PDF export. Managers should keep notes factual.
 
 ## Update — 17 December 2026 (same day rule for staff)
