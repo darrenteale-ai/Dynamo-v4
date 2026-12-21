@@ -2,6 +2,11 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 21 December 2026 (incident editing and audit trail)
+
+- **Only the investigating (responsible) manager can edit an incident**: the form, photos and statements, corrective actions and policy links. Everyone else, admins included, has read-only access. Any manager can allocate an unallocated incident; admins can reallocate. Enforced on the server. Tightens access to health data (Art. 5(1)(f), Art. 32).
+- **Audit trail now keeps every note in full** (admin notes, outcome, recommendations, lessons learnt, duty of candour notes) each time it's written or changed, plus old → new values for other form fields, and attachment adds/renames and policy links. This means `incident_audit_log` now holds copies of note text, which may include names or health details. Already covered: incident subject access exports include the audit trail; anonymise on request replaces the person's name in audit entries when "include audit trail" is ticked; incident retention wipes audit details with the incident; backups include it; it's in the PDF export. Managers should keep notes factual.
+
 ## Update — 17 December 2026 (same day rule for staff)
 
 - A crew member on a Frontline shift can't normally be booked on an event starting the same day (and the other way round). A manager can still do it with a reason and comment. New personal data in `rota_same_day_overrides`: which crew member, the other booking, the reason, the manager's comment and which manager. Covered by the subject access export (`rotaSameDayOverrides`), anonymise and leavers retention (comment wiped), deleted with the booking, included in backups; privacy notice rota line updated. Managers should keep comments factual and avoid health details. No new outside service.
