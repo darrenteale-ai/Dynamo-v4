@@ -13710,6 +13710,31 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       return json(serializeIncidentAttachment(full));
     }
 
+    // ---- Deleting a photo or statement (Darren, 21 Dec 2026) ----
+    // DELETE /api/incidents/:id/attachments/:aid { reason }: the investigator
+    // only, incident not closed. The file is removed from storage for good;
+    // the audit trail keeps who, when, the file name and the reason.
+    if (incidentAttachmentRenameMatch && method === "DELETE") {
+      const auth = await getAuth(req);
+      if (!auth) return json({ error: "Unauthorized" }, 401);
+      if (!isMgrOrAdmin(auth)) return json({ error: "Forbidden" }, 403);
+      const id = Number(incidentAttachmentRenameMatch[1]);
+      const attachmentId = Number(incidentAttachmentRenameMatch[2]);
+      const [incident] = await sql`SELECT * FROM incidents WHERE id = ${id}`;
+      if (!incident) return json({ error: "Not found" }, 404);
+      if (!incidentRights(incident, auth).canEdit) return json({ error: await incidentEditRefusal(incident, auth), editLocked: true }, 403);
+      const [attachment] = await sql`SELECT * FROM incident_attachments WHERE id = ${attachmentId} AND incident_id = ${id}`;
+      if (!attachment) return json({ error: "Not found" }, 404);
+      const body = await req.json().catch(() => ({}));
+      const reason = cleanText(body?.reason, 500);
+      if (!reason || reason.length < 5) return json({ error: "Give a reason for deleting this file (at least 5 characters)." }, 400);
+      await sql`DELETE FROM incident_attachments WHERE id = ${attachmentId} AND incident_id = ${id}`;
+      if (attachment.file_key) await storageDelete(attachment.file_key).catch((e) => console.log(`Attachment file delete failed (${attachmentId}): ${e}`));
+      const what = attachment.kind === "STATEMENT" ? "Statement" : "Photo";
+      await logIncidentAudit(id, auth, "ATTACHMENT_DELETED", `${what} "${attachment.file_name}" deleted by ${auth.name}. Reason: ${reason}`);
+      return json({ ok: true });
+    }
+
     // ---- Corrective actions (CAPA) ----
     const incidentActionsMatch = path.match(/^\/api\/incidents\/(\d+)\/actions$/);
     if (incidentActionsMatch && method === "GET") {

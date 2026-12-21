@@ -729,13 +729,15 @@ const api = {
   getIncident: (id) => request(`/incidents/${id}`),
   mergeIncident: (keepId, sourceId) => request(`/incidents/${keepId}/merge`, { method: 'POST', body: { sourceId } }),
   unmergeIncident: (id) => request(`/incidents/${id}/unmerge`, { method: 'POST' }),
-  allocateIncident: (id, responsibleManagerId) => request(`/incidents/${id}/allocate`, { method: 'POST', body: JSON.stringify({ responsibleManagerId }) }),
+  allocateIncident: (id, responsibleManagerId) => request(`/incidents/${id}/allocate`, { method: 'POST', body: { responsibleManagerId } }),
   createIncident: (data) => request('/incidents', { method: 'POST', body: data }),
   createPublicIncident: (formData) => uploadRequest('/public/incidents', formData),
   updateIncident: (id, data) => request(`/incidents/${id}`, { method: 'PUT', body: data }),
   uploadIncidentAttachment: (incidentId, formData) => uploadRequest(`/incidents/${incidentId}/attachments`, formData),
   getIncidentAttachmentDownloadUrl: (incidentId, attachmentId) =>
     request(`/incidents/${incidentId}/attachments/${attachmentId}/download`),
+  deleteIncidentAttachment: (incidentId, attachmentId, reason) =>
+    request(`/incidents/${incidentId}/attachments/${attachmentId}`, { method: 'DELETE', body: { reason } }),
   renameIncidentAttachment: (incidentId, attachmentId, fileName) =>
     request(`/incidents/${incidentId}/attachments/${attachmentId}`, { method: 'PATCH', body: { fileName } }),
   exportIncidentPdf: (incidentId) => downloadBlob(`/incidents/${incidentId}/export`),
@@ -2266,6 +2268,19 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
     }
   }
 
+  async function handleDeleteAttachment(attachment, e) {
+    e.stopPropagation();
+    const what = attachment.kind === 'PHOTO' ? 'photo' : 'statement';
+    const reason = window.prompt(`Delete the ${what} "${attachment.fileName}"?\n\nIt will be removed for good. Your name, the file name and your reason are kept in the audit trail.\n\nReason for deleting:`);
+    if (reason === null) return;
+    if (reason.trim().length < 5) { setError('Give a reason for deleting the file (at least 5 characters).'); return; }
+    setError('');
+    try {
+      await api.deleteIncidentAttachment(incident.id, attachment.id, reason.trim());
+      await reload(); await reloadAudit();
+    } catch (err) { setError(err.message || 'Could not delete the file'); }
+  }
+
   function startRename(attachment, e) {
     e.stopPropagation();
     setError('');
@@ -2629,6 +2644,17 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
                         title="Rename file"
                       >
                         Rename
+                      </button>
+                    )}
+                    {renamingId !== a.id && canUpload && (
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-sm"
+                        style={{ color: 'var(--red)' }}
+                        onClick={(e) => handleDeleteAttachment(a, e)}
+                        title="Delete file"
+                      >
+                        Delete
                       </button>
                     )}
                   </div>
