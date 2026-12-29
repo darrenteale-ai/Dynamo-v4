@@ -12907,7 +12907,14 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         SELECT id, name, email, phone, role, active, totp_enabled_at, ms_oid, datix_access, datix_role, hr_access, menu_access, grade FROM users
         WHERE removed_at IS NULL AND anonymised_at IS NULL ORDER BY name
       `;
-      return json(rows.map(serializeStaff));
+      // Last successful sign-in from the audit log (managers/admins only), so the
+      // Staff page can show who is stuck (29 Dec 2026).
+      const last = new Map<number, any>();
+      if (isMgrOrAdmin(auth) && rows.length) {
+        const ids = (rows as any[]).map((r) => r.id);
+        for (const r of (await sql`SELECT actor_id, MAX(at) AS at FROM audit_log WHERE action = 'SIGN_IN' AND actor_id = ANY(${ids}) GROUP BY actor_id`) as any[]) last.set(r.actor_id, r.at);
+      }
+      return json((rows as any[]).map((r) => ({ ...serializeStaff(r), lastSignInAt: isMgrOrAdmin(auth) ? (last.get(r.id) || null) : undefined })));
     }
 
     if (path === "/api/staff" && method === "POST") {

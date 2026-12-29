@@ -204,6 +204,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 .btn-primary { background: var(--blue); color: #fff; }
 .btn-primary:hover { background: var(--blue-dark); }
 .btn-ghost { background: transparent; color: var(--text); border: 1px solid var(--border); }
+.btn-secondary { background: #eff6ff; color: #1d4ed8; border: 1px solid #bfdbfe; }
+.btn-secondary:hover { background: #dbeafe; }
 .btn-ghost:hover { background: #f9fafb; }
 .btn-danger { background: #fff; color: var(--red); border: 1px solid #fecaca; }
 .btn-danger:hover { background: #fef2f2; }
@@ -4315,7 +4317,7 @@ function Staff() {
 
   async function handleLink(e, s) {
     e.stopPropagation();
-    const purpose = s.mfaEnabled || s.msLinked ? 'RESET' : 'INVITE';
+    const purpose = s.mfaEnabled || s.msLinked || s.lastSignInAt ? 'RESET' : 'INVITE';
     if (emailOn && !confirm(`${purpose === 'INVITE' ? 'Email an invite' : 'Email a password reset link'} to ${s.name} (${s.email})?`)) return;
     try {
       const r = await api.createStaffLink(s.id, purpose, emailOn);
@@ -4545,9 +4547,15 @@ function Staff() {
                   <td><span className="muted">—</span></td>
                   <td>{s.phone || '—'}</td>
                   <td>
-                    <span className={'badge ' + (s.mfaEnabled ? 'badge-green' : 'badge-grey')}>
-                      {s.mfaEnabled ? 'Two-factor on' : 'Not set up'}
+                    <span className={'badge ' + (s.mfaEnabled ? 'badge-green' : 'badge-amber')} title={s.mfaEnabled ? 'Two-factor sign-in (authenticator app) is set up' : 'Two-factor sign-in not set up yet: they can\'t sign in with a password until they do'}>
+                      {s.mfaEnabled ? 'Two-factor on' : 'Two-factor not set up'}
                     </span>
+                    {s.msLinked && <div className="muted" style={{ fontSize: 12 }}>Uses Microsoft sign-in</div>}
+                    {s.lastSignInAt !== undefined && (
+                      <div className="muted" style={{ fontSize: 12 }} title={s.lastSignInAt ? new Date(s.lastSignInAt).toLocaleString('en-GB') : ''}>
+                        {s.lastSignInAt ? `Last signed in ${shortDateStr(s.lastSignInAt)} ${fmtTime(s.lastSignInAt)}` : 'Never signed in'}
+                      </div>
+                    )}
                   </td>
                   <td>
                     {s.datixAccess
@@ -4558,9 +4566,9 @@ function Staff() {
                   </td>
                   <td className="actions-cell">
                     {s.active && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
-                      <button type="button" className="btn btn-ghost btn-sm" onClick={(e) => handleLink(e, s)}
-                        title={(s.mfaEnabled || s.msLinked) ? 'One-time link to set a new password (valid 24 hours)' : 'One-time link to set their password and finish setting up (valid 72 hours)'}>
-                        {emailOn ? ((s.mfaEnabled || s.msLinked) ? '✉ Email reset' : '✉ Email invite') : ((s.mfaEnabled || s.msLinked) ? 'Reset link' : 'Invite link')}
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={(e) => handleLink(e, s)}
+                        title={(s.mfaEnabled || s.msLinked || s.lastSignInAt) ? 'Makes a one-time link for them to choose a new password (valid 24 hours). Their old password keeps working until they use it.' : 'Makes a one-time link for them to choose their password and finish setting up (valid 72 hours)'}>
+                        {(s.mfaEnabled || s.msLinked || s.lastSignInAt) ? (emailOn ? '✉ Reset password' : '🔑 Reset password') : (emailOn ? '✉ Send invite' : '🔑 Send invite')}
                       </button>
                     )}
                     {s.mfaEnabled && s.id !== me?.id && (s.role !== 'ADMIN' || me?.role === 'ADMIN') && (
