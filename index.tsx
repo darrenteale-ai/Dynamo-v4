@@ -854,7 +854,7 @@ async function runDigest(): Promise<{ recipientCount: number; emailSent: boolean
     })()),
   ];
   const listBlock = (label: string, rows: any[]) =>
-    rows.length ? `\n${label}:\n` + rows.map((r: any) => `  - ${r.ref}${r.category ? " (" + (CATEGORY_LABEL_MAP[r.category] || r.category) + ")" : ""}`).join("\n") : "";
+    rows.length ? `\n${label}:\n` + rows.map((r: any) => `  - ${r.ref}${r.category ? " (" + incidentCategoryLabel(r) + ")" : ""}`).join("\n") : "";
 
   const text =
     `Weekly Dynamo incident summary\n\n` +
@@ -894,7 +894,7 @@ async function runDigest(): Promise<{ recipientCount: number; emailSent: boolean
 async function escalateBreachedIncidents() {
   const daysToRespond = await getDaysToRespond();
   const candidates = await sql`
-    SELECT id, ref, category, occurred_at FROM incidents
+    SELECT id, ref, category, category_other, occurred_at FROM incidents
     WHERE status <> 'CLOSED' AND escalated_at IS NULL
   `;
   for (const row of candidates as any[]) {
@@ -903,7 +903,7 @@ async function escalateBreachedIncidents() {
     if (hoursOverdue >= ESCALATION_BREACH_HOURS) {
       // Only mark as escalated once the email has actually gone, so an
       // unavailable email provider doesn't silently swallow escalations.
-      if (await notifyBreachedIncident(row.ref, row.category, hoursOverdue)) {
+      if (await notifyBreachedIncident(row.ref, incidentCategoryLabel(row) || null, hoursOverdue)) {
         await sql`UPDATE incidents SET escalated_at = now() WHERE id = ${row.id}`;
       }
     }
@@ -2873,7 +2873,8 @@ function cleanCategoryOther(category: string | null, v: any): string | null {
 }
 function incidentCategoryLabel(row: any): string {
   if (!row?.category) return "";
-  if (row.category === "OTHER" && row.category_other) return `Other: ${row.category_other}`;
+  const other = row.category_other ?? row.categoryOther;
+  if (row.category === "OTHER" && other) return `Other: ${other}`;
   return CATEGORY_LABEL_MAP[row.category] || row.category;
 }
 
@@ -13381,11 +13382,11 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (category === "VIOLENCE") urgentReasons.push("category is Violence");
       if (urgentReasons.length) {
         await logIncidentAudit(row.id, null, "URGENT_FLAG", `Flagged for urgent review: ${urgentReasons.join("; ")}`);
-        notifyUrgentPublicReport(ref, category, body.location || null, urgentReasons).catch((err) =>
+        notifyUrgentPublicReport(ref, incidentCategoryLabel({ category, category_other: categoryOther }) || null, body.location || null, urgentReasons).catch((err) =>
           console.log(`Urgent report notify failed for ${ref}: ${err}`)
         );
       } else {
-        notifyNewIncident({ ref, category, location: body.location || null, occurredAt: body.occurredAt, via: "QR form (crew)", origin: publicOrigin(req) })
+        notifyNewIncident({ ref, category: incidentCategoryLabel({ category, category_other: categoryOther }) || null, location: body.location || null, occurredAt: body.occurredAt, via: "QR form (crew)", origin: publicOrigin(req) })
           .catch((err) => console.log(`New incident notify failed for ${ref}: ${err}`));
       }
       const daysToRespond = await getDaysToRespond();
@@ -13431,11 +13432,11 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       }
       if (body.severity === "HIGH" || body.severity === "CRITICAL") {
         // Fire-and-forget: never blocks the response.
-        notifyHighSeverityIncident(ref, category, body.location || null, body.description || "").catch((err) =>
+        notifyHighSeverityIncident(ref, incidentCategoryLabel({ category, category_other: categoryOther }) || null, body.location || null, body.description || "").catch((err) =>
           console.log(`High-severity notify failed for ${ref}: ${err}`)
         );
       } else {
-        notifyNewIncident({ ref, category, location: body.location || null, occurredAt: body.occurredAt, via: `In Dynamo by ${auth.name}`, origin: publicOrigin(req), exclude: auth.email })
+        notifyNewIncident({ ref, category: incidentCategoryLabel({ category, category_other: categoryOther }) || null, location: body.location || null, occurredAt: body.occurredAt, via: `In Dynamo by ${auth.name}`, origin: publicOrigin(req), exclude: auth.email })
           .catch((err) => console.log(`New incident notify failed for ${ref}: ${err}`));
       }
       const [full] = await sql`
@@ -13815,7 +13816,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         // starts as LOW): alert managers the same way as a new high-severity report.
         const high = (v: string) => v === "HIGH" || v === "CRITICAL";
         if (high(full.severity) && !high(before.severity)) {
-          notifyHighSeverityIncident(full.ref, full.category, full.location || null, "").catch((err) =>
+          notifyHighSeverityIncident(full.ref, incidentCategoryLabel(full) || null, full.location || null, "").catch((err) =>
             console.log(`High-severity notify failed for ${full.ref}: ${err}`)
           );
         }
