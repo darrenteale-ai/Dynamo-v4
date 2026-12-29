@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 29 December 2026 (incident categories)
+
+- New incident categories **General** and **Other**. Other asks the reporter to type the incident type (`incidents.category_other`, up to 100 characters); the form says no names or patient details. It's shown with the incident and in incident emails (as "Other: …"), alongside the reference, location and time; descriptions and patient details are still never emailed. Covered as part of the incident record (exports, retention, backups). Minimal new data; no new outside service.
+
 ## Update — 21 December 2026 (risk register)
 
 - **Risk Register** under Incident Reporting (managers with the section). Mostly organisational data; personal data is limited to the risk owner (usually a role, sometimes a name), free-text notes, and which manager added or changed each risk (`risk_register.created_by`/`updated_by`, `risk_register_events` actor name and change text). Covered by: subject access export (`riskRecords`, `riskHistory`), anonymise (name replaced in owner, notes and history), backups. Risks are governance records, archived not deleted; no automatic retention. Spreadsheet import is read in memory and not stored (`RISK_IMPORT` in `audit_log`). Privacy notice line added. Notes should not hold patient or health details. No new outside service.
