@@ -3137,6 +3137,14 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
                 <label>Admin notes</label>
                 <textarea value={adminNotes} onChange={(e) => setAdminNotes(e.target.value)} rows={4} />
               </div>
+              <div className="form-field form-field-wide" style={{ gridColumn: '1 / -1' }}>
+                {error && <div className="error-banner" style={{ marginBottom: 8 }}>{error}</div>}
+                <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                  <button type="submit" className="btn btn-primary" disabled={busy}>
+                    {busy ? 'Saving…' : 'Save changes'}
+                  </button>
+                </div>
+              </div>
             </div>
           ) : (
             <div className="form-grid">
@@ -3242,11 +3250,6 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
             <div />
             <div className="modal-footer-right">
               <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy}>Close</button>
-              {canEdit && (
-                <button type="submit" className="btn btn-primary" disabled={busy}>
-                  {busy ? 'Saving…' : 'Save changes'}
-                </button>
-              )}
             </div>
           </div>
         </form>
