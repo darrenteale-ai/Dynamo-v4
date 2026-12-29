@@ -2,6 +2,10 @@
 
 *Not legal advice — this is a practical engineering + process checklist based on Dynamo's actual data model. For a legal sign-off (especially on the "special category data" point below), get input from whoever handles compliance/legal at Medical Emergency Solutions, or a data protection consultant.*
 
+## Update — 29 December 2026 (staff page sign-in details)
+
+- The Staff page now shows managers/admins each person's **last successful sign-in** (taken from the existing `audit_log`) next to their two-factor status, plus a clearer Reset password button (existing one-time link). No new data stored. Darren asked for a "show password" option: not built, because passwords are only stored as one-way hashes and showing them would require storing them readably (Art. 32).
+
 ## Update — 29 December 2026 (incident categories)
 
 - New incident categories **General** and **Other**. Other asks the reporter to type the incident type (`incidents.category_other`, up to 100 characters); the form says no names or patient details. It's shown with the incident and in incident emails (as "Other: …"), alongside the reference, location and time; descriptions and patient details are still never emailed. Covered as part of the incident record (exports, retention, backups). Minimal new data; no new outside service.
