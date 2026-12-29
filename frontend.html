@@ -1629,6 +1629,7 @@ function IncidentModal({ onClose, onSaved }) {
   const [location, setLocation] = useState('');
   const [severity, setSeverity] = useState('LOW');
   const [category, setCategory] = useState(INCIDENT_CATEGORIES[0]);
+  const [categoryOther, setCategoryOther] = useState('');
   const [description, setDescription] = useState('');
   const [peopleInvolved, setPeopleInvolved] = useState('');
   const [cadRef, setCadRef] = useState('');
@@ -1660,6 +1661,7 @@ function IncidentModal({ onClose, onSaved }) {
         location,
         severity,
         category,
+        categoryOther: category === 'OTHER' ? categoryOther : '',
         description,
         peopleInvolved,
         cadRef,
@@ -1724,6 +1726,12 @@ function IncidentModal({ onClose, onSaved }) {
               {INCIDENT_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_LABELS[c] || c}</option>)}
             </select>
           </div>
+          {category === 'OTHER' && (
+            <div className="form-field">
+              <label>Type the category <span style={{ color: 'var(--red)' }}>*</span></label>
+              <input value={categoryOther} onChange={(e) => setCategoryOther(e.target.value)} maxLength={100} required placeholder="A few words, e.g. Lost property" />
+            </div>
+          )}
 
           <div className="form-field">
             <label>CAD Ref (optional)</label>
@@ -1863,7 +1871,7 @@ function MergeIncidentModal({ keep, candidates, onClose, onMerged }) {
     .filter((i) => !i.mergedIntoId && !(i.mergedRefs || []).length)
     .filter((i) => {
       if (!q.trim()) return true;
-      const h = [i.ref, i.location, i.callSign, i.vehicleReg, i.cadRef, CATEGORY_LABELS[i.category]].filter(Boolean).join(' ').toLowerCase();
+      const h = [i.ref, i.location, i.callSign, i.vehicleReg, i.cadRef, categoryText(i, '')].filter(Boolean).join(' ').toLowerCase();
       return h.includes(q.trim().toLowerCase());
     });
   const src = candidates.find((i) => String(i.id) === String(sourceId));
@@ -1889,7 +1897,7 @@ function MergeIncidentModal({ keep, candidates, onClose, onMerged }) {
           <label>Duplicate to merge in</label>
           <select value={sourceId} onChange={(e) => setSourceId(e.target.value)} size={Math.min(8, Math.max(3, options.length))} style={{ height: 'auto' }}>
             {options.map((i) => (
-              <option key={i.id} value={i.id}>{i.ref} — {fmtDate(i.occurredAt)} · {CATEGORY_LABELS[i.category] || 'No category'}{i.location ? ` · ${i.location}` : ''}{i.callSign ? ` · ${i.callSign}` : ''}{i.status === 'CLOSED' ? ' (closed)' : ''}</option>
+              <option key={i.id} value={i.id}>{i.ref} — {fmtDate(i.occurredAt)} · {categoryText(i, 'No category')}{i.location ? ` · ${i.location}` : ''}{i.callSign ? ` · ${i.callSign}` : ''}{i.status === 'CLOSED' ? ' (closed)' : ''}</option>
             ))}
           </select>
           {options.length === 0 && <small className="muted">No incidents match.</small>}
@@ -2448,7 +2456,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
 
           <div className="form-field">
             <label>Category</label>
-            <div>{CATEGORY_LABELS[full.category] || '—'}</div>
+            <div>{categoryText(full, '—')}</div>
           </div>
           <div className="form-field">
             <label>Response</label>
@@ -2563,7 +2571,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
                   <strong>{m.ref}</strong>
                   <span className={'badge ' + severityBadgeClass(m.severity)}>{m.severity}</span>
                   <span className="muted" style={{ fontStyle: 'normal', fontSize: 12 }}>
-                    Occurred {fmtDate(m.occurredAt)} {fmtTime(m.occurredAt)} · {CATEGORY_LABELS[m.category] || 'No category'}
+                    Occurred {fmtDate(m.occurredAt)} {fmtTime(m.occurredAt)} · {categoryText(m, 'No category')}
                     {m.mergedAt ? ` · merged ${fmtDate(m.mergedAt)}${m.mergedByName ? ` by ${m.mergedByName}` : ''}` : ''}
                   </span>
                 </div>
@@ -2878,7 +2886,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
                   <select value={relatedIncidentId} onChange={(e) => setRelatedIncidentId(e.target.value)}>
                     <option value="">None</option>
                     {allIncidents.map((i) => (
-                      <option key={i.id} value={i.id}>{i.ref} — {CATEGORY_LABELS[i.category] || i.category}</option>
+                      <option key={i.id} value={i.id}>{i.ref} — {categoryText(i, '')}</option>
                     ))}
                   </select>
                 </div>
@@ -6749,6 +6757,8 @@ const INCIDENT_CATEGORIES = [
   'NEAR_MISS',
   'VIOLENCE',
   'INFECTION_CONTROL',
+  'GENERAL',
+  'OTHER',
 ];
 const CATEGORY_LABELS = {
   CLINICAL: 'Clinical',
@@ -6759,7 +6769,15 @@ const CATEGORY_LABELS = {
   NEAR_MISS: 'Near Miss',
   VIOLENCE: 'Violence',
   INFECTION_CONTROL: 'Infection Control',
+  GENERAL: 'General',
+  OTHER: 'Other',
 };
+// "Other: <typed category>" when the reporter chose Other (29 Dec 2026).
+function categoryText(i, fallback) {
+  if (!i || !i.category) return fallback;
+  if (i.category === 'OTHER' && i.categoryOther) return `Other: ${i.categoryOther}`;
+  return CATEGORY_LABELS[i.category] || i.category || fallback;
+}
 
 // ---- Regulatory compliance (duty of candour, RIDDOR, CQC) ----
 // Keep in step with HARM_LEVELS / RIDDOR_TYPES / CQC_TYPES in index.tsx.
@@ -7206,7 +7224,7 @@ function Incidents() {
                   </td>
                   <td>{fmtDate(i.occurredAt)} {fmtTime(i.occurredAt)}</td>
                   <td>{i.location || '—'}</td>
-                  <td>{CATEGORY_LABELS[i.category] || '—'}</td>
+                  <td>{categoryText(i, '—')}</td>
                   <td><span className={'badge ' + severityBadgeClass(i.severity)}>{i.severity}</span></td>
                   <td>
                     <span className={'badge ' + statusBadgeClass(i.status)} style={{ marginRight: 6 }}>{i.status}</span>
@@ -7370,6 +7388,7 @@ function PublicReport() {
   const [crew2Name, setCrew2Name] = useState('');
   const [crew2Grade, setCrew2Grade] = useState('');
   const [category, setCategory] = useState(INCIDENT_CATEGORIES[0]);
+  const [categoryOther, setCategoryOther] = useState('');
   const [anonymous, setAnonymous] = useState(false);
   const [harmReported, setHarmReported] = useState('');
   const [reporterEmail, setReporterEmail] = useState('');
@@ -7396,6 +7415,7 @@ function PublicReport() {
     setCrew2Name('');
     setCrew2Grade('');
     setCategory(INCIDENT_CATEGORIES[0]);
+    setCategoryOther('');
     setAnonymous(false);
     setHarmReported('');
     setReporterEmail('');
@@ -7460,6 +7480,7 @@ function PublicReport() {
       form.append('callSign', callSign);
       form.append('crewNames', buildCrewNames());
       form.append('category', category);
+      form.append('categoryOther', category === 'OTHER' ? categoryOther : '');
       form.append('anonymous', String(isAnonymous));
       form.append('harmReported', harmReported === 'YES' ? 'true' : harmReported === 'NO' ? 'false' : '');
       form.append('reporterEmail', isAnonymous ? '' : reporterEmail);
@@ -7553,6 +7574,14 @@ function PublicReport() {
               {INCIDENT_CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_LABELS[c] || c}</option>)}
             </select>
           </div>
+
+          {category === 'OTHER' && (
+            <div className="form-field">
+              <label>Type the incident type <span style={{ color: 'var(--red)' }}>*</span></label>
+              <input value={categoryOther} onChange={(e) => setCategoryOther(e.target.value)} maxLength={100} required placeholder="A few words, e.g. Lost property" />
+              <small className="muted">Just the type of incident. No names or patient details here.</small>
+            </div>
+          )}
 
           {category === 'NEAR_MISS' && (
             <div className="form-field form-field-wide">
@@ -8036,7 +8065,7 @@ function Dashboard() {
                 <tr key={i.id}>
                   <td><span className="ref-link">{i.displayRef || i.ref}</span></td>
                   <td>{fmtDate(i.occurredAt)} {fmtTime(i.occurredAt)}</td>
-                  <td>{CATEGORY_LABELS[i.category] || '—'}</td>
+                  <td>{categoryText(i, '—')}</td>
                   <td>
                     {i.riddorReportable && <span className="badge badge-red" style={{ marginRight: 6 }}>RIDDOR</span>}
                     {i.cqcNotifiable && <span className="badge badge-amber" style={{ marginRight: 6 }}>CQC</span>}
@@ -8073,7 +8102,7 @@ function Dashboard() {
                 <tr key={i.id}>
                   <td><span className="ref-link">{i.displayRef || i.ref}</span></td>
                   <td>{fmtDate(i.occurredAt)} {fmtTime(i.occurredAt)}</td>
-                  <td>{CATEGORY_LABELS[i.category] || '—'}</td>
+                  <td>{categoryText(i, '—')}</td>
                   <td><span className={'badge ' + severityBadgeClass(i.severity)}>{i.severity}</span></td>
                   <td><span className={'badge ' + statusBadgeClass(i.status)}>{i.status}</span></td>
                   <td>{i.reporterName || i.notifiedBy || 'Public report'}</td>

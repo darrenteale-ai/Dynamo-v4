@@ -1062,6 +1062,7 @@ async function ensureSchema() {
   // public QR form. Not trusted as a severity (no login) but it does alert
   // managers straight away.
   await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS harm_reported BOOLEAN`;
+  await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS category_other TEXT`;
   // Duty of candour (Regulation 20). harm_level uses the regulation's own
   // scale, kept separate from the LOW–CRITICAL risk severity.
   await sql`ALTER TABLE incidents ADD COLUMN IF NOT EXISTS harm_level TEXT`;
@@ -2861,7 +2862,20 @@ const INCIDENT_CATEGORIES = [
   "NEAR_MISS",
   "VIOLENCE",
   "INFECTION_CONTROL",
+  "GENERAL",
+  "OTHER",
 ];
+// "Other" asks the reporter to type the category (incidents.category_other,
+// up to 100 characters). Added 29 Dec 2026 with "General" (Darren).
+function cleanCategoryOther(category: string | null, v: any): string | null {
+  if (category !== "OTHER") return null;
+  return cleanText(v, 100);
+}
+function incidentCategoryLabel(row: any): string {
+  if (!row?.category) return "";
+  if (row.category === "OTHER" && row.category_other) return `Other: ${row.category_other}`;
+  return CATEGORY_LABEL_MAP[row.category] || row.category;
+}
 
 const INCIDENT_SEVERITIES = ["LOW", "MEDIUM", "HIGH", "CRITICAL"];
 const INCIDENT_STATUSES = ["OPEN", "INVESTIGATING", "CLOSED"];
@@ -2875,6 +2889,8 @@ const CATEGORY_LABEL_MAP: Record<string, string> = {
   NEAR_MISS: "Near Miss",
   VIOLENCE: "Violence",
   INFECTION_CONTROL: "Infection Control",
+  GENERAL: "General",
+  OTHER: "Other",
 };
 
 async function nextIncidentRef() {
@@ -2908,6 +2924,8 @@ function serializeIncident(row: any, daysToRespond: number, hoursToAllocate: num
     likelihood: row.likelihood,
     impact: row.impact,
     category: row.category,
+    categoryOther: row.category_other ?? null,
+    categoryLabel: incidentCategoryLabel(row),
     description: row.description,
     peopleInvolved: row.people_involved,
     status: row.status,
@@ -3773,7 +3791,7 @@ async function buildIncidentSummaryDocx(incidents: any[], range: { from?: string
       new TableRow({
         children: [
           new TableCell({ children: [new Paragraph(i.ref || "")] }),
-          new TableCell({ children: [new Paragraph(CATEGORY_LABEL_MAP[i.category] || i.category || "")] }),
+          new TableCell({ children: [new Paragraph(i.categoryLabel || CATEGORY_LABEL_MAP[i.category] || i.category || "")] }),
           new TableCell({ children: [new Paragraph(i.severity || "")] }),
           new TableCell({ children: [new Paragraph(i.responsibleManagerName || "Unassigned")] }),
         ],
@@ -3805,7 +3823,7 @@ async function buildIncidentSummaryDocx(incidents: any[], range: { from?: string
           }),
 
           new Paragraph({ text: "By category", heading: HeadingLevel.HEADING_2, spacing: { before: 200, after: 100 } }),
-          countTableSection("Category", countBy(incidents.map((i: any) => ({ category: CATEGORY_LABEL_MAP[i.category] || i.category })), "category")),
+          countTableSection("Category", countBy(incidents.map((i: any) => ({ category: i.categoryLabel || CATEGORY_LABEL_MAP[i.category] || i.category })), "category")),
 
           new Paragraph({ text: "By severity", heading: HeadingLevel.HEADING_2, spacing: { before: 200, after: 100 } }),
           countTableSection("Severity", countBy(incidents, "severity")),
@@ -13295,8 +13313,10 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       if (!String(body.notifiedBy || "").trim() || !String(body.vehicleReg || "").trim() || !String(body.callSign || "").trim()) {
         return json({ error: "Name of person reporting, vehicle registration and call sign are required" }, 400);
       }
-      const ref = await nextIncidentRef();
       const category = INCIDENT_CATEGORIES.includes(body.category) ? body.category : null;
+      const categoryOther = cleanCategoryOther(category, body.categoryOther);
+      if (category === "OTHER" && !categoryOther) return json({ error: "You chose Other: please type the type of incident." }, 400);
+      const ref = await nextIncidentRef();
       // The public QR form has no severity picker — this endpoint has no
       // login, so a reporter-chosen severity can't be trusted. Severity is
       // set properly once an admin reviews the report (see IncidentDetailModal.jsx).
@@ -13310,12 +13330,12 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const harmReported = body.harmReported === true ? true : body.harmReported === false ? false : null;
       const [row] = await sql`
         INSERT INTO incidents (
-          ref, reported_by, occurred_at, location, severity, category, description, status,
+          ref, reported_by, occurred_at, location, severity, category, category_other, description, status,
           cad_ref, call_sign, crew_names, notified_by, vehicle_reg, reporter_email,
           on_call_manager_informed, on_call_manager_name, on_call_manager_called_at, is_anonymous, harm_reported
         )
         VALUES (
-          ${ref}, NULL, ${body.occurredAt}, ${body.location || null}, ${severity}, ${category}, ${body.description}, 'OPEN',
+          ${ref}, NULL, ${body.occurredAt}, ${body.location || null}, ${severity}, ${category}, ${categoryOther}, ${body.description}, 'OPEN',
           ${body.cadRef || null}, ${body.callSign || null}, ${body.crewNames || null}, ${body.notifiedBy || null},
           ${body.vehicleReg || null}, ${reporterEmail},
           ${body.onCallManagerInformed === true}, ${body.onCallManagerName || null}, ${body.onCallManagerCalledAt || null}, ${isAnonymous},
@@ -13384,16 +13404,18 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       const auth = await getAuth(req);
       if (!auth) return json({ error: "Unauthorized" }, 401);
       const body = await req.json();
-      const ref = await nextIncidentRef();
       const category = INCIDENT_CATEGORIES.includes(body.category) ? body.category : null;
+      const categoryOther = cleanCategoryOther(category, body.categoryOther);
+      if (category === "OTHER" && !categoryOther) return json({ error: "You chose Other: please type the category." }, 400);
+      const ref = await nextIncidentRef();
       const [row] = await sql`
         INSERT INTO incidents (
-          ref, reported_by, occurred_at, location, severity, category, description, people_involved, status,
+          ref, reported_by, occurred_at, location, severity, category, category_other, description, people_involved, status,
           cad_ref, call_sign, crew_names, notified_by, responsible_manager_id,
           on_call_manager_informed, on_call_manager_name, on_call_manager_called_at
         )
         VALUES (
-          ${ref}, ${auth.sub}, ${body.occurredAt}, ${body.location || null}, ${body.severity || "LOW"}, ${category}, ${body.description}, ${body.peopleInvolved || null}, 'OPEN',
+          ${ref}, ${auth.sub}, ${body.occurredAt}, ${body.location || null}, ${body.severity || "LOW"}, ${category}, ${categoryOther}, ${body.description}, ${body.peopleInvolved || null}, 'OPEN',
           ${body.cadRef || null}, ${body.callSign || null}, ${body.crewNames || null}, ${body.notifiedBy || null}, ${body.responsibleManagerId || null},
           ${body.onCallManagerInformed === true}, ${body.onCallManagerName || null}, ${body.onCallManagerCalledAt || null}
         )
@@ -13477,7 +13499,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
       // Incidents merged into this one: their original reports are shown
       // with it (and the viewing is recorded on each of them too).
       const mergedRows = (await sql`
-        SELECT i.id, i.ref, i.occurred_at, i.created_at, i.location, i.category, i.severity, i.description, i.people_involved,
+        SELECT i.id, i.ref, i.occurred_at, i.created_at, i.location, i.category, i.category_other, i.severity, i.description, i.people_involved,
                i.notified_by, i.call_sign, i.vehicle_reg, i.crew_names, i.cad_ref, i.is_anonymous, i.merged_at,
                mg.merged_by_name
         FROM incidents i
@@ -13492,7 +13514,7 @@ This is a test email from Dynamo. If you can read this, Dynamo can send emails.
         ...incidentRights(row, auth),
         attachments: attachments.map(serializeIncidentAttachment),
         mergedIncidents: mergedRows.map((m) => ({
-          id: m.id, ref: m.ref, occurredAt: m.occurred_at, createdAt: m.created_at, location: m.location, category: m.category,
+          id: m.id, ref: m.ref, occurredAt: m.occurred_at, createdAt: m.created_at, location: m.location, category: m.category, categoryOther: m.category_other, categoryLabel: incidentCategoryLabel(m),
           severity: m.severity, description: m.description, peopleInvolved: m.people_involved,
           notifiedBy: m.is_anonymous ? null : m.notified_by, callSign: m.call_sign, vehicleReg: m.vehicle_reg,
           crewNames: m.crew_names, cadRef: m.cad_ref, isAnonymous: !!m.is_anonymous, mergedAt: m.merged_at, mergedByName: m.merged_by_name,
