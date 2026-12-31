@@ -1005,7 +1005,6 @@ function AuthProvider({ children }) {
 // Keep in step with the section ids in guide.html.
 const HELP_TOPICS = [
   ['/incidents', 'sec-4-managing-incidents', 'Managing incidents'],
-  ['/actions', 'sec-corrective-actions', 'Corrective actions'],
   ['/safety-alerts', 'sec-safety-alerts', 'Safety alerts'],
   ['/meetings', 'sec-managers-meetings', "Managers' meetings"],
   ['/medication-dashboard', 'sec-medication-dashboard', 'Medication dashboard'],
@@ -1184,7 +1183,7 @@ function buildNav(user) {
   const safety = [
     { to: '/incidents', label: 'Incident Reports', icon: '🚨' },
   ];
-  if (isAdmin) safety.push({ to: '/actions', label: 'Corrective Actions', icon: '✅' });
+  // Corrective Actions page removed from the menu 31 Dec 2026 (Darren); actions stay in each incident.
   safety.push({ to: '/safety-alerts', label: 'Safety Alerts', icon: '⚠️' });
   if (isAdmin) safety.push({ to: '/risks', label: 'Risk Register', icon: '🛡️' });
   if (isAdmin) safety.push({ to: '/case-notes', label: 'Case Notes', icon: '📝' });
@@ -15427,7 +15426,7 @@ function AppRoutes() {
                 <Route path="/" element={<Navigate to="/dashboard" replace />} />
                 <Route path="/dashboard" element={<Dashboard />} />
                 <Route path="/incidents" element={<AdminRoute section="safety"><Incidents /></AdminRoute>} />
-                <Route path="/actions" element={<AdminRoute section="safety"><Actions /></AdminRoute>} />
+                <Route path="/actions" element={<Navigate to="/incidents" replace />} />
                 <Route path="/safety-alerts" element={<AdminRoute section="safety"><SafetyAlerts /></AdminRoute>} />
                 <Route path="/fleet" element={<AdminRoute section="fleet"><FleetManagement /></AdminRoute>} />
                 <Route path="/equipment" element={<AdminRoute section="equipment"><EquipmentDefects /></AdminRoute>} />
