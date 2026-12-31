@@ -81,7 +81,7 @@ flowchart TD
 |---|---|---|---|---|
 | — | Dashboard | `/dashboard` (home) | Managers, admins | Summary of all modules; Fleet panel (cards + needs attention) for those with Fleet |
 | INCIDENT REPORTING (was Safety & Compliance) | Incident Reports | `/incidents` | Managers, admins (merge: Safety managers; undo merge: admins) | incidents, incident_attachments, incident_audit_log, incident_deadline_alerts, incident_merges |
-| | Corrective Actions | `/actions` | Managers, admins | corrective_actions |
+| | ~~Corrective Actions~~ (removed from the menu 31 Dec 2026; `/actions` redirects to `/incidents`; actions are managed inside each incident) | `/actions` | — | corrective_actions |
 | | Safety Alerts | `/safety-alerts` | Managers, admins | safety_alerts, safety_alert_acks |
 | | Case Notes (moved here 8 Dec 2026) | `/case-notes` | Managers, admins (section `safety`) | case_notes, case_note_entries |
 | MANAGERS' MEETINGS | Daily Meeting | `/meetings/daily` (+ `/meetings/daily/:id`) | Managers, admins | meetings, meeting_actions |
@@ -134,7 +134,7 @@ Any unknown address sends you to the Dashboard.
 | Sign in (Sign in with Microsoft, or password + two-factor) | `/login` | Managers, admins |
 | Privacy notice | `/privacy` | Everyone, linked from every page |
 | Data protection tools | `/gdpr` (tabs: Person request, Retention, Backups, Log) | Admins only (Datix documents only for admins with Datix access) |
-| User guide (v9.0; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
+| User guide (v9.1; hovering the **?** button at the top of every signed-in page and on `/gdpr` shows that page's section in a pop-up) | `/guide` | Everyone, linked from Settings |
 | Health check | `/api/health` | Railway |
 
 ---
@@ -307,3 +307,4 @@ Rota, Newsroom, Documents, Events, Onboarding, Company Assets (6 Nov 2026; data 
 | 29 Dec 2026 | **Incident window: Save changes moved below Admin notes** (Darren), above the audit trail; save errors shown beside it; footer keeps Close only. Screen change only. Previewed on branch `save-button`. Guide v8.8. | Claude for Darren |
 | 29 Dec 2026 | **Staff page: Reset password button and sign-in details** (Darren; instead of "show password", which isn't possible). Blue 🔑 Reset password (or Send invite for people who never signed in) on each manager/admin row, using the existing `POST /api/staff/:id/link`. `GET /api/staff` now returns `lastSignInAt` (latest SIGN_IN in `audit_log`, managers/admins only); Sign-in column shows two-factor status, Microsoft sign-in and last sign-in. Previewed on branch `staff-reset-button`. Guide v8.9. | Claude for Darren |
 | 31 Dec 2026 | **Incident references: INC-0042 style** (Darren). New incidents (QR form and managers' form) get `INC-` plus a running number that never resets (`nextIncidentRef`: highest INC number or total incident count, whichever is larger, plus one; first on live INC-0042). The 41 earlier references (`dd/mm/yyyy - 0001`) are unchanged. `resolveIncidentRef` accepts inc-0042 in any case. Also: start-up line adding `crew_members.four_on_four_off` moved after the crew table is created (fresh-database start failed; live unaffected). Previewed on branch `incident-ref-inc`. Guide v9.0. | Claude for Darren |
+| 31 Dec 2026 | **Corrective Actions page removed from the menu** (Darren). Sidebar item gone; `/actions` now redirects to `/incidents`. The actions box in each incident, the dashboard overdue card, the weekly email, the meeting agenda and `/api/actions*` are unchanged. Previewed on branch `hide-actions`. Guide v9.1. | Claude for Darren |
