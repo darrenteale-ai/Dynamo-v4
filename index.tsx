@@ -9528,6 +9528,38 @@ async function equipmentSummary() {
 // HMRC), so they are not anonymised with the crew list.
 // ---------------------------------------------------------------------------
 const INVOICE_ROTAS = ["FRONTLINE", "EVENTS"];
+// Rate bands from the MES Frontline Rate Card (31 Dec 2026). Frontline is paid by
+// the day the shift starts and whether it is a day or a night; Events / transfer
+// work has one flat rate. A shift counts as a NIGHT if it starts at 17:00 or later,
+// or before 05:00 (then it belongs to the evening before), UK time.
+const INVOICE_BANDS: Record<string, string[]> = {
+  FRONTLINE: ["WEEKDAY_DAY", "WEEKEND_DAY", "WEEKNIGHT", "WEEKEND_NIGHT"],
+  EVENTS: ["ALL"],
+};
+const INVOICE_BAND_LABEL: Record<string, string> = {
+  WEEKDAY_DAY: "Weekday day", WEEKEND_DAY: "Weekend day", WEEKNIGHT: "Weeknight (Mon–Thu)", WEEKEND_NIGHT: "Weekend night (Fri–Sun)", ALL: "Events / transfer",
+};
+const NIGHT_FROM_HOUR = 17;
+const NIGHT_UNTIL_HOUR = 5;
+// MES Rate Card (MES_Ratecard_3.pdf), loaded when the rates table is first created.
+const MES_RATE_CARD: [string, string, string, number][] = [
+  ["FRONTLINE", "WEEKDAY_DAY", "PARA", 30], ["FRONTLINE", "WEEKDAY_DAY", "NQP2", 25], ["FRONTLINE", "WEEKDAY_DAY", "NQP1", 20], ["FRONTLINE", "WEEKDAY_DAY", "TECH", 20], ["FRONTLINE", "WEEKDAY_DAY", "ECA", 16],
+  ["FRONTLINE", "WEEKEND_DAY", "PARA", 32], ["FRONTLINE", "WEEKEND_DAY", "NQP2", 27], ["FRONTLINE", "WEEKEND_DAY", "NQP1", 22], ["FRONTLINE", "WEEKEND_DAY", "TECH", 22], ["FRONTLINE", "WEEKEND_DAY", "ECA", 17],
+  ["FRONTLINE", "WEEKNIGHT", "PARA", 36], ["FRONTLINE", "WEEKNIGHT", "NQP2", 29], ["FRONTLINE", "WEEKNIGHT", "NQP1", 25], ["FRONTLINE", "WEEKNIGHT", "TECH", 25], ["FRONTLINE", "WEEKNIGHT", "ECA", 18],
+  ["FRONTLINE", "WEEKEND_NIGHT", "PARA", 38], ["FRONTLINE", "WEEKEND_NIGHT", "NQP2", 31], ["FRONTLINE", "WEEKEND_NIGHT", "NQP1", 28], ["FRONTLINE", "WEEKEND_NIGHT", "TECH", 28], ["FRONTLINE", "WEEKEND_NIGHT", "ECA", 20],
+  ["EVENTS", "ALL", "PARA", 25], ["EVENTS", "ALL", "NQP2", 25], ["EVENTS", "ALL", "NQP1", 25], ["EVENTS", "ALL", "TECH", 18], ["EVENTS", "ALL", "ECA", 14],
+];
+function frontlineBand(startAt: any): string {
+  const d = new Date(startAt);
+  const parts = Object.fromEntries(new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", weekday: "short", hour: "2-digit", hour12: false }).formatToParts(d).map((p) => [p.type, p.value]));
+  const hour = Number(parts.hour) % 24;
+  const days = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  let dow = days.indexOf(parts.weekday);
+  const night = hour >= NIGHT_FROM_HOUR || hour < NIGHT_UNTIL_HOUR;
+  if (hour < NIGHT_UNTIL_HOUR) dow = (dow + 6) % 7; // early hours belong to the evening before
+  if (night) return dow >= 1 && dow <= 4 ? "WEEKNIGHT" : "WEEKEND_NIGHT"; // Mon–Thu nights / Fri–Sun nights
+  return dow >= 1 && dow <= 5 ? "WEEKDAY_DAY" : "WEEKEND_DAY";
+}
 const INVOICE_STATUSES = ["DRAFT", "APPROVED", "PAID", "CANCELLED"];
 
 async function ensureInvoiceSchema() {
@@ -9535,13 +9567,19 @@ async function ensureInvoiceSchema() {
     CREATE TABLE IF NOT EXISTS invoice_rates (
       id SERIAL PRIMARY KEY,
       rota TEXT NOT NULL,
-      grade TEXT,
+      band TEXT NOT NULL DEFAULT 'ALL',
+      grade TEXT NOT NULL,
       hourly_rate NUMERIC(8,2) NOT NULL,
       updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `;
-  await sql`CREATE UNIQUE INDEX IF NOT EXISTS invoice_rates_rota_grade ON invoice_rates (rota, COALESCE(grade, ''))`;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS invoice_rates_rota_band_grade ON invoice_rates (rota, band, grade)`;
+  const [{ n: rateCount }] = await sql`SELECT COUNT(*)::int AS n FROM invoice_rates`;
+  if (!rateCount) {
+    for (const [rota, band, grade, rate] of MES_RATE_CARD) await sql`INSERT INTO invoice_rates (rota, band, grade, hourly_rate) VALUES (${rota}, ${band}, ${grade}, ${rate})`;
+    console.log("Invoicing: pay rates loaded from the MES Rate Card.");
+  }
   await sql`
     CREATE TABLE IF NOT EXISTS staff_invoices (
       id SERIAL PRIMARY KEY,
@@ -9617,14 +9655,13 @@ function isoDateOnly(v: any): string | null {
 }
 
 async function loadInvoiceRates() {
-  const rows = (await sql`SELECT rota, grade, hourly_rate FROM invoice_rates`) as any[];
-  return rows.map((r) => ({ rota: r.rota, grade: r.grade || null, rate: money(r.hourly_rate) }));
+  const rows = (await sql`SELECT rota, band, grade, hourly_rate FROM invoice_rates ORDER BY rota, band, grade`) as any[];
+  return rows.map((r) => ({ rota: r.rota, band: r.band, grade: r.grade, rate: money(r.hourly_rate) }));
 }
-function pickRate(rates: { rota: string; grade: string | null; rate: number }[], rota: string, grade: string | null): number | null {
-  const exact = grade ? rates.find((r) => r.rota === rota && r.grade === grade) : undefined;
-  if (exact) return exact.rate;
-  const dflt = rates.find((r) => r.rota === rota && !r.grade);
-  return dflt ? dflt.rate : null;
+function pickRate(rates: { rota: string; band: string; grade: string; rate: number }[], rota: string, band: string, grade: string | null): number | null {
+  if (!grade) return null;
+  const r = rates.find((x) => x.rota === rota && x.band === band && x.grade === grade);
+  return r ? r.rate : null;
 }
 
 // Every Frontline shift and Event place a crew member worked in a date range,
@@ -9651,17 +9688,18 @@ async function invoiceableWork(crewId: number, from: string, to: string) {
   const items: any[] = [];
   const add = (rota: string, key: string, date: any, start: any, end: any, description: string) => {
     const hours = money((new Date(end).getTime() - new Date(start).getTime()) / 3600000);
-    const rate = pickRate(rates, rota, crew.grade || null);
+    const band = rota === "FRONTLINE" ? frontlineBand(start) : "ALL";
+    const rate = pickRate(rates, rota, band, crew.grade || null);
     items.push({
-      sourceKey: key, rota, workDate: toDateStr(date), startAt: start, endAt: end,
+      sourceKey: key, rota, band, bandLabel: INVOICE_BAND_LABEL[band], workDate: toDateStr(date), startAt: start, endAt: end,
       description, hours, rate, amount: rate == null ? null : money(hours * rate),
       notWorkedYet: new Date(end).getTime() > now,
       onInvoice: taken.get(key) || null,
     });
   };
   for (const s of shifts) {
-    const bits = ["Frontline", s.shift_type === "CORE" ? "Core" : s.shift_type === "SHORT" ? "Short" : s.shift_type === "ADHOC" ? "Ad-hoc" : s.shift_type, s.call_sign, s.area].filter(Boolean);
-    add("FRONTLINE", `F:${s.id}`, s.shift_date, s.start_at, s.end_at, `${bits.join(" · ")} ${ukTime(s.start_at)}–${ukTime(s.end_at)}`);
+    const bits = ["Frontline", s.shift_type === "CORE" ? "Core" : s.shift_type === "SHORT" ? "Short" : s.shift_type === "AD_HOC" ? "Ad-hoc" : s.shift_type, s.call_sign, s.area].filter(Boolean);
+    add("FRONTLINE", `F:${s.id}`, s.shift_date, s.start_at, s.end_at, `${bits.join(" · ")} ${ukTime(s.start_at)}–${ukTime(s.end_at)} (${INVOICE_BAND_LABEL[frontlineBand(s.start_at)]})`);
   }
   for (const e of events) {
     const bits = ["Event", e.name, e.label, e.venue].filter(Boolean);
@@ -9771,25 +9809,29 @@ async function handleInvoiceRequest(req: Request, url: URL, path: string, method
   if (path === "/api/invoicing/rates" && method === "PUT") {
     const body = await req.json().catch(() => ({}));
     const list = Array.isArray(body.rates) ? body.rates : [];
-    const clean: { rota: string; grade: string | null; rate: number }[] = [];
+    const clean: { rota: string; band: string; grade: string; rate: number }[] = [];
     for (const r of list) {
       const rota = String(r?.rota || "").toUpperCase();
-      const grade = r?.grade ? String(r.grade).toUpperCase() : null;
-      if (!INVOICE_ROTAS.includes(rota)) return json({ error: "Each rate needs a rota (Frontline or Events)." }, 400);
-      if (grade && !ROTA_GRADES.includes(grade)) return json({ error: `Unknown grade ${grade}.` }, 400);
+      const band = String(r?.band || "").toUpperCase();
+      const grade = String(r?.grade || "").toUpperCase();
+      if (!INVOICE_ROTAS.includes(rota) || !(INVOICE_BANDS[rota] || []).includes(band)) return json({ error: "Each rate needs a rota and a day/night band." }, 400);
+      if (!ROTA_GRADES.includes(grade)) return json({ error: `Unknown grade ${grade}.` }, 400);
       if (r?.rate === "" || r?.rate == null) continue;
       const rate = Number(r.rate);
       if (!isFinite(rate) || rate < 0 || rate > 1000) return json({ error: "Hourly rates must be between £0 and £1,000." }, 400);
-      if (clean.some((c) => c.rota === rota && c.grade === grade)) return json({ error: "The same rota and grade appears twice." }, 400);
-      clean.push({ rota, grade, rate: money(rate) });
+      if (clean.some((c) => c.rota === rota && c.band === band && c.grade === grade)) return json({ error: "The same rate appears twice." }, 400);
+      clean.push({ rota, band, grade, rate: money(rate) });
     }
     const before = await loadInvoiceRates();
     await sql.begin(async (tx: any) => {
       await tx`DELETE FROM invoice_rates`;
-      for (const c of clean) await tx`INSERT INTO invoice_rates (rota, grade, hourly_rate, updated_by) VALUES (${c.rota}, ${c.grade}, ${c.rate}, ${auth.sub})`;
+      for (const c of clean) await tx`INSERT INTO invoice_rates (rota, band, grade, hourly_rate, updated_by) VALUES (${c.rota}, ${c.band}, ${c.grade}, ${c.rate}, ${auth.sub})`;
     });
-    const fmt = (l: any[]) => l.map((r) => `${r.rota}${r.grade ? "/" + r.grade : ""} £${money(r.rate).toFixed(2)}`).join(", ") || "none";
-    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "INVOICE_RATES_CHANGED", section: "invoicing", recordType: "invoice_rates", details: `From: ${fmt(before)} → To: ${fmt(clean)}` });
+    const key = (r: any) => `${r.rota}/${r.band}/${r.grade}`;
+    const b = new Map(before.map((r) => [key(r), r.rate])), a = new Map(clean.map((r) => [key(r), r.rate]));
+    const diffs = [...new Set([...b.keys(), ...a.keys()])].filter((k) => b.get(k) !== a.get(k))
+      .map((k) => `${k}: ${b.has(k) ? "£" + b.get(k)!.toFixed(2) : "none"} → ${a.has(k) ? "£" + a.get(k)!.toFixed(2) : "none"}`);
+    if (diffs.length) writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "INVOICE_RATES_CHANGED", section: "invoicing", recordType: "invoice_rates", details: diffs.join("; ").slice(0, 4000) });
     return json(await loadInvoiceRates());
   }
 
@@ -9835,7 +9877,7 @@ async function handleInvoiceRequest(req: Request, url: URL, path: string, method
     for (const w of chosen) {
       if (w.onInvoice) return json({ error: `${w.description} on ${w.workDate} is already on invoice ${w.onInvoice}.` }, 409);
       if (w.notWorkedYet) return json({ error: `${w.description} on ${w.workDate} hasn't finished yet.` }, 400);
-      if (w.rate == null) return json({ error: `There's no ${w.rota === "FRONTLINE" ? "Frontline" : "Events"} hourly rate set${work.crew.grade ? ` for ${work.crew.grade}` : ""}. Set it under Pay rates first.` }, 400);
+      if (w.rate == null) return json({ error: work.crew.grade ? `There's no ${w.bandLabel} rate for ${work.crew.grade}. Set it under Pay rates first.` : `${work.crew.name} has no grade on the crew list, so no rate can be chosen. Add their grade first.` }, 400);
     }
     if (!chosen.length && !extras.length) return json({ error: "Pick at least one shift or add a line." }, 400);
     let created: any;
