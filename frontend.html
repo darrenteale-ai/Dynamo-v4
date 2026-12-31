@@ -445,6 +445,8 @@ input:focus, select:focus, textarea:focus { outline: none; border-color: var(--b
 
 .modal-wide { width: 820px; }
 .modal-xwide { width: 960px; max-height: 92vh; }
+/* Incident window: nearly full screen (Darren, 31 Dec 2026). */
+.modal-incident { width: 1240px; max-height: 95vh; padding: 28px 32px; }
 
 .event-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 16px; }
 
@@ -2360,7 +2362,7 @@ function IncidentDetailModal({ incident, onClose, onSaved }) {
 
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
-      <div className="modal" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="modal modal-incident" onMouseDown={(e) => e.stopPropagation()}>
         {showMerge && (
           <MergeIncidentModal
             keep={full}
