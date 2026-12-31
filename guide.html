@@ -51,7 +51,7 @@ hr { display:none; }
 <body>
 <header><div class="wrap"><div class="logo">D</div><div>
 <h1>Dynamo User Guide</h1>
-<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 9.2, 31 December 2026</p>
+<p>Incident reporting, medication, Datix, regulatory compliance and fleet management · Medical Emergency Solutions · Version 9.3, 31 December 2026</p>
 </div><a class="back" href="/settings">← Back to Dynamo</a></div></header>
 <div class="layout">
 <nav aria-label="Contents"><div class="label">Contents</div><a href="#sec-1-introduction">1. Introduction</a><a href="#sec-2-reporting-an-incident-crew-qr-form">2. Reporting an incident (crew — QR form)</a><a href="#sec-3-reporting-an-incident-managers-inside-dynamo">3. Reporting an incident (managers — inside Dynamo)</a><a href="#sec-4-managing-incidents">4. Managing incidents</a><a href="#sec-5-harm-and-duty-of-candour">5. Harm and duty of candour</a><a href="#sec-6-riddor-and-cqc-reporting">6. RIDDOR and CQC reporting</a><a href="#sec-7-investigating-and-closing-an-incident">7. Investigating and closing an incident</a><a href="#sec-8-photos-actions-alerts-audit-trail-and-exports">8. Photos, actions, alerts, audit trail and exports</a><a href="#sec-9-dashboard-case-notes-and-fleet">9. Dashboard, case notes, medication, Datix and fleet</a><a href="#sec-10-admin-tasks">10. Admin tasks</a><a href="#sec-11-quick-reference">11. Quick reference</a></nav>
@@ -120,6 +120,7 @@ hr { display:none; }
 <li><strong>Fleet Management</strong> — vehicles, key dates, daily checks and defects.</li>
 <li><strong>Staff</strong> (its own section) — manager and admin accounts, and the crew list.</li>
 <li><strong>Case Notes</strong> (under Incident Reporting) — running notes on ongoing matters.</li>
+<li><strong>Staff Invoices</strong> (under Invoicing, admins only) — invoices from crew for the shifts and events they've worked, built from the rota.</li>
 <li><strong>Settings</strong> — your details, password, deadlines and admin tools.</li>
 </ul>
 <p>A <strong>Privacy notice</strong> link appears at the bottom of every page, next to the copyright notice (© Medical Emergency Solutions Limited. All rights reserved.). The copyright notice is also at the end of the privacy notice and at the bottom of the sidebar.</p>
@@ -708,6 +709,20 @@ hr { display:none; }
 <p><strong>Personal data:</strong> crew names on defect reports and out of service records are kept as vehicle history, then removed after the <strong>vehicle checks</strong> retention period on the data protection page (once a defect is resolved). They're included in subject access exports and the anonymise tool.</p>
 <hr />
 <h2 id="sec-10-admin-tasks">10. Admin tasks</h2>
+<h3 id="sec-invoicing">Staff invoices (Invoicing)</h3>
+<p><strong>Admins only.</strong> Use <strong>Staff Invoices</strong> (Invoicing section) to prepare and track invoices from crew for the Frontline shifts and Events they've worked. Dynamo builds each invoice from the rota, so there's nothing to type in for normal shifts. Bank details are never kept in Dynamo; pay as you do now.</p>
+<ol>
+<li><strong>Set the pay rates first</strong> (<strong>Pay rates</strong> button): an hourly rate for Frontline and one for Events. Only fill in a grade if it's paid differently; otherwise the "All grades" rate is used. Changing a rate doesn't change invoices already made.</li>
+<li>Click <strong>+ New invoice</strong>, choose the crew member and any date range, and click <strong>Find shifts and events</strong>. Dynamo lists every confirmed or completed Frontline shift and Event place they had in that period, with hours (from the rota times) × rate.</li>
+<li>Untick anything that shouldn't be paid. Greyed-out lines can't be picked: <em>Already on STF-…</em> (each shift can only be on one invoice), <em>Not finished yet</em>, or <em>No pay rate set</em>.</li>
+<li>Add <strong>extra lines</strong> if needed, such as mileage, or a deduction (use a minus amount). Then click <strong>Create draft invoice</strong>. Invoices are numbered STF-0001, STF-0002 and so on.</li>
+<li>While it's a <strong>Draft</strong> you can change the hours or rate on a line (for example if a shift overran), change or add extra lines, remove lines and add notes. Click <strong>Save changes</strong>.</li>
+<li>Click <strong>Approve</strong> when it's right. An approved invoice is locked; use <strong>Back to draft</strong> if it needs changing.</li>
+<li>When it's paid, click <strong>Mark as paid</strong> and enter the date and, if you like, a payment reference.</li>
+<li><strong>Download PDF</strong> gives a copy of the invoice for your records or to send to the crew member.</li>
+<li><strong>Cancel invoice</strong> (drafts and approved, with a reason) frees its shifts so they can go on a new invoice. Paid invoices can't be cancelled.</li>
+</ol>
+<p>Every change is listed in the invoice's <strong>History</strong>. Invoices are financial records, kept for 6 years for HMRC, so they aren't anonymised when a crew member leaves.</p>
 <h3 id="sec-staff-accounts">Staff accounts</h3>
 <p><strong>HR access:</strong> up to 4 named people can see DBS details (certificate numbers and copies) and applicants' CVs. Only an admin who already has HR access can give it or take it away (Staff → click the person → <strong>HR access</strong>). Everyone else with the Compliance or Recruitment section sees whether a DBS check is in date, but not the details. Removing or deactivating someone removes their HR access. Every change is recorded in the data protection log.</p>
 <p>On the <strong>Staff</strong> page, admins can add managers and admins; admins and managers can add crew, change a person's name and phone, and deactivate or remove leavers. The page has three tabs: <strong>Staff</strong>, <strong>Removed staff</strong> and <strong>Removed crew</strong>.</p>

@@ -854,6 +854,15 @@ const api = {
   createCrew: (data) => request('/crew', { method: 'POST', body: data }),
   importCrew: (formData, preview) => uploadRequest('/crew/import' + (preview ? '?preview=1' : ''), formData),
   listRisks: () => request('/risks'),
+  getInvoiceRates: () => request('/invoicing/rates'),
+  saveInvoiceRates: (rates) => request('/invoicing/rates', { method: 'PUT', body: { rates } }),
+  listStaffInvoices: () => request('/invoicing/invoices'),
+  previewStaffInvoice: (crewId, from, to) => request('/invoicing/preview', { params: { crewId, from, to } }),
+  createStaffInvoice: (data) => request('/invoicing/invoices', { method: 'POST', body: data }),
+  getStaffInvoice: (id) => request(`/invoicing/invoices/${id}`),
+  updateStaffInvoice: (id, data) => request(`/invoicing/invoices/${id}`, { method: 'PUT', body: data }),
+  staffInvoiceAction: (id, action, data) => request(`/invoicing/invoices/${id}/${action}`, { method: 'POST', body: data || {} }),
+  downloadStaffInvoicePdf: (id) => downloadBlob(`/invoicing/invoices/${id}/pdf`),
   nextRiskRef: () => request('/risks/next-ref'),
   createRisk: (data) => request('/risks', { method: 'POST', body: data }),
   updateRisk: (id, data) => request(`/risks/${id}`, { method: 'PUT', body: data }),
@@ -1024,6 +1033,7 @@ const HELP_TOPICS = [
   ['/staff', 'sec-staff-accounts', 'Staff accounts'],
   ['/case-notes', 'sec-case-notes', 'Case notes'],
   ['/risks', 'sec-risk-register', 'Risk register'],
+  ['/invoicing', 'sec-invoicing', 'Staff invoices'],
   ['/settings', 'sec-settings', 'Settings'],
   ['/system', 'sec-system-health', 'System health'],
   ['/backups', 'sec-backups', 'Backups'],
@@ -1249,6 +1259,10 @@ function buildNav(user) {
       { to: '/policies', label: 'Policy Centre', icon: '📚' },
     ] });
   }
+  // Invoicing (31 Dec 2026): admins only, never a manager section.
+  if (user?.role === 'ADMIN') {
+    nav.push({ section: 'INVOICING', items: [{ to: '/invoicing', label: 'Staff Invoices', icon: '💷' }] });
+  }
   if (user?.role === 'ADMIN') {
     nav.push({ section: 'ADMIN', items: [
       { to: '/system', label: 'System Health', icon: '🚦' },
@@ -1298,6 +1312,7 @@ function Layout({ children }) {
     : location.pathname.startsWith('/staff') ? 'Staff'
     : location.pathname.startsWith('/case-notes') ? 'Case Notes'
     : location.pathname.startsWith('/risks') ? 'Risk Register'
+    : location.pathname.startsWith('/invoicing') ? 'Staff Invoices'
     : location.pathname.startsWith('/settings') ? 'Settings'
     : location.pathname.startsWith('/audit') ? 'Audit Log'
     : location.pathname.startsWith('/policies') ? 'Policy Centre'
@@ -13359,6 +13374,339 @@ function riskBadge(score, rating) {
 function riskScoreOf(l, c) { const a = Number(l), b = Number(c); return a >= 1 && b >= 1 ? a * b : null; }
 function riskRatingOf(n) { return n == null ? null : n >= 15 ? 'High' : n >= 8 ? 'Medium' : 'Low'; }
 
+// ---------------------------------------------------------------------------
+// INVOICING (31 Dec 2026): staff invoices built from the rota. Admins only.
+// ---------------------------------------------------------------------------
+const INVOICE_STATUS_LABEL = { DRAFT: 'Draft', APPROVED: 'Approved', PAID: 'Paid', CANCELLED: 'Cancelled' };
+const INVOICE_STATUS_BADGE = { DRAFT: 'badge-grey', APPROVED: 'badge-amber', PAID: 'badge-green', CANCELLED: 'badge-red' };
+const gbp = (n) => '£' + (Number(n) || 0).toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const ukDay = (d) => d ? d.split('-').reverse().join('/') : '';
+function invoiceBadge(s) { return <span className={'badge ' + (INVOICE_STATUS_BADGE[s] || 'badge-grey')}>{INVOICE_STATUS_LABEL[s] || s}</span>; }
+
+function StaffInvoices() {
+  const [rows, setRows] = useState(null);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const [status, setStatus] = useState('');
+  const [q, setQ] = useState('');
+  const [openId, setOpenId] = useState(null);
+  const [creating, setCreating] = useState(false);
+  const [rates, setRates] = useState(false);
+  function load() { return api.listStaffInvoices().then(setRows).catch((e) => setError(e.message)); }
+  useEffect(() => { load(); }, []);
+  if (!rows) return <div className="page-loading">{error || 'Loading…'}</div>;
+  const sum = (list) => list.reduce((a, r) => a + (Number(r.total) || 0), 0);
+  const drafts = rows.filter((r) => r.status === 'DRAFT');
+  const toPay = rows.filter((r) => r.status === 'APPROVED');
+  const month = new Date().toISOString().slice(0, 7);
+  const paidMonth = rows.filter((r) => r.status === 'PAID' && (r.paidOn || '').startsWith(month));
+  const needle = q.trim().toLowerCase();
+  const shown = rows.filter((r) => (!status || r.status === status)
+    && (!needle || [r.number, r.crewName].some((x) => x && x.toLowerCase().includes(needle))));
+  return (
+    <div>
+      <div className="page-header">
+        <div><h1>Staff Invoices</h1><div className="page-sub">Invoices from crew for the Frontline shifts and Events they've worked, built from the rota</div></div>
+        <div className="page-header-actions">
+          <button className="btn btn-ghost" onClick={() => setRates(true)}>Pay rates</button>
+          <button className="btn btn-primary" onClick={() => setCreating(true)}>+ New invoice</button>
+        </div>
+      </div>
+      {error && <div className="error-banner" style={{ marginBottom: 12 }}>{error}</div>}
+      {msg && <div className="success-banner" style={{ marginBottom: 12 }} onClick={() => setMsg('')}>{msg}</div>}
+      <div className="kpi-grid">
+        <div className="kpi-card" style={{ cursor: 'pointer' }} onClick={() => setStatus(status === 'DRAFT' ? '' : 'DRAFT')}><div className="kpi-value">{drafts.length}</div><div className="kpi-label">Drafts</div><div className="kpi-sub">{gbp(sum(drafts))} · to check and approve</div></div>
+        <div className={'kpi-card ' + (toPay.length ? 'kpi-card-amber' : 'kpi-card-green')} style={{ cursor: 'pointer' }} onClick={() => setStatus(status === 'APPROVED' ? '' : 'APPROVED')}><div className="kpi-value">{toPay.length}</div><div className="kpi-label">Approved, to pay</div><div className="kpi-sub">{gbp(sum(toPay))}</div></div>
+        <div className="kpi-card kpi-card-green" style={{ cursor: 'pointer' }} onClick={() => setStatus(status === 'PAID' ? '' : 'PAID')}><div className="kpi-value">{paidMonth.length}</div><div className="kpi-label">Paid this month</div><div className="kpi-sub">{gbp(sum(paidMonth))}</div></div>
+      </div>
+      <div className="card table-card">
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', padding: '14px 14px 0', alignItems: 'center' }}>
+          <select value={status} onChange={(e) => setStatus(e.target.value)} style={{ maxWidth: 180 }}>
+            <option value="">All statuses</option>
+            {Object.keys(INVOICE_STATUS_LABEL).map((s) => <option key={s} value={s}>{INVOICE_STATUS_LABEL[s]}</option>)}
+          </select>
+          <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search number or name…" style={{ maxWidth: 260 }} />
+        </div>
+        {shown.length === 0 ? <div className="empty">{rows.length ? 'No invoices match.' : 'No invoices yet. Set the Pay rates first, then use + New invoice.'}</div> : (
+          <table className="table">
+            <thead><tr><th>Number</th><th>Crew member</th><th>Period</th><th>Status</th><th style={{ textAlign: 'right' }}>Total</th><th>Created</th></tr></thead>
+            <tbody>
+              <Paged items={shown} table>{(page) => page.map((r) => (
+                <tr key={r.id} className="row-clickable" onClick={() => setOpenId(r.id)}>
+                  <td><span className="ref-link">{r.number}</span></td>
+                  <td>{r.crewName}{r.crewGrade && <span className="muted"> · {r.crewGrade}</span>}</td>
+                  <td>{ukDay(r.periodFrom)} – {ukDay(r.periodTo)}</td>
+                  <td>{invoiceBadge(r.status)}{r.status === 'PAID' && r.paidOn && <div className="muted" style={{ fontSize: 12 }}>{ukDay(r.paidOn)}</div>}</td>
+                  <td style={{ textAlign: 'right', fontWeight: 600 }}>{gbp(r.total)}</td>
+                  <td>{new Date(r.createdAt).toLocaleDateString('en-GB')}{r.createdByName && <div className="muted" style={{ fontSize: 12 }}>{r.createdByName}</div>}</td>
+                </tr>
+              ))}</Paged>
+            </tbody>
+          </table>
+        )}
+      </div>
+      {rates && <InvoiceRatesModal onClose={() => setRates(false)} onSaved={() => { setRates(false); setMsg('Pay rates saved.'); }} />}
+      {creating && <NewInvoiceModal onClose={() => setCreating(false)} onCreated={(inv) => { setCreating(false); load(); setOpenId(inv.id); setMsg(`${inv.number} created as a draft.`); }} />}
+      {openId && <InvoiceModal id={openId} onClose={() => { setOpenId(null); load(); }} />}
+    </div>
+  );
+}
+
+function InvoiceRatesModal({ onClose, onSaved }) {
+  const [vals, setVals] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const key = (rota, grade) => rota + '|' + (grade || '');
+  useEffect(() => {
+    api.getInvoiceRates().then((list) => {
+      const v = {}; list.forEach((r) => { v[key(r.rota, r.grade)] = String(r.rate); }); setVals(v);
+    }).catch((e) => setError(e.message));
+  }, []);
+  async function save(e) {
+    e.preventDefault(); setBusy(true); setError('');
+    try {
+      const rates = Object.entries(vals).filter(([, v]) => String(v).trim() !== '').map(([k, v]) => { const [rota, grade] = k.split('|'); return { rota, grade: grade || null, rate: v }; });
+      await api.saveInvoiceRates(rates); onSaved();
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  const cell = (rota, grade) => (
+    <input type="number" min="0" step="0.01" value={vals?.[key(rota, grade)] ?? ''} placeholder={grade ? 'Same as all grades' : '£ per hour'}
+      onChange={(e) => setVals({ ...vals, [key(rota, grade)]: e.target.value })} style={{ maxWidth: 160 }} />
+  );
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <form className="modal modal-wide" onMouseDown={(e) => e.stopPropagation()} onSubmit={save}>
+        <div className="modal-header"><h2>Pay rates (per hour)</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div className="muted">Set an hourly rate for each rota. Only fill in a grade if it's paid differently; otherwise the "All grades" rate is used. Changing a rate doesn't change invoices already made.</div>
+        {!vals ? <div className="page-loading">Loading…</div> : (
+          <table className="table">
+            <thead><tr><th>Grade</th><th>Frontline</th><th>Events</th></tr></thead>
+            <tbody>
+              <tr><td style={{ fontWeight: 600 }}>All grades</td><td>{cell('FRONTLINE', null)}</td><td>{cell('EVENTS', null)}</td></tr>
+              {ROTA_GRADES.map((g) => <tr key={g}><td>{g}</td><td>{cell('FRONTLINE', g)}</td><td>{cell('EVENTS', g)}</td></tr>)}
+            </tbody>
+          </table>
+        )}
+        <div className="modal-footer"><div className="modal-footer-right">
+          <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !vals}>{busy ? 'Saving…' : 'Save rates'}</button>
+        </div></div>
+      </form>
+    </div>
+  );
+}
+
+function ExtraLinesEditor({ extras, setExtras }) {
+  return (
+    <div>
+      {extras.map((x, i) => (
+        <div key={i} style={{ display: 'flex', gap: 8, marginBottom: 6 }}>
+          <input value={x.description} onChange={(e) => setExtras(extras.map((y, j) => j === i ? { ...y, description: e.target.value } : y))} placeholder="e.g. Mileage 42 miles, or Uniform deduction" style={{ flex: 1 }} />
+          <input type="number" step="0.01" value={x.amount} onChange={(e) => setExtras(extras.map((y, j) => j === i ? { ...y, amount: e.target.value } : y))} placeholder="£ (minus to deduct)" style={{ maxWidth: 170 }} />
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => setExtras(extras.filter((_, j) => j !== i))}>Remove</button>
+        </div>
+      ))}
+      <button type="button" className="btn btn-ghost btn-sm" onClick={() => setExtras([...extras, { description: '', amount: '' }])}>+ Add extra line</button>
+    </div>
+  );
+}
+
+function NewInvoiceModal({ onClose, onCreated }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const first = new Date(); first.setDate(1);
+  const [crew, setCrew] = useState([]);
+  const [crewId, setCrewId] = useState('');
+  const [from, setFrom] = useState(first.toISOString().slice(0, 10));
+  const [to, setTo] = useState(today);
+  const [work, setWork] = useState(null);
+  const [picked, setPicked] = useState({});
+  const [extras, setExtras] = useState([]);
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => { api.listCrew(false).then((r) => setCrew(r.filter((c) => c.active !== false))).catch(() => {}); }, []);
+  const usable = (w) => !w.onInvoice && !w.notWorkedYet && w.rate != null;
+  async function find() {
+    setError(''); setWork(null);
+    if (!crewId) { setError('Choose a crew member.'); return; }
+    setBusy(true);
+    try {
+      const w = await api.previewStaffInvoice(crewId, from, to);
+      setWork(w);
+      const p = {}; w.items.forEach((it) => { if (usable(it)) p[it.sourceKey] = true; }); setPicked(p);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  const chosen = work ? work.items.filter((w) => picked[w.sourceKey]) : [];
+  const total = chosen.reduce((a, w) => a + (w.amount || 0), 0) + extras.reduce((a, x) => a + (Number(x.amount) || 0), 0);
+  async function create() {
+    setBusy(true); setError('');
+    try {
+      const inv = await api.createStaffInvoice({ crewId: Number(crewId), from, to, sourceKeys: chosen.map((w) => w.sourceKey), extras: extras.filter((x) => x.description || x.amount), notes });
+      onCreated(inv);
+    } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  const why = (w) => w.onInvoice ? `Already on ${w.onInvoice}` : w.notWorkedYet ? 'Not finished yet' : w.rate == null ? 'No pay rate set' : '';
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal modal-incident" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="modal-header"><h2>New staff invoice</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+          <div className="form-field" style={{ minWidth: 260 }}><label>Crew member</label>
+            <select value={crewId} onChange={(e) => { setCrewId(e.target.value); setWork(null); }}>
+              <option value="">Choose…</option>
+              {crew.map((c) => <option key={c.id} value={c.id}>{c.name}{c.grade ? ` (${c.grade})` : ''}</option>)}
+            </select>
+          </div>
+          <div className="form-field"><label>From</label><input type="date" value={from} onChange={(e) => { setFrom(e.target.value); setWork(null); }} /></div>
+          <div className="form-field"><label>To</label><input type="date" value={to} onChange={(e) => { setTo(e.target.value); setWork(null); }} /></div>
+          <button type="button" className="btn btn-primary" onClick={find} disabled={busy}>{busy && !work ? 'Looking…' : 'Find shifts and events'}</button>
+        </div>
+        {work && (
+          <div>
+            <div className="settings-section-title">Work on the rota for {work.crew.name}{work.crew.grade ? ` (${work.crew.grade})` : ''}</div>
+            {work.items.length === 0 ? <div className="muted">No Frontline shifts or Events for this person in that period. You can still add extra lines below.</div> : (
+              <table className="table">
+                <thead><tr><th style={{ width: 30 }}></th><th>Date</th><th>Details</th><th style={{ textAlign: 'right' }}>Hours</th><th style={{ textAlign: 'right' }}>Rate</th><th style={{ textAlign: 'right' }}>Amount</th><th></th></tr></thead>
+                <tbody>
+                  {work.items.map((w) => (
+                    <tr key={w.sourceKey} style={usable(w) ? undefined : { opacity: 0.55 }}>
+                      <td><input type="checkbox" disabled={!usable(w)} checked={!!picked[w.sourceKey]} onChange={(e) => setPicked({ ...picked, [w.sourceKey]: e.target.checked })} /></td>
+                      <td>{ukDay(w.workDate)}</td>
+                      <td>{w.description}</td>
+                      <td style={{ textAlign: 'right' }}>{w.hours.toFixed(2)}</td>
+                      <td style={{ textAlign: 'right' }}>{w.rate == null ? '—' : gbp(w.rate)}</td>
+                      <td style={{ textAlign: 'right' }}>{w.amount == null ? '—' : gbp(w.amount)}</td>
+                      <td className="muted" style={{ fontSize: 12 }}>{why(w)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            )}
+            <div className="settings-section-title settings-section-spaced">Extra lines (optional)</div>
+            <ExtraLinesEditor extras={extras} setExtras={setExtras} />
+            <div className="form-field" style={{ marginTop: 12 }}><label>Notes (optional)</label><textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
+          </div>
+        )}
+        <div className="modal-footer">
+          <div style={{ fontWeight: 700, fontSize: 16 }}>{work ? `Total ${gbp(total)} · ${chosen.length} shift${chosen.length === 1 ? '' : 's'}` : ''}</div>
+          <div className="modal-footer-right">
+            <button type="button" className="btn btn-ghost" onClick={onClose}>Cancel</button>
+            <button type="button" className="btn btn-primary" onClick={create} disabled={busy || !work || (!chosen.length && !extras.some((x) => x.description || x.amount))}>Create draft invoice</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function InvoiceModal({ id, onClose }) {
+  const [inv, setInv] = useState(null);
+  const [edits, setEdits] = useState({});
+  const [extras, setExtras] = useState([]);
+  const [notes, setNotes] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [msg, setMsg] = useState('');
+  const [paying, setPaying] = useState(null);
+  const [cancelling, setCancelling] = useState(null);
+  function show(x) { setInv(x); setEdits({}); setExtras([]); setNotes(x.notes || ''); }
+  useEffect(() => { api.getStaffInvoice(id).then(show).catch((e) => setError(e.message)); }, [id]);
+  if (!inv) return <div className="modal-backdrop"><div className="modal"><div className="page-loading">{error || 'Loading…'}</div></div></div>;
+  const draft = inv.status === 'DRAFT';
+  const ed = (l, k) => edits[l.id]?.[k] !== undefined ? edits[l.id][k] : l[k];
+  const setEd = (l, k, v) => setEdits({ ...edits, [l.id]: { ...(edits[l.id] || {}), [k]: v } });
+  const lineAmount = (l) => edits[l.id]?.remove ? 0 : l.kind === 'WORK' ? (Number(ed(l, 'hours')) || 0) * (Number(ed(l, 'rate')) || 0) : (Number(ed(l, 'amount')) || 0);
+  const liveTotal = inv.lines.reduce((a, l) => a + lineAmount(l), 0) + extras.reduce((a, x) => a + (Number(x.amount) || 0), 0);
+  const dirty = Object.keys(edits).length > 0 || extras.some((x) => x.description || x.amount) || (notes || '') !== (inv.notes || '');
+  async function act(fn, done) {
+    setBusy(true); setError(''); setMsg('');
+    try { const x = await fn(); show(x); if (done) setMsg(done); } catch (err) { setError(err.message); } finally { setBusy(false); }
+  }
+  const saveChanges = () => act(() => api.updateStaffInvoice(id, {
+    notes,
+    lines: Object.entries(edits).map(([lid, v]) => ({ id: Number(lid), ...v })),
+    addExtras: extras.filter((x) => x.description || x.amount),
+  }), 'Changes saved.');
+  return (
+    <div className="modal-backdrop" onMouseDown={onClose}>
+      <div className="modal modal-incident" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="modal-header"><h2>Invoice {inv.number} {invoiceBadge(inv.status)}</h2><button type="button" className="modal-close" onClick={onClose}>✕</button></div>
+        {error && <div className="error-banner">{error}</div>}
+        {msg && <div className="success-banner">{msg}</div>}
+        {inv.status === 'CANCELLED' && <div className="warning-banner">Cancelled{inv.cancelReason ? `: ${inv.cancelReason}` : ''}. Its shifts can go on a new invoice.</div>}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={() => api.downloadStaffInvoicePdf(id).catch((e) => setError(e.message))}>Download PDF</button>
+          {draft && <button type="button" className="btn btn-primary btn-sm" disabled={busy || dirty} title={dirty ? 'Save your changes first' : ''} onClick={() => act(() => api.staffInvoiceAction(id, 'approve'), 'Approved.')}>Approve</button>}
+          {inv.status === 'APPROVED' && <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => setPaying({ paidOn: new Date().toISOString().slice(0, 10), reference: '' })}>Mark as paid</button>}
+          {inv.status === 'APPROVED' && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => act(() => api.staffInvoiceAction(id, 'unapprove'), 'Moved back to draft.')}>Back to draft</button>}
+          {(draft || inv.status === 'APPROVED') && <button type="button" className="btn btn-ghost btn-sm" disabled={busy} onClick={() => setCancelling('')}>Cancel invoice</button>}
+        </div>
+        {paying && (
+          <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+            <div className="form-field"><label>Paid on</label><input type="date" value={paying.paidOn} onChange={(e) => setPaying({ ...paying, paidOn: e.target.value })} /></div>
+            <div className="form-field" style={{ flex: 1 }}><label>Payment reference (optional)</label><input value={paying.reference} onChange={(e) => setPaying({ ...paying, reference: e.target.value })} placeholder="e.g. BACS run 05/01" /></div>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => act(() => api.staffInvoiceAction(id, 'paid', paying), 'Marked as paid.').then(() => setPaying(null))}>Confirm paid</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setPaying(null)}>Cancel</button>
+          </div>
+        )}
+        {cancelling !== null && (
+          <div className="card" style={{ display: 'flex', gap: 12, alignItems: 'flex-end', flexWrap: 'wrap' }}>
+            <div className="form-field" style={{ flex: 1 }}><label>Reason for cancelling</label><input value={cancelling} onChange={(e) => setCancelling(e.target.value)} placeholder="e.g. Wrong period, remade as STF-0012" /></div>
+            <button type="button" className="btn btn-primary btn-sm" disabled={busy || cancelling.trim().length < 5} onClick={() => act(() => api.staffInvoiceAction(id, 'cancel', { reason: cancelling }), 'Invoice cancelled.').then(() => setCancelling(null))}>Cancel invoice</button>
+            <button type="button" className="btn btn-ghost btn-sm" onClick={() => setCancelling(null)}>Keep it</button>
+          </div>
+        )}
+        <div className="detail-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 12 }}>
+          <div><div className="muted">Crew member</div><div style={{ fontWeight: 600 }}>{inv.crewName}{inv.crewGrade ? ` (${inv.crewGrade})` : ''}</div></div>
+          <div><div className="muted">Period</div><div>{ukDay(inv.periodFrom)} – {ukDay(inv.periodTo)}</div></div>
+          <div><div className="muted">Created</div><div>{new Date(inv.createdAt).toLocaleDateString('en-GB')}{inv.createdByName ? ` by ${inv.createdByName}` : ''}</div></div>
+          <div><div className="muted">{inv.status === 'PAID' ? 'Paid' : inv.status === 'APPROVED' ? 'Approved' : 'Total'}</div><div>{inv.status === 'PAID' ? `${ukDay(inv.paidOn)}${inv.paidReference ? ` · ${inv.paidReference}` : ''}` : inv.status === 'APPROVED' ? `${new Date(inv.approvedAt).toLocaleDateString('en-GB')}${inv.approvedByName ? ` by ${inv.approvedByName}` : ''}` : gbp(inv.total)}</div></div>
+        </div>
+        <table className="table">
+          <thead><tr><th>Date</th><th>Details</th><th style={{ textAlign: 'right' }}>Hours</th><th style={{ textAlign: 'right' }}>Rate</th><th style={{ textAlign: 'right' }}>Amount</th>{draft && <th></th>}</tr></thead>
+          <tbody>
+            {inv.lines.map((l) => {
+              const removed = edits[l.id]?.remove;
+              return (
+                <tr key={l.id} style={removed ? { opacity: 0.4, textDecoration: 'line-through' } : undefined}>
+                  <td>{ukDay(l.workDate)}</td>
+                  <td>{draft && l.kind === 'EXTRA' ? <input value={ed(l, 'description')} onChange={(e) => setEd(l, 'description', e.target.value)} /> : l.description}</td>
+                  <td style={{ textAlign: 'right' }}>{l.kind !== 'WORK' ? '' : draft ? <input type="number" step="0.25" value={ed(l, 'hours')} onChange={(e) => setEd(l, 'hours', e.target.value)} style={{ maxWidth: 90, textAlign: 'right' }} /> : Number(l.hours).toFixed(2)}</td>
+                  <td style={{ textAlign: 'right' }}>{l.kind !== 'WORK' ? '' : draft ? <input type="number" step="0.01" value={ed(l, 'rate')} onChange={(e) => setEd(l, 'rate', e.target.value)} style={{ maxWidth: 100, textAlign: 'right' }} /> : gbp(l.rate)}</td>
+                  <td style={{ textAlign: 'right' }}>{draft && l.kind === 'EXTRA' ? <input type="number" step="0.01" value={ed(l, 'amount')} onChange={(e) => setEd(l, 'amount', e.target.value)} style={{ maxWidth: 110, textAlign: 'right' }} /> : gbp(draft ? lineAmount(l) : l.amount)}</td>
+                  {draft && <td><button type="button" className="btn btn-ghost btn-sm" onClick={() => setEd(l, 'remove', !removed)}>{removed ? 'Undo' : 'Remove'}</button></td>}
+                </tr>
+              );
+            })}
+            <tr><td colSpan={4} style={{ textAlign: 'right', fontWeight: 700 }}>Total</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{gbp(draft ? liveTotal : inv.total)}</td>{draft && <td></td>}</tr>
+          </tbody>
+        </table>
+        {draft ? (
+          <div>
+            <ExtraLinesEditor extras={extras} setExtras={setExtras} />
+            <div className="form-field" style={{ marginTop: 12 }}><label>Notes</label><textarea rows={2} value={notes} onChange={(e) => setNotes(e.target.value)} /></div>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
+              <button type="button" className="btn btn-primary" disabled={busy || !dirty} onClick={saveChanges}>{busy ? 'Saving…' : 'Save changes'}</button>
+              {dirty && <span className="muted">Unsaved changes</span>}
+            </div>
+          </div>
+        ) : inv.notes && <div><div className="muted">Notes</div><div style={{ whiteSpace: 'pre-wrap' }}>{inv.notes}</div></div>}
+        <div>
+          <div className="settings-section-title settings-section-spaced">History</div>
+          <div className="kpi-list">
+            {inv.history.map((h, i) => (
+              <div key={i} className="kpi-list-row"><span>{h.details || h.action}</span><span className="muted">{h.actorName || ''}</span><span className="muted">{new Date(h.at).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' })}</span></div>
+            ))}
+          </div>
+        </div>
+        <div className="modal-footer"><div className="modal-footer-right"><button type="button" className="btn btn-ghost" onClick={onClose}>Close</button></div></div>
+      </div>
+    </div>
+  );
+}
+
 function RiskRegister() {
   const [rows, setRows] = useState(null);
   const [error, setError] = useState('');
@@ -15456,6 +15804,7 @@ function AppRoutes() {
                 <Route path="/audit" element={<AdminOnlyRoute><AuditLog /></AdminOnlyRoute>} />
                 <Route path="/system" element={<AdminOnlyRoute><SystemHealth /></AdminOnlyRoute>} />
                 <Route path="/backups" element={<AdminOnlyRoute><Backups /></AdminOnlyRoute>} />
+                <Route path="/invoicing" element={<AdminOnlyRoute><StaffInvoices /></AdminOnlyRoute>} />
                 <Route path="*" element={<Navigate to="/dashboard" replace />} />
               </Routes>
             </Layout>

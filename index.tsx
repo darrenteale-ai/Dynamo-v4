@@ -131,6 +131,7 @@ async function snapshotDatabase() {
     "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
     "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
     "vacancies", "candidates", "candidate_checks", "candidate_events",
+    "invoice_rates", "staff_invoices", "staff_invoice_lines", "staff_invoice_events",
   ];
   const out: Record<string, any[]> = {};
   for (const t of tables) out[t] = (await sql.unsafe(`SELECT * FROM ${t}`)) as any[];
@@ -287,6 +288,7 @@ const RESTORE_REPLACE = [
   "assets", "asset_issues", "policies", "policy_versions", "policy_events", "incident_policies", "incident_merges",
   "compliance_types", "compliance_records", "compliance_exemptions", "compliance_events",
   "vacancies", "candidates", "candidate_checks", "candidate_events",
+  "invoice_rates", "staff_invoices", "staff_invoice_lines", "staff_invoice_events",
 ];
 async function restoreFromBackup(key: string, auth: any) {
   if (!/^backups\/[\w.-]+\.json$/.test(key)) throw new Error("Not a backup file.");
@@ -1425,6 +1427,7 @@ async function ensureSchema() {
   // ---- Equipment defects (8 Dec 2026) ----
   await ensureEquipmentSchema();
   await ensureRiskSchema();
+  await ensureInvoiceSchema();
 
   // ---- Medication: drug bags, sign-out / sign-in, history ----
   await sql`
@@ -2133,6 +2136,8 @@ function sectionsForRequest(path: string, method: string, url: URL): string[] | 
   if (path.startsWith("/api/fleet")) return ["fleet"];
   if (path.startsWith("/api/medication") || path.startsWith("/api/med-store") || path.startsWith("/api/cd")) return ["medication"];
   if (path.startsWith("/api/datix")) return ["datix"];
+  // Invoicing is admins only (admins have every section; managers are never given this one).
+  if (path.startsWith("/api/invoicing")) return ["invoicing"];
   return null;
 }
 
@@ -4141,6 +4146,7 @@ async function renderPrivacyPage() {
 <li><strong>People mentioned in a report</strong> (for example patients, members of the public or colleagues): names and details that the reporter or investigating manager records. Reports about clinical care, safeguarding, medication or injuries may include <strong>information about a person's health</strong>, which is special category data.</li>
 <li><strong>If you complete a vehicle daily check:</strong> your name, the vehicle, its mileage, the check results and any defects you describe.</li>
 <li><strong>Risk register (managers):</strong> the name or role of each risk's owner, any notes, and which manager added or changed each risk and when. Risks are kept as governance records and archived, not deleted.</li>
+<li><strong>Staff invoices (crew, admins only):</strong> invoices Dynamo prepares from the rota for shifts and events you have worked: your name and grade, the dates, times, hours, pay rates and amounts, any extra lines (for example mileage), and when each invoice was approved and paid. We do not store bank details in Dynamo.</li>
 <li><strong>If you report an equipment defect:</strong> your name, the equipment, its serial or asset number if you give it, where it is (vehicle, call sign or station), the fault you describe and any photos you attach. Please photograph the equipment only, not people or patients.</li>
 <li><strong>If you report a vehicle defect on shift:</strong> your name, the vehicle, call sign, mileage, where the vehicle is, the defect you describe and any photos you attach. Please photograph the fault only, not people or patients.</li>
 <li><strong>If you log a vehicle out of service:</strong> the names of the crew, the vehicle and call sign, where it is, the reason, and the times it went out of service and came back.</li>
@@ -4185,6 +4191,7 @@ async function renderPrivacyPage() {
 <li>Equipment issue records: for as long as the item is held by the company, so that we can account for it; you can ask for your name to be removed once the item is returned.</li>
 <li>Job applications: if you aren't offered a job, or withdraw, your application, CV and any checks are deleted ${monthsLabel(r.applicantMonths, "after a reasonable period (usually 6 months)")} after the decision. If you're hired, they're kept with your staff records.</li>
 <li>Staff and crew compliance records (DBS, registration, licence, right to work, ID and training): kept while you work for us, and deleted when your staff account or crew-list entry is anonymised under the leavers period.</li>
+<li>Staff invoices: kept for 6 years after the end of the tax year they relate to, because we must keep financial records for HMRC. They are not anonymised when a crew member leaves.</li>
 <li>Policy Centre records (policies, their versions and who approved them): kept as part of our governance records while the policy is in use and afterwards as an archived record. Names come from staff accounts and are anonymised when the account is.</li>
 </ul>
 
@@ -4651,6 +4658,14 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     FROM risk_register r
     WHERE r.created_by = ${userId} OR r.updated_by = ${userId} OR r.owner ILIKE ${like} OR r.notes ILIKE ${like}
     ORDER BY r.id`;
+  // Staff invoices (crew): by the name or email on the crew list.
+  const staffInvoices = await sql`
+    SELECT i.number, i.crew_name, i.crew_grade, i.period_from, i.period_to, i.status, i.total, i.created_at, i.approved_at, i.paid_on, i.paid_reference, i.notes,
+      (SELECT json_agg(json_build_object('date', l.work_date, 'description', l.description, 'hours', l.hours, 'rate', l.rate, 'amount', l.amount) ORDER BY l.sort, l.id)
+         FROM staff_invoice_lines l WHERE l.invoice_id = i.id) AS lines
+    FROM staff_invoices i LEFT JOIN crew_members c ON c.id = i.crew_id
+    WHERE i.crew_name ILIKE ${like} OR (${subject.email}::text IS NOT NULL AND lower(c.email) = lower(${subject.email ?? ""}))
+    ORDER BY i.id`;
   const riskHistory = await sql`
     SELECT e.risk_id, r.ref, e.action, e.details, e.actor_name, e.at FROM risk_register_events e JOIN risk_register r ON r.id = e.risk_id
     WHERE e.actor_id = ${userId} OR e.details ILIKE ${like}
@@ -4843,6 +4858,7 @@ async function buildSubjectExport(subject: { user: any; email: string | null; na
     equipmentDefectsReported,
     riskRecords,
     riskHistory,
+    staffInvoices,
     vehicleOutOfService,
     crewRecords,
     rotaShifts,
@@ -4926,6 +4942,11 @@ async function anonymiseSubject(
       RETURNING id
     `;
     summary.crewMembersAnonymised = crewRows.length;
+    // Staff invoices are financial records (6 years for HMRC): kept, not anonymised.
+    if (crewRows.length) {
+      const [{ n }] = await sql`SELECT COUNT(*)::int AS n FROM staff_invoices WHERE crew_id IN ${sql((crewRows as any[]).map((c) => c.id))}`;
+      summary.staffInvoicesKeptForHmrc = n;
+    }
     summary.crewComplianceRecordsDeleted = await deleteCrewCompliance((crewRows as any[]).map((c) => c.id));
     const ovIds = (crewRows as any[]).map((c) => c.id).concat([-1]);
     await sql`UPDATE rota_same_day_overrides SET comment = NULL WHERE crew_id IN ${sql(ovIds)}`;
@@ -9495,6 +9516,468 @@ async function equipmentSummary() {
 }
 
 
+// ---------------------------------------------------------------------------
+// INVOICING (31 Dec 2026, Darren): invoices from staff (crew on the rota) for
+// the Frontline shifts and Events they've worked. Admins only. Dynamo builds
+// each invoice from the rota for one crew member and any date range, using
+// hourly rates set per rota (Frontline / Events) with optional per-grade rates.
+// A shift or event can only be on one live invoice per person. Lines keep a
+// copy of the date, times, hours and rate, so later rota edits don't change an
+// invoice. Statuses: DRAFT -> APPROVED -> PAID, or CANCELLED (lines released).
+// No bank details are stored. Invoices are financial records (kept 6 years for
+// HMRC), so they are not anonymised with the crew list.
+// ---------------------------------------------------------------------------
+const INVOICE_ROTAS = ["FRONTLINE", "EVENTS"];
+const INVOICE_STATUSES = ["DRAFT", "APPROVED", "PAID", "CANCELLED"];
+
+async function ensureInvoiceSchema() {
+  await sql`
+    CREATE TABLE IF NOT EXISTS invoice_rates (
+      id SERIAL PRIMARY KEY,
+      rota TEXT NOT NULL,
+      grade TEXT,
+      hourly_rate NUMERIC(8,2) NOT NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS invoice_rates_rota_grade ON invoice_rates (rota, COALESCE(grade, ''))`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS staff_invoices (
+      id SERIAL PRIMARY KEY,
+      number TEXT UNIQUE NOT NULL,
+      crew_id INTEGER REFERENCES crew_members(id) ON DELETE SET NULL,
+      crew_name TEXT NOT NULL,
+      crew_grade TEXT,
+      period_from DATE NOT NULL,
+      period_to DATE NOT NULL,
+      status TEXT NOT NULL DEFAULT 'DRAFT',
+      notes TEXT,
+      total NUMERIC(10,2) NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+      approved_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      approved_at TIMESTAMPTZ,
+      paid_on DATE,
+      paid_reference TEXT,
+      paid_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      cancelled_at TIMESTAMPTZ,
+      cancel_reason TEXT
+    )
+  `;
+  await sql`
+    CREATE TABLE IF NOT EXISTS staff_invoice_lines (
+      id SERIAL PRIMARY KEY,
+      invoice_id INTEGER NOT NULL REFERENCES staff_invoices(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL DEFAULT 'WORK',
+      source_key TEXT,
+      crew_id INTEGER,
+      rota TEXT,
+      work_date DATE,
+      description TEXT NOT NULL,
+      start_at TIMESTAMPTZ,
+      end_at TIMESTAMPTZ,
+      hours NUMERIC(6,2),
+      rate NUMERIC(8,2),
+      amount NUMERIC(10,2) NOT NULL DEFAULT 0,
+      voided BOOLEAN NOT NULL DEFAULT FALSE,
+      sort INTEGER NOT NULL DEFAULT 0
+    )
+  `;
+  // A shift or event can only be on one live invoice for each person.
+  await sql`CREATE UNIQUE INDEX IF NOT EXISTS staff_invoice_lines_once ON staff_invoice_lines (crew_id, source_key) WHERE source_key IS NOT NULL AND NOT voided`;
+  await sql`CREATE INDEX IF NOT EXISTS staff_invoice_lines_invoice ON staff_invoice_lines (invoice_id)`;
+  await sql`
+    CREATE TABLE IF NOT EXISTS staff_invoice_events (
+      id SERIAL PRIMARY KEY,
+      invoice_id INTEGER NOT NULL REFERENCES staff_invoices(id) ON DELETE CASCADE,
+      action TEXT NOT NULL,
+      details TEXT,
+      actor_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      actor_name TEXT,
+      at TIMESTAMPTZ NOT NULL DEFAULT now()
+    )
+  `;
+  await sql`CREATE INDEX IF NOT EXISTS staff_invoice_events_invoice ON staff_invoice_events (invoice_id, at)`;
+}
+
+function money(n: any): number {
+  return Math.round((Number(n) || 0) * 100) / 100;
+}
+function ukTime(d: any): string {
+  return new Date(d).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
+}
+function ukDate(d: any): string {
+  return new Date(d).toLocaleDateString("en-GB", { timeZone: "Europe/London" });
+}
+function isoDateOnly(v: any): string | null {
+  const s = String(v ?? "").trim();
+  return /^\d{4}-\d{2}-\d{2}$/.test(s) && !isNaN(new Date(s + "T00:00:00Z").getTime()) ? s : null;
+}
+
+async function loadInvoiceRates() {
+  const rows = (await sql`SELECT rota, grade, hourly_rate FROM invoice_rates`) as any[];
+  return rows.map((r) => ({ rota: r.rota, grade: r.grade || null, rate: money(r.hourly_rate) }));
+}
+function pickRate(rates: { rota: string; grade: string | null; rate: number }[], rota: string, grade: string | null): number | null {
+  const exact = grade ? rates.find((r) => r.rota === rota && r.grade === grade) : undefined;
+  if (exact) return exact.rate;
+  const dflt = rates.find((r) => r.rota === rota && !r.grade);
+  return dflt ? dflt.rate : null;
+}
+
+// Every Frontline shift and Event place a crew member worked in a date range,
+// with hours, rate and amount, and whether it is already on a live invoice.
+async function invoiceableWork(crewId: number, from: string, to: string) {
+  const [crew] = await sql`SELECT id, name, grade FROM crew_members WHERE id = ${crewId}`;
+  if (!crew) return null;
+  const rates = await loadInvoiceRates();
+  const shifts = (await sql`
+    SELECT s.id, s.shift_date, s.start_at, s.end_at, s.call_sign, s.shift_type, s.area, s.status
+    FROM rota_shifts s JOIN rota_shift_crew c ON c.shift_id = s.id
+    WHERE c.crew_id = ${crewId} AND s.status IN ('CONFIRMED', 'COMPLETED') AND s.shift_date BETWEEN ${from} AND ${to}
+    ORDER BY s.start_at`) as any[];
+  const events = (await sql`
+    SELECT DISTINCT ON (r.id) r.id, e.event_date, r.start_at, r.end_at, e.name, e.venue, r.label, e.status
+    FROM rota_event_places p JOIN rota_event_resources r ON r.id = p.resource_id JOIN rota_events e ON e.id = r.event_id
+    WHERE p.crew_id = ${crewId} AND e.status IN ('CONFIRMED', 'COMPLETED') AND e.event_date BETWEEN ${from} AND ${to}
+    ORDER BY r.id`) as any[];
+  const taken = new Map<string, string>();
+  for (const t of (await sql`
+    SELECT l.source_key, i.number FROM staff_invoice_lines l JOIN staff_invoices i ON i.id = l.invoice_id
+    WHERE l.crew_id = ${crewId} AND l.source_key IS NOT NULL AND NOT l.voided`) as any[]) taken.set(t.source_key, t.number);
+  const now = Date.now();
+  const items: any[] = [];
+  const add = (rota: string, key: string, date: any, start: any, end: any, description: string) => {
+    const hours = money((new Date(end).getTime() - new Date(start).getTime()) / 3600000);
+    const rate = pickRate(rates, rota, crew.grade || null);
+    items.push({
+      sourceKey: key, rota, workDate: toDateStr(date), startAt: start, endAt: end,
+      description, hours, rate, amount: rate == null ? null : money(hours * rate),
+      notWorkedYet: new Date(end).getTime() > now,
+      onInvoice: taken.get(key) || null,
+    });
+  };
+  for (const s of shifts) {
+    const bits = ["Frontline", s.shift_type === "CORE" ? "Core" : s.shift_type === "SHORT" ? "Short" : s.shift_type === "ADHOC" ? "Ad-hoc" : s.shift_type, s.call_sign, s.area].filter(Boolean);
+    add("FRONTLINE", `F:${s.id}`, s.shift_date, s.start_at, s.end_at, `${bits.join(" · ")} ${ukTime(s.start_at)}–${ukTime(s.end_at)}`);
+  }
+  for (const e of events) {
+    const bits = ["Event", e.name, e.label, e.venue].filter(Boolean);
+    add("EVENTS", `E:${e.id}`, e.event_date, e.start_at, e.end_at, `${bits.join(" · ")} ${ukTime(e.start_at)}–${ukTime(e.end_at)}`);
+  }
+  items.sort((a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime());
+  return { crew: { id: crew.id, name: crew.name, grade: crew.grade || null }, items };
+}
+
+async function logInvoiceEvent(invoiceId: number, auth: any, action: string, details: string) {
+  await sql`INSERT INTO staff_invoice_events (invoice_id, action, details, actor_id, actor_name) VALUES (${invoiceId}, ${action}, ${details}, ${auth?.sub || null}, ${auth?.name || null})`;
+}
+async function recalcInvoiceTotal(invoiceId: number) {
+  await sql`UPDATE staff_invoices SET total = COALESCE((SELECT SUM(amount) FROM staff_invoice_lines WHERE invoice_id = ${invoiceId} AND NOT voided), 0), updated_at = now() WHERE id = ${invoiceId}`;
+}
+function serializeInvoice(r: any) {
+  return {
+    id: r.id, number: r.number, crewId: r.crew_id, crewName: r.crew_name, crewGrade: r.crew_grade,
+    periodFrom: toDateStr(r.period_from), periodTo: toDateStr(r.period_to), status: r.status, notes: r.notes,
+    total: money(r.total), createdAt: r.created_at, createdByName: r.created_by_name || null, updatedAt: r.updated_at,
+    approvedAt: r.approved_at, approvedByName: r.approved_by_name || null,
+    paidOn: toDateStr(r.paid_on), paidReference: r.paid_reference, paidByName: r.paid_by_name || null,
+    cancelledAt: r.cancelled_at, cancelReason: r.cancel_reason,
+  };
+}
+function serializeInvoiceLine(l: any) {
+  return {
+    id: l.id, kind: l.kind, sourceKey: l.source_key, rota: l.rota, workDate: toDateStr(l.work_date), description: l.description,
+    startAt: l.start_at, endAt: l.end_at, hours: l.hours == null ? null : Number(l.hours), rate: l.rate == null ? null : money(l.rate),
+    amount: money(l.amount), voided: l.voided,
+  };
+}
+async function loadInvoice(id: number) {
+  const [r] = await sql`
+    SELECT i.*, c.name AS created_by_name, a.name AS approved_by_name, p.name AS paid_by_name
+    FROM staff_invoices i LEFT JOIN users c ON c.id = i.created_by LEFT JOIN users a ON a.id = i.approved_by LEFT JOIN users p ON p.id = i.paid_by
+    WHERE i.id = ${id}`;
+  if (!r) return null;
+  // A cancelled invoice still shows the lines it had (they are released for other invoices).
+  const lines = (await sql`SELECT * FROM staff_invoice_lines WHERE invoice_id = ${id} AND (NOT voided OR ${r.status} = 'CANCELLED') ORDER BY sort, work_date NULLS LAST, start_at NULLS LAST, id`) as any[];
+  const history = (await sql`SELECT action, details, actor_name, at FROM staff_invoice_events WHERE invoice_id = ${id} ORDER BY at DESC, id DESC`) as any[];
+  return { ...serializeInvoice(r), lines: lines.map(serializeInvoiceLine), history: history.map((h) => ({ action: h.action, details: h.details, actorName: h.actor_name, at: h.at })) };
+}
+
+async function buildStaffInvoicePdf(inv: any): Promise<Uint8Array> {
+  const doc = new PDFDocument({ size: "A4", margins: { top: 50, bottom: 60, left: 50, right: 50 }, info: { Title: `Invoice ${inv.number}`, Author: PRIVACY.controller } });
+  const chunks: Buffer[] = [];
+  doc.on("data", (c: Buffer) => chunks.push(c));
+  const done = new Promise<void>((resolve) => doc.on("end", () => resolve()));
+  const fonts = pdfFontPaths();
+  if (fonts) { doc.registerFont("R", fonts.regular); doc.registerFont("B", fonts.bold); }
+  else { doc.registerFont("R", "Helvetica"); doc.registerFont("B", "Helvetica-Bold"); }
+  const left = doc.page.margins.left;
+  const width = doc.page.width - left - doc.page.margins.right;
+  const gbp = (n: any) => "£" + money(n).toFixed(2);
+  doc.font("B").fontSize(20).text("INVOICE", left, 50);
+  doc.font("R").fontSize(10).fillColor("#555").text(`${inv.number}${inv.status === "CANCELLED" ? "  ·  CANCELLED" : ""}`, left, 76);
+  doc.fillColor("#000");
+  const col2 = left + width / 2;
+  let y = 105;
+  doc.font("B").fontSize(10).text("From", left, y); doc.text("To", col2, y);
+  doc.font("R").text(`${inv.crewName}${inv.crewGrade ? ` (${inv.crewGrade})` : ""}`, left, y + 14, { width: width / 2 - 10 });
+  doc.text(PRIVACY.controller, col2, y + 14, { width: width / 2 });
+  y += 48;
+  doc.font("B").text("Period", left, y); doc.text("Status", col2, y);
+  doc.font("R").text(`${fmtDocDate(inv.periodFrom)} to ${fmtDocDate(inv.periodTo)}`, left, y + 14);
+  const statusText = inv.status === "PAID" ? `Paid ${inv.paidOn ? fmtDocDate(inv.paidOn) : ""}${inv.paidReference ? ` (ref ${inv.paidReference})` : ""}`
+    : inv.status === "APPROVED" ? `Approved ${inv.approvedAt ? fmtDocDate(inv.approvedAt) : ""}` : inv.status === "CANCELLED" ? "Cancelled" : "Draft";
+  doc.text(statusText, col2, y + 14);
+  y += 46;
+  const cols = [
+    { t: "Date", w: 70 }, { t: "Details", w: width - 70 - 50 - 60 - 70 }, { t: "Hours", w: 50, r: true }, { t: "Rate", w: 60, r: true }, { t: "Amount", w: 70, r: true },
+  ];
+  const row = (vals: string[], bold = false, fill?: string) => {
+    doc.font(bold ? "B" : "R").fontSize(9);
+    const h = Math.max(...vals.map((v, i) => doc.heightOfString(v, { width: cols[i].w - 8 }))) + 8;
+    if (y + h > doc.page.height - doc.page.margins.bottom) { doc.addPage(); y = doc.page.margins.top; }
+    if (fill) doc.rect(left, y, width, h).fill(fill).fillColor("#000");
+    let x = left;
+    vals.forEach((v, i) => { doc.text(v, x + 4, y + 4, { width: cols[i].w - 8, align: (cols[i] as any).r ? "right" : "left" }); x += cols[i].w; });
+    y += h;
+    doc.moveTo(left, y).lineTo(left + width, y).strokeColor("#ccc").lineWidth(0.5).stroke();
+  };
+  row(cols.map((c) => c.t), true, "#f2f2f2");
+  for (const l of inv.lines) {
+    row([l.workDate ? ukDate(l.workDate + "T12:00:00Z") : "", l.description, l.hours == null ? "" : Number(l.hours).toFixed(2), l.rate == null ? "" : gbp(l.rate), gbp(l.amount)]);
+  }
+  y += 6;
+  doc.font("B").fontSize(11).text(`Total  ${gbp(inv.total)}`, left, y, { width, align: "right" });
+  y += 24;
+  if (inv.notes) { doc.font("R").fontSize(9).fillColor("#333").text(`Notes: ${inv.notes}`, left, y, { width }); }
+  doc.font("R").fontSize(8).fillColor("#777").text(`Prepared in Dynamo from the rota · ${fmtDocDateTime(new Date())}`, left, doc.page.height - 45, { width, align: "center" });
+  doc.end();
+  await done;
+  return new Uint8Array(Buffer.concat(chunks));
+}
+
+async function handleInvoiceRequest(req: Request, url: URL, path: string, method: string): Promise<Response | null> {
+  if (!path.startsWith("/api/invoicing")) return null;
+  const auth = await getAuth(req);
+  if (!auth) return json({ error: "Unauthorized" }, 401);
+  if (auth.role !== "ADMIN") return json({ error: "Invoicing is for admins only." }, 403);
+
+  if (path === "/api/invoicing/rates" && method === "GET") {
+    return json(await loadInvoiceRates());
+  }
+  if (path === "/api/invoicing/rates" && method === "PUT") {
+    const body = await req.json().catch(() => ({}));
+    const list = Array.isArray(body.rates) ? body.rates : [];
+    const clean: { rota: string; grade: string | null; rate: number }[] = [];
+    for (const r of list) {
+      const rota = String(r?.rota || "").toUpperCase();
+      const grade = r?.grade ? String(r.grade).toUpperCase() : null;
+      if (!INVOICE_ROTAS.includes(rota)) return json({ error: "Each rate needs a rota (Frontline or Events)." }, 400);
+      if (grade && !ROTA_GRADES.includes(grade)) return json({ error: `Unknown grade ${grade}.` }, 400);
+      if (r?.rate === "" || r?.rate == null) continue;
+      const rate = Number(r.rate);
+      if (!isFinite(rate) || rate < 0 || rate > 1000) return json({ error: "Hourly rates must be between £0 and £1,000." }, 400);
+      if (clean.some((c) => c.rota === rota && c.grade === grade)) return json({ error: "The same rota and grade appears twice." }, 400);
+      clean.push({ rota, grade, rate: money(rate) });
+    }
+    const before = await loadInvoiceRates();
+    await sql.begin(async (tx: any) => {
+      await tx`DELETE FROM invoice_rates`;
+      for (const c of clean) await tx`INSERT INTO invoice_rates (rota, grade, hourly_rate, updated_by) VALUES (${c.rota}, ${c.grade}, ${c.rate}, ${auth.sub})`;
+    });
+    const fmt = (l: any[]) => l.map((r) => `${r.rota}${r.grade ? "/" + r.grade : ""} £${money(r.rate).toFixed(2)}`).join(", ") || "none";
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "INVOICE_RATES_CHANGED", section: "invoicing", recordType: "invoice_rates", details: `From: ${fmt(before)} → To: ${fmt(clean)}` });
+    return json(await loadInvoiceRates());
+  }
+
+  if (path === "/api/invoicing/preview" && method === "GET") {
+    const crewId = Number(url.searchParams.get("crewId"));
+    const from = isoDateOnly(url.searchParams.get("from"));
+    const to = isoDateOnly(url.searchParams.get("to"));
+    if (!crewId || !from || !to) return json({ error: "Choose a crew member and a date range." }, 400);
+    if (from > to) return json({ error: "The start date is after the end date." }, 400);
+    const work = await invoiceableWork(crewId, from, to);
+    if (!work) return json({ error: "Crew member not found." }, 404);
+    return json(work);
+  }
+
+  if (path === "/api/invoicing/invoices" && method === "GET") {
+    const status = url.searchParams.get("status");
+    const rows = await sql`
+      SELECT i.*, c.name AS created_by_name FROM staff_invoices i LEFT JOIN users c ON c.id = i.created_by
+      WHERE (${status}::text IS NULL OR i.status = ${status ?? ""})
+      ORDER BY i.id DESC`;
+    return json((rows as any[]).map(serializeInvoice));
+  }
+
+  if (path === "/api/invoicing/invoices" && method === "POST") {
+    const body = await req.json().catch(() => ({}));
+    const crewId = Number(body.crewId);
+    const from = isoDateOnly(body.from);
+    const to = isoDateOnly(body.to);
+    if (!crewId || !from || !to) return json({ error: "Choose a crew member and a date range." }, 400);
+    if (from > to) return json({ error: "The start date is after the end date." }, 400);
+    const keys: string[] = Array.isArray(body.sourceKeys) ? body.sourceKeys.map(String) : [];
+    const extras = (Array.isArray(body.extras) ? body.extras : [])
+      .map((e: any) => ({ description: cleanText(e?.description, 200), amount: Number(e?.amount) }))
+      .filter((e: any) => e.description || e.amount);
+    for (const e of extras) {
+      if (!e.description) return json({ error: "Each extra line needs a description." }, 400);
+      if (!isFinite(e.amount) || Math.abs(e.amount) > 100000) return json({ error: "Each extra line needs an amount (use a minus for a deduction)." }, 400);
+    }
+    const work = await invoiceableWork(crewId, from, to);
+    if (!work) return json({ error: "Crew member not found." }, 404);
+    const chosen = work.items.filter((w) => keys.includes(w.sourceKey));
+    if (chosen.length !== keys.length) return json({ error: "Some of the chosen shifts are no longer on the rota for this person and period. Refresh and try again." }, 409);
+    for (const w of chosen) {
+      if (w.onInvoice) return json({ error: `${w.description} on ${w.workDate} is already on invoice ${w.onInvoice}.` }, 409);
+      if (w.notWorkedYet) return json({ error: `${w.description} on ${w.workDate} hasn't finished yet.` }, 400);
+      if (w.rate == null) return json({ error: `There's no ${w.rota === "FRONTLINE" ? "Frontline" : "Events"} hourly rate set${work.crew.grade ? ` for ${work.crew.grade}` : ""}. Set it under Pay rates first.` }, 400);
+    }
+    if (!chosen.length && !extras.length) return json({ error: "Pick at least one shift or add a line." }, 400);
+    let created: any;
+    try {
+      created = await sql.begin(async (tx: any) => {
+        await tx`LOCK TABLE staff_invoices IN SHARE ROW EXCLUSIVE MODE`;
+        const [m] = await tx`SELECT COALESCE(MAX(CAST(SUBSTRING(number FROM 5) AS INT)), 0) + 1 AS n FROM staff_invoices WHERE number ~ '^STF-[0-9]+$'`;
+        const number = `STF-${String(m.n).padStart(4, "0")}`;
+        const [inv] = await tx`
+          INSERT INTO staff_invoices (number, crew_id, crew_name, crew_grade, period_from, period_to, notes, created_by)
+          VALUES (${number}, ${crewId}, ${work.crew.name}, ${work.crew.grade}, ${from}, ${to}, ${cleanText(body.notes, 1000)}, ${auth.sub})
+          RETURNING id, number`;
+        let sort = 0;
+        for (const w of chosen) {
+          await tx`INSERT INTO staff_invoice_lines (invoice_id, kind, source_key, crew_id, rota, work_date, description, start_at, end_at, hours, rate, amount, sort)
+            VALUES (${inv.id}, 'WORK', ${w.sourceKey}, ${crewId}, ${w.rota}, ${w.workDate}, ${w.description}, ${w.startAt}, ${w.endAt}, ${w.hours}, ${w.rate}, ${w.amount}, ${sort++})`;
+        }
+        for (const e of extras) {
+          await tx`INSERT INTO staff_invoice_lines (invoice_id, kind, crew_id, description, amount, sort) VALUES (${inv.id}, 'EXTRA', ${crewId}, ${e.description}, ${money(e.amount)}, ${1000 + sort++})`;
+        }
+        return inv;
+      });
+    } catch (err: any) {
+      if (String(err?.message || err).includes("staff_invoice_lines_once")) return json({ error: "One of those shifts was just put on another invoice. Refresh and try again." }, 409);
+      throw err;
+    }
+    await recalcInvoiceTotal(created.id);
+    const inv = await loadInvoice(created.id);
+    await logInvoiceEvent(created.id, auth, "CREATED", `Draft created for ${work.crew.name}, ${from} to ${to}: ${chosen.length} shift${chosen.length === 1 ? "" : "s"}${extras.length ? ` and ${extras.length} extra line${extras.length === 1 ? "" : "s"}` : ""}, total £${inv!.total.toFixed(2)}`);
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "INVOICE_CREATED", section: "invoicing", recordType: "staff_invoice", recordId: String(created.id), details: created.number });
+    return json(await loadInvoice(created.id), 201);
+  }
+
+  const m = path.match(/^\/api\/invoicing\/invoices\/(\d+)(?:\/(pdf|approve|unapprove|paid|cancel|lines))?(?:\/(\d+))?$/);
+  if (!m) return json({ error: "Not found" }, 404);
+  const id = Number(m[1]);
+  const sub = m[2] || "";
+  const inv = await loadInvoice(id);
+  if (!inv) return json({ error: "Invoice not found." }, 404);
+
+  if (!sub && method === "GET") return json(inv);
+
+  if (sub === "pdf" && method === "GET") {
+    const buf = await buildStaffInvoicePdf(inv);
+    await logInvoiceEvent(id, auth, "PDF", "PDF downloaded");
+    return new Response(buf, { status: 200, headers: { "Content-Type": "application/pdf", "Content-Disposition": `attachment; filename="${inv.number}.pdf"` } });
+  }
+
+  if (!sub && method === "PUT") {
+    if (inv.status !== "DRAFT") return json({ error: "Only draft invoices can be changed. Move it back to draft first." }, 400);
+    const body = await req.json().catch(() => ({}));
+    const changes: string[] = [];
+    if (body.notes !== undefined) {
+      const notes = cleanText(body.notes, 1000);
+      if ((notes || "") !== (inv.notes || "")) { await sql`UPDATE staff_invoices SET notes = ${notes} WHERE id = ${id}`; changes.push("Notes updated"); }
+    }
+    for (const ed of Array.isArray(body.lines) ? body.lines : []) {
+      const line = inv.lines.find((l: any) => l.id === Number(ed?.id));
+      if (!line) continue;
+      if (ed.remove) {
+        await sql`DELETE FROM staff_invoice_lines WHERE id = ${line.id}`;
+        changes.push(`Removed: ${line.description}${line.workDate ? ` (${line.workDate})` : ""}, £${line.amount.toFixed(2)}`);
+        continue;
+      }
+      if (line.kind === "WORK") {
+        const hours = ed.hours !== undefined ? Number(ed.hours) : line.hours;
+        const rate = ed.rate !== undefined ? Number(ed.rate) : line.rate;
+        if (!isFinite(hours) || hours < 0 || hours > 48) return json({ error: "Hours must be between 0 and 48." }, 400);
+        if (!isFinite(rate) || rate < 0 || rate > 1000) return json({ error: "Rates must be between £0 and £1,000." }, 400);
+        if (money(hours) !== line.hours || money(rate) !== line.rate) {
+          await sql`UPDATE staff_invoice_lines SET hours = ${money(hours)}, rate = ${money(rate)}, amount = ${money(hours * rate)} WHERE id = ${line.id}`;
+          changes.push(`${line.description} (${line.workDate}): ${line.hours}h × £${line.rate?.toFixed(2)} → ${money(hours)}h × £${money(rate).toFixed(2)}`);
+        }
+      } else {
+        const desc = ed.description !== undefined ? cleanText(ed.description, 200) : line.description;
+        const amount = ed.amount !== undefined ? Number(ed.amount) : line.amount;
+        if (!desc) return json({ error: "Each extra line needs a description." }, 400);
+        if (!isFinite(amount) || Math.abs(amount) > 100000) return json({ error: "Each extra line needs an amount." }, 400);
+        if (desc !== line.description || money(amount) !== line.amount) {
+          await sql`UPDATE staff_invoice_lines SET description = ${desc}, amount = ${money(amount)} WHERE id = ${line.id}`;
+          changes.push(`Extra line: ${line.description} £${line.amount.toFixed(2)} → ${desc} £${money(amount).toFixed(2)}`);
+        }
+      }
+    }
+    for (const e of Array.isArray(body.addExtras) ? body.addExtras : []) {
+      const desc = cleanText(e?.description, 200);
+      const amount = Number(e?.amount);
+      if (!desc && !amount) continue;
+      if (!desc || !isFinite(amount) || Math.abs(amount) > 100000) return json({ error: "Each extra line needs a description and an amount." }, 400);
+      await sql`INSERT INTO staff_invoice_lines (invoice_id, kind, crew_id, description, amount, sort) VALUES (${id}, 'EXTRA', ${inv.crewId}, ${desc}, ${money(amount)}, 2000)`;
+      changes.push(`Extra line added: ${desc} £${money(amount).toFixed(2)}`);
+    }
+    if (changes.length) {
+      await recalcInvoiceTotal(id);
+      const after = await loadInvoice(id);
+      await logInvoiceEvent(id, auth, "EDITED", changes.join("; ") + ` (total £${after!.total.toFixed(2)})`);
+    }
+    return json(await loadInvoice(id));
+  }
+
+  if (sub === "approve" && method === "POST") {
+    if (inv.status !== "DRAFT") return json({ error: "Only a draft invoice can be approved." }, 400);
+    if (!inv.lines.length) return json({ error: "This invoice has no lines." }, 400);
+    await sql`UPDATE staff_invoices SET status = 'APPROVED', approved_by = ${auth.sub}, approved_at = now(), updated_at = now() WHERE id = ${id}`;
+    await logInvoiceEvent(id, auth, "APPROVED", `Approved, total £${inv.total.toFixed(2)}`);
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "INVOICE_APPROVED", section: "invoicing", recordType: "staff_invoice", recordId: String(id), details: inv.number });
+    return json(await loadInvoice(id));
+  }
+  if (sub === "unapprove" && method === "POST") {
+    if (inv.status !== "APPROVED") return json({ error: "Only an approved, unpaid invoice can go back to draft." }, 400);
+    await sql`UPDATE staff_invoices SET status = 'DRAFT', approved_by = NULL, approved_at = NULL, updated_at = now() WHERE id = ${id}`;
+    await logInvoiceEvent(id, auth, "BACK_TO_DRAFT", "Moved back to draft");
+    return json(await loadInvoice(id));
+  }
+  if (sub === "paid" && method === "POST") {
+    if (inv.status !== "APPROVED") return json({ error: "Approve the invoice before marking it paid." }, 400);
+    const body = await req.json().catch(() => ({}));
+    const paidOn = isoDateOnly(body.paidOn);
+    if (!paidOn) return json({ error: "Enter the date it was paid." }, 400);
+    const ref = cleanText(body.reference, 100);
+    await sql`UPDATE staff_invoices SET status = 'PAID', paid_on = ${paidOn}, paid_reference = ${ref}, paid_by = ${auth.sub}, updated_at = now() WHERE id = ${id}`;
+    await logInvoiceEvent(id, auth, "PAID", `Marked paid on ${paidOn}${ref ? ` (ref ${ref})` : ""}, £${inv.total.toFixed(2)}`);
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "INVOICE_PAID", section: "invoicing", recordType: "staff_invoice", recordId: String(id), details: inv.number });
+    return json(await loadInvoice(id));
+  }
+  if (sub === "cancel" && method === "POST") {
+    if (!["DRAFT", "APPROVED"].includes(inv.status)) return json({ error: "Paid invoices can't be cancelled." }, 400);
+    const body = await req.json().catch(() => ({}));
+    const reason = cleanText(body.reason, 500);
+    if (!reason || reason.length < 5) return json({ error: "Give a reason for cancelling (at least 5 characters)." }, 400);
+    await sql.begin(async (tx: any) => {
+      await tx`UPDATE staff_invoice_lines SET voided = TRUE WHERE invoice_id = ${id}`;
+      await tx`UPDATE staff_invoices SET status = 'CANCELLED', cancelled_at = now(), cancel_reason = ${reason}, updated_at = now() WHERE id = ${id}`;
+    });
+    await logInvoiceEvent(id, auth, "CANCELLED", `Cancelled: ${reason}. Its shifts can go on a new invoice.`);
+    writeAudit({ actorId: auth.sub, actorName: auth.name, actorRole: auth.role, action: "INVOICE_CANCELLED", section: "invoicing", recordType: "staff_invoice", recordId: String(id), details: `${inv.number}: ${reason}` });
+    return json(await loadInvoice(id));
+  }
+  return json({ error: "Not found" }, 404);
+}
+
+
 // ---- Risk Register (21 Dec 2026, Darren) ----
 // Under Incident Reporting (section "safety"). Columns match MES's existing
 // register (MES_Risk_Register_2026.xlsx): score = likelihood × consequence,
@@ -12626,6 +13109,8 @@ async function handleRequest(req: Request, ip: string): Promise<Response> {
     if (equipmentResponse) return equipmentResponse;
     const riskResponse = await handleRiskRequest(req, url, path, method);
     if (riskResponse) return riskResponse;
+    const invoiceResponse = await handleInvoiceRequest(req, url, path, method);
+    if (invoiceResponse) return invoiceResponse;
     // Company Assets has been removed from the app. Its API is switched off
     // (requests fall through to 404), but the assets / asset_issues tables
     // and their data are kept, and still covered by the GDPR tools.
