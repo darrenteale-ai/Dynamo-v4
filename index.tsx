@@ -1175,7 +1175,6 @@ async function ensureSchema() {
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS golden_max_hours_days INT NOT NULL DEFAULT 7`;
   // Golden rule 2 (12 Dec 2026): crew ticked "4 on / 4 off" can't have more than this many Core/Short shifts on days in a row.
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS golden_max_days_on INT NOT NULL DEFAULT 4`;
-  await sql`ALTER TABLE crew_members ADD COLUMN IF NOT EXISTS four_on_four_off BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`ALTER TABLE app_settings ADD COLUMN IF NOT EXISTS digest_last_sent_at TIMESTAMPTZ`;
   await sql`
     CREATE TABLE IF NOT EXISTS backup_jobs (
@@ -1315,6 +1314,7 @@ async function ensureSchema() {
       updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
     )
   `;
+  await sql`ALTER TABLE crew_members ADD COLUMN IF NOT EXISTS four_on_four_off BOOLEAN NOT NULL DEFAULT FALSE`;
   await sql`
     CREATE TABLE IF NOT EXISTS rota_shifts (
       id SERIAL PRIMARY KEY,
@@ -2894,19 +2894,19 @@ const CATEGORY_LABEL_MAP: Record<string, string> = {
   OTHER: "Other",
 };
 
+// New incident references (since 31 Dec 2026): INC-0042 style, one running number that never
+// resets. Earlier references ("31/12/2026 - 0001") are kept as they are. The number carries on
+// from the highest INC number so far, or from the total number of incidents, whichever is larger,
+// so the first one after the change matches the count (41 incidents -> INC-0042).
 async function nextIncidentRef() {
-  const now = new Date();
-  const dd = String(now.getDate()).padStart(2, "0");
-  const mm = String(now.getMonth() + 1).padStart(2, "0");
-  const yyyy = now.getFullYear();
-  const datePrefix = `${dd}/${mm}/${yyyy}`;
-  const prefix = `${datePrefix} - `;
-  const pattern = `^${escapeRegex(prefix)}[0-9]+$`;
-  const substrFrom = prefix.length + 1;
-  const [{ max }] = await sql`
-    SELECT COALESCE(MAX(CAST(SUBSTRING(ref FROM ${substrFrom}) AS INT)), 0) AS max FROM incidents WHERE ref ~ ${pattern}
+  const [{ maxinc, total }] = await sql`
+    SELECT
+      COALESCE(MAX(CAST(SUBSTRING(ref FROM 5) AS INT)) FILTER (WHERE ref ~ '^INC-[0-9]+$'), 0) AS maxinc,
+      COUNT(*)::int AS total
+    FROM incidents
   `;
-  return `${prefix}${String((max || 0) + 1).padStart(4, "0")}`;
+  const n = Math.max(Number(maxinc) || 0, Number(total) || 0) + 1;
+  return `INC-${String(n).padStart(4, "0")}`;
 }
 
 function escapeRegex(s: string) {
@@ -6121,10 +6121,11 @@ async function logDatix(documentId: number | null, auth: any, action: string, de
   `;
 }
 
-// Accepts an incident reference ("26/11/2026 - 0002") or id; returns the id or null.
+// Accepts an incident reference ("INC-0042", or an older one like "26/11/2026 - 0002") or id; returns the id or null.
 async function resolveIncidentRef(v: any): Promise<number | null | "invalid"> {
-  const s = String(v ?? "").trim();
+  let s = String(v ?? "").trim();
   if (!s) return null;
+  if (/^inc-\d+$/i.test(s)) s = s.toUpperCase();
   const [row] = /^\d+$/.test(s)
     ? await sql`SELECT id FROM incidents WHERE id = ${Number(s)}`
     : await sql`SELECT id FROM incidents WHERE ref = ${s}`;

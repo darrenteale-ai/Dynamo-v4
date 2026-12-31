@@ -3784,7 +3784,7 @@ function DatixDocuments() {
               </div>
               <div className="form-field">
                 <label>Link to Dynamo incident (optional)</label>
-                <input list="datix-incident-refs" value={incidentRef} onChange={(e) => setIncidentRef(e.target.value)} placeholder="e.g. 26/11/2026 - 0002" />
+                <input list="datix-incident-refs" value={incidentRef} onChange={(e) => setIncidentRef(e.target.value)} placeholder="e.g. INC-0042" />
                 <datalist id="datix-incident-refs">{incidentRefs.map((r) => <option key={r} value={r} />)}</datalist>
               </div>
               <div className="form-field">
